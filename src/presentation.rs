@@ -276,7 +276,8 @@ pub struct BeatVisual {
     pub played: Vec<u8>,
     /// The same cards tagged with the wizard whose hand they left.
     pub played_by: Vec<(u8, usize)>,
-    pub fireball_cast: bool,
+    /// Projectiles this log entry throws at the players its card affects.
+    pub projectiles: Vec<CardProjectile>,
     pub guess_roll: bool,
 }
 
@@ -463,9 +464,6 @@ fn build_visual(prev: &Game, curr: &Game, text: &str) -> BeatVisual {
         .map(|(p, _)| *p)
         .or_else(|| visual.eliminated.first().copied())
         .or_else(|| infer_target(text, visual.actor));
-    visual.fireball_cast = text.contains("casts Fireball at")
-        || text.contains("cast Fireball at")
-        || text.contains("hurls a Fireball at");
     visual.guess_roll = text.contains("guess");
     visual
 }
@@ -752,7 +750,8 @@ pub fn build_beats(before: &Game, logs: &[LogEntry], snapshots: &[Game]) -> Vec<
         let Some(snapshot) = snapshots.get(i) else {
             break;
         };
-        let visual = build_visual(&prev, snapshot, &log.text);
+        let mut visual = build_visual(&prev, snapshot, &log.text);
+        visual.projectiles = log.projectiles.clone();
         let mut beat = classify_beat(log, snapshot.clone(), visual);
         // Damage beats should use the heavier / redder look when several HP are lost.
         if !beat.visual.damage.is_empty() && beat.kind == LogKind::Damage {
@@ -809,6 +808,7 @@ pub enum FxRequest {
         from: usize,
         to: usize,
         duration: f32,
+        kind: ProjectileKind,
     },
     Burst {
         delay: f32,
@@ -864,6 +864,7 @@ pub enum FxKind {
         from: Vec2,
         to: Vec2,
         duration: f32,
+        kind: ProjectileKind,
     },
     Ring {
         center: Vec2,
@@ -903,6 +904,16 @@ pub fn anchor(pid: usize) -> Vec2 {
     }
 }
 
+/// Centre of each wizard's hand, where a played card's spell is launched from.
+fn cast_origin(pid: usize) -> Vec2 {
+    match pid {
+        0 => Vec2::new(738.0, 834.0), // centre of the human hand fan
+        1 => Vec2::new(374.0, 326.0), // Morvan's mini hand
+        2 => Vec2::new(902.0, 190.0), // Selene's mini hand
+        _ => Vec2::new(374.0, 554.0), // Azrael's mini hand
+    }
+}
+
 /// Top-left corner of the flying card, starting near the actor's hand area.
 fn card_origin(pid: usize) -> Vec2 {
     match pid {
@@ -914,6 +925,66 @@ fn card_origin(pid: usize) -> Vec2 {
 }
 
 const DISCARD_POS: Vec2 = Vec2::new(972.0, 392.0);
+
+/// Flight time for a projectile family. Damage spells take a beat longer so
+/// the impact lands just before the following damage beat; self-cast effects
+/// are brisker.
+fn projectile_duration(kind: ProjectileKind) -> f32 {
+    match kind {
+        ProjectileKind::Fire => 1.00,
+        ProjectileKind::Wave => 0.95,
+        ProjectileKind::Shadow => 0.90,
+        ProjectileKind::Duel => 0.86,
+        ProjectileKind::Arcane => 0.82,
+        ProjectileKind::Ward | ProjectileKind::Heal | ProjectileKind::Draw => 0.72,
+    }
+}
+
+/// Fill, bright rim and diameter for a projectile family.
+fn projectile_palette(kind: ProjectileKind) -> (Color, Color, f32) {
+    match kind {
+        ProjectileKind::Fire => (
+            Color::srgb_u8(255, 142, 48),
+            Color::srgb_u8(255, 236, 168),
+            46.0,
+        ),
+        ProjectileKind::Wave => (
+            Color::srgb_u8(58, 164, 220),
+            Color::srgb_u8(204, 244, 255),
+            46.0,
+        ),
+        ProjectileKind::Shadow => (
+            Color::srgb_u8(126, 46, 126),
+            Color::srgb_u8(244, 164, 255),
+            48.0,
+        ),
+        ProjectileKind::Duel => (
+            Color::srgb_u8(206, 142, 54),
+            Color::srgb_u8(255, 238, 180),
+            44.0,
+        ),
+        ProjectileKind::Ward => (
+            Color::srgb_u8(54, 158, 198),
+            Color::srgb_u8(190, 244, 255),
+            42.0,
+        ),
+        ProjectileKind::Heal => (
+            Color::srgb_u8(68, 190, 118),
+            Color::srgb_u8(204, 255, 220),
+            42.0,
+        ),
+        ProjectileKind::Draw => (
+            Color::srgb_u8(78, 126, 230),
+            Color::srgb_u8(196, 218, 255),
+            40.0,
+        ),
+        ProjectileKind::Arcane => (
+            Color::srgb_u8(142, 96, 232),
+            Color::srgb_u8(228, 204, 255),
+            42.0,
+        ),
+    }
+}
 
 fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
@@ -1166,21 +1237,17 @@ fn render_beat_fx(
         });
     }
 
-    // A fireball hurtles toward its target before the damage beat lands.
-    if visual.fireball_cast {
-        if let (Some(from), Some(to)) = (visual.actor, visual.target) {
-            if from != to {
-                // Time the flight so it lands just before the next
-                // (damage) beat begins, whether this is a CPU replay or a
-                // staggered human combo.
-                ui.pending_fx.push(FxRequest::Projectile {
-                    delay: base_delay + 0.06,
-                    from,
-                    to,
-                    duration: 1.05,
-                });
-            }
-        }
+    // Every card that affects players throws a colour-coded projectile from
+    // the caster's hand to each affected wizard (including the caster for
+    // self-cast wards, heals, draws, costs and backfiring guesses).
+    for (i, shot) in visual.projectiles.iter().enumerate() {
+        ui.pending_fx.push(FxRequest::Projectile {
+            delay: base_delay + 0.05 + i as f32 * 0.06,
+            from: shot.from,
+            to: shot.to,
+            duration: projectile_duration(shot.kind),
+            kind: shot.kind,
+        });
     }
 
     // Healing numbers and soothing rings.
@@ -1850,16 +1917,18 @@ fn spawn_one_fx(fx: &mut ChildSpawnerCommands, req: FxRequest, f: &Fonts, art: &
             from,
             to,
             duration,
+            kind,
         } => {
-            let a = anchor(from);
+            let a = cast_origin(from);
             let b = anchor(to);
+            let (_, _, size) = projectile_palette(kind);
             fx.spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Px(b.x - 21.0),
-                    top: Val::Px(b.y - 21.0),
-                    width: Val::Px(42.0),
-                    height: Val::Px(42.0),
+                    left: Val::Px(b.x - size * 0.5),
+                    top: Val::Px(b.y - size * 0.5),
+                    width: Val::Px(size),
+                    height: Val::Px(size),
                     border: UiRect::all(Val::Px(3.0)),
                     border_radius: BorderRadius::all(Val::Percent(50.0)),
                     ..default()
@@ -1869,6 +1938,7 @@ fn spawn_one_fx(fx: &mut ChildSpawnerCommands, req: FxRequest, f: &Fonts, art: &
                         from: a,
                         to: b,
                         duration,
+                        kind,
                     },
                     delay,
                     duration + 0.03,
@@ -2041,17 +2111,30 @@ pub fn update_fx_system(
                 }
                 border.set_all(Color::srgba_u8(247, 218, 148, (230.0 * alpha) as u8));
             }
-            FxKind::Projectile { from, to, duration } => {
+            FxKind::Projectile {
+                from,
+                to,
+                duration,
+                kind,
+            } => {
                 let p = (t / duration.max(0.001)).clamp(0.0, 1.0);
                 let e = ease_in_out(p);
+                // A gentle arc: long shots bow high, short self-casts hop up.
+                let dist = from.distance(*to);
+                let arc = (dist * 0.13).clamp(42.0, 96.0);
                 let dx = (from.x - to.x) * (1.0 - e);
-                let dy = (from.y - to.y) * (1.0 - e) - 78.0 * (std::f32::consts::PI * p).sin();
+                let dy = (from.y - to.y) * (1.0 - e) - arc * (std::f32::consts::PI * p).sin();
                 transform.translation = Val2::px(dx, dy);
-                let s = 0.9 + 0.35 * (std::f32::consts::PI * p).sin();
+                let s = 0.88 + 0.36 * (std::f32::consts::PI * p).sin();
                 transform.scale = Vec2::splat(s);
-                let alpha = if p > 0.94 { (1.0 - p) / 0.06 } else { (p / 0.08).clamp(0.0, 1.0) };
-                bg.0 = Color::srgba_u8(255, 150, 54, (255.0 * alpha) as u8);
-                border.set_all(Color::srgba_u8(255, 238, 176, (255.0 * alpha) as u8));
+                let alpha = if p > 0.94 {
+                    (1.0 - p) / 0.06
+                } else {
+                    (p / 0.08).clamp(0.0, 1.0)
+                };
+                let (fill, rim, _) = projectile_palette(*kind);
+                bg.0 = fill.with_alpha(alpha);
+                border.set_all(rim.with_alpha(alpha));
             }
             FxKind::Ring {
                 center,
@@ -2223,7 +2306,11 @@ mod tests {
             .iter()
             .find(|b| b.text.contains("casts Fireball at"))
             .expect("fireball cast beat");
-        assert!(cast.visual.fireball_cast);
+        assert_eq!(
+            cast.visual.projectiles,
+            vec![CardProjectile::new(1, 2, ProjectileKind::Fire)],
+            "casting Fireball throws one fire projectile at the chosen rival"
+        );
         assert_eq!(cast.visual.actor, Some(1));
         assert_eq!(cast.visual.target, Some(2));
         assert_eq!(cast.visual.played, vec![0]);
@@ -2261,13 +2348,22 @@ mod tests {
         dispatch_action(&mut ui, Action::TargetPlayer(1));
         assert!(matches!(ui.game.awaiting, Some(Await::Wager { .. })));
         assert!(ui.pending_sounds.iter().any(|(c, _)| *c == SfxCue::Guess), "duel challenge sound");
+        assert!(ui.pending_fx.iter().any(|f| matches!(
+            f,
+            FxRequest::Projectile { from: 0, to: 1, kind: ProjectileKind::Duel, .. }
+        )));
         let hand: Vec<Card> = ui.game.players[HUMAN].hand.clone();
         let k_idx = hand.iter().position(|c| c.id == 12).unwrap();
         ui.pending_sounds.clear();
+        ui.pending_fx.clear();
         dispatch_action(&mut ui, Action::ChooseWager(k_idx));
         assert_eq!(ui.game.players[1].hp, MAX_HP - 2);
         assert!(ui.pending_sounds.iter().any(|(c, _)| *c == SfxCue::GuessHit), "duel win sound");
         assert!(ui.pending_sounds.iter().any(|(c, _)| *c == SfxCue::Damage), "duel damage sound");
+        assert!(ui.pending_fx.iter().any(|f| matches!(
+            f,
+            FxRequest::Projectile { from: 0, to: 1, kind: ProjectileKind::Duel, .. }
+        )), "winning the duel throws a projectile at the loser");
         let toast_texts: Vec<String> = ui
             .pending_fx
             .iter()
@@ -2299,6 +2395,10 @@ mod tests {
         assert!(ui.game.log_snapshots.is_none());
         assert!(ui.pending_sounds.iter().any(|(c, _)| *c == SfxCue::Fireball));
         assert!(ui.pending_sounds.iter().any(|(c, _)| *c == SfxCue::Damage));
+        assert!(ui.pending_fx.iter().any(|f| matches!(
+            f,
+            FxRequest::Projectile { from: 0, to: 1, kind: ProjectileKind::Fire, .. }
+        )), "playing Fireball schedules a fire projectile at the chosen rival");
         assert!(!ui.is_presenting());
         assert!(ui.game.players[1].hp == MAX_HP - 2);
     }

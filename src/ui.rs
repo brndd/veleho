@@ -2603,15 +2603,21 @@ fn spawn_opponent_panel(
                     ..default()
                 })
                 .with_children(|col| {
-                    col.spawn(Node {
-                        width: Val::Px(216.0),
-                        flex_direction: FlexDirection::Row,
-                        flex_wrap: FlexWrap::Wrap,
-                        align_items: AlignItems::FlexStart,
-                        row_gap: Val::Px(3.0),
-                        column_gap: Val::Px(3.0),
-                        ..default()
-                    })
+                    // The card row sits above the hand-size caption in the
+                    // column's local Z order, so a card enlarged on hover
+                    // covers the caption instead of the text drawing over it.
+                    col.spawn((
+                        Node {
+                            width: Val::Px(216.0),
+                            flex_direction: FlexDirection::Row,
+                            flex_wrap: FlexWrap::Wrap,
+                            align_items: AlignItems::FlexStart,
+                            row_gap: Val::Px(3.0),
+                            column_gap: Val::Px(3.0),
+                            ..default()
+                        },
+                        ZIndex(1),
+                    ))
                     .with_children(|row| {
                         // 40×56 mini cards; hovering enlarges one to a readable
                         // preview that floats above the board.

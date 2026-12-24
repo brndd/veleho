@@ -632,11 +632,47 @@ pub enum LogKind {
     System,
 }
 
+/// Visual family of a card's projectile, so the board can colour-code effects
+/// at a glance (fire = damage, wave = Ninth Wave, shadow = black magic, ...).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProjectileKind {
+    Fire,
+    Wave,
+    Shadow,
+    Duel,
+    Ward,
+    Heal,
+    Draw,
+    Arcane,
+}
+
+/// One projectile thrown from `from` to a player affected by a card, attached
+/// to the log entry that announces the effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CardProjectile {
+    pub from: usize,
+    pub to: usize,
+    pub kind: ProjectileKind,
+}
+
+impl CardProjectile {
+    pub const fn new(from: usize, to: usize, kind: ProjectileKind) -> Self {
+        Self { from, to, kind }
+    }
+
+    /// A spell aimed at the caster themself (ward, heal, draw, self-cost...).
+    pub const fn self_cast(pid: usize, kind: ProjectileKind) -> Self {
+        Self { from: pid, to: pid, kind }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct LogEntry {
     pub turn: u32,
     pub text: String,
     pub kind: LogKind,
+    /// Presentation hint: projectiles thrown at players affected by this entry.
+    pub projectiles: Vec<CardProjectile>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1092,10 +1128,20 @@ impl Game {
     // ---- logging & low-level card movement --------------------------------
 
     fn push_log(&mut self, text: impl Into<String>, kind: LogKind) {
+        self.push_log_fx(text, kind, Vec::new());
+    }
+
+    fn push_log_fx(
+        &mut self,
+        text: impl Into<String>,
+        kind: LogKind,
+        projectiles: Vec<CardProjectile>,
+    ) {
         self.log.push(LogEntry {
             turn: self.turn_number,
             text: text.into(),
             kind,
+            projectiles,
         });
         if self.log_snapshots.is_some() {
             // Move the capture buffer aside while cloning so the snapshot does
@@ -1122,6 +1168,16 @@ impl Game {
 
     fn log(&mut self, text: impl Into<String>, kind: LogKind) {
         self.push_log(text, kind);
+    }
+
+    /// Log an entry that also fires projectile visuals at affected players.
+    fn log_fx(
+        &mut self,
+        text: impl Into<String>,
+        kind: LogKind,
+        projectiles: Vec<CardProjectile>,
+    ) {
+        self.push_log_fx(text, kind, projectiles);
     }
 
     fn name_of(&self, pid: usize) -> String {
@@ -1316,12 +1372,13 @@ impl Game {
                 self.players[target].fire_shield = false;
                 let tname = self.name_of(target);
                 let rname = self.name_of(rival);
-                self.log(
+                self.log_fx(
                     format!(
                         "Tulikilpi flares around {}! {} is turned back on {}.",
                         tname, source, rname
                     ),
                     LogKind::Spell,
+                    vec![CardProjectile::new(target, rival, ProjectileKind::Fire)],
                 );
                 if self.players[rival].alive {
                     self.apply_damage(rival, amount, "Tulikilpi", None);
@@ -1655,7 +1712,7 @@ impl Game {
                     }
                 }
                 let name = self.name_of(caster);
-                self.log(
+                self.log_fx(
                     format!(
                         "{} {} {} card{} from the deck with Reclaim.",
                         name,
@@ -1664,6 +1721,7 @@ impl Game {
                         if drawn == 1 { "" } else { "s" }
                     ),
                     LogKind::Spell,
+                    vec![CardProjectile::self_cast(caster, ProjectileKind::Draw)],
                 );
                 if !self.players[caster].hand.is_empty() {
                     self.queue.push_front(Step::BottomChoice { caster, count: 1 });
@@ -1818,7 +1876,7 @@ impl Game {
         self.mem_remove_card(loser, loser_card);
         // The winner keeps their wager; make sure nobody thinks it left.
         self.mem_remember_held(winner, winner_card);
-        self.log(
+        self.log_fx(
             format!(
                 "{} {} the duel! {} {} {}.",
                 wname,
@@ -1828,6 +1886,7 @@ impl Game {
                 loser_card.name()
             ),
             LogKind::Spell,
+            vec![CardProjectile::new(winner, loser, ProjectileKind::Duel)],
         );
         self.apply_card_damage(loser, DUEL_DAMAGE, "the duel", winner);
     }
@@ -1847,7 +1906,7 @@ impl Game {
                 self.discard.push(card);
                 self.mem_remove_card(target, card);
                 if card.is_pata_q() {
-                    self.log(
+                    self.log_fx(
                         format!(
                             "{} {} right! {} {} Pata Q — the Queen's curse claims them!",
                             nc,
@@ -1856,6 +1915,7 @@ impl Game {
                             verb(target, "discards", "discard")
                         ),
                         LogKind::Elimination,
+                        vec![CardProjectile::new(caster, target, ProjectileKind::Shadow)],
                     );
                     self.players[target].final_card = Some(card);
                     self.eliminate(
@@ -1864,7 +1924,7 @@ impl Game {
                         Some(card),
                     );
                 } else {
-                    self.log(
+                    self.log_fx(
                         format!(
                             "{} {} right! {} {} {}.",
                             nc,
@@ -1874,12 +1934,13 @@ impl Game {
                             card.name()
                         ),
                         LogKind::Spell,
+                        vec![CardProjectile::new(caster, target, ProjectileKind::Fire)],
                     );
                     self.apply_card_damage(target, JACK_HIT_DAMAGE, "Jack's Guess", caster);
                 }
             }
             None => {
-                self.log(
+                self.log_fx(
                     format!(
                         "{} {} wrong! {} {} no {}.",
                         nc,
@@ -1889,6 +1950,8 @@ impl Game {
                         guess.label()
                     ),
                     LogKind::Spell,
+                    // The failed guess backfires from the target onto the caster.
+                    vec![CardProjectile::new(target, caster, ProjectileKind::Fire)],
                 );
                 self.apply_damage(caster, JACK_MISS_DAMAGE, "Narrin kosto", None);
             }
@@ -1985,8 +2048,12 @@ impl Game {
         self.players[target].hand.push(caster_gift);
 
         let (nc, nt) = (self.name_of(caster), self.name_of(target));
+        let swap = vec![
+            CardProjectile::new(caster, target, ProjectileKind::Arcane),
+            CardProjectile::new(target, caster, ProjectileKind::Arcane),
+        ];
         if caster == HUMAN {
-            self.log(
+            self.log_fx(
                 format!(
                     "You give {} to {}; {} gives you {} in the King's Gift.",
                     caster_gift.name(),
@@ -1995,9 +2062,10 @@ impl Game {
                     target_gift.name()
                 ),
                 LogKind::Spell,
+                swap,
             );
         } else if target == HUMAN {
-            self.log(
+            self.log_fx(
                 format!(
                     "{} gives you {}; you give {} in the King's Gift.",
                     nc,
@@ -2005,14 +2073,16 @@ impl Game {
                     caster_gift.name()
                 ),
                 LogKind::Spell,
+                swap,
             );
         } else {
-            self.log(
+            self.log_fx(
                 format!(
                     "{} and {} exchange cards in secret under a King's Gift.",
                     nc, nt
                 ),
                 LogKind::Spell,
+                swap,
             );
         }
 
@@ -2173,7 +2243,7 @@ impl Game {
         self.draw_silent(pid);
         let name = self.name_of(pid);
         let n = self.deck.len();
-        self.log(
+        self.log_fx(
             format!(
                 "{} {} the flames with {} and {} a replacement. ({} left in the deck.)",
                 name,
@@ -2183,6 +2253,7 @@ impl Game {
                 n
             ),
             LogKind::Info,
+            vec![CardProjectile::self_cast(pid, ProjectileKind::Draw)],
         );
         self.drive();
     }
@@ -2201,7 +2272,7 @@ impl Game {
         let name = self.name_of(pid);
         self.players[pid].ward += WARD_GAIN;
         let ward = self.players[pid].ward;
-        self.log(
+        self.log_fx(
             format!(
                 "{} {} {} and {} an Octet Ward. (+{} Ward → {} Ward)",
                 name,
@@ -2212,6 +2283,7 @@ impl Game {
                 ward
             ),
             LogKind::Spell,
+            vec![CardProjectile::self_cast(pid, ProjectileKind::Ward)],
         );
         self.drive();
     }
@@ -2228,7 +2300,12 @@ impl Game {
         }
         self.take_hand_card(pid, idx);
         let name = self.name_of(pid);
-        self.log(
+        let targets = self.other_alive(pid);
+        let shots = targets
+            .iter()
+            .map(|&t| CardProjectile::new(pid, t, ProjectileKind::Wave))
+            .collect();
+        self.log_fx(
             format!(
                 "{} {} {} and {} the Ninth Wave!",
                 name,
@@ -2237,8 +2314,9 @@ impl Game {
                 verb(pid, "unleashes", "unleash")
             ),
             LogKind::Spell,
+            shots,
         );
-        for t in self.other_alive(pid) {
+        for t in targets {
             self.queue.push_back(Step::WaveHit { caster: pid, target: t });
         }
         self.drive();
@@ -2285,7 +2363,7 @@ impl Game {
         }
         self.take_hand_card(pid, idx);
         let (name, tname) = (self.name_of(pid), self.name_of(target));
-        self.log(
+        self.log_fx(
             format!(
                 "{} {} {} and {} {} to a duel!",
                 name,
@@ -2295,6 +2373,7 @@ impl Game {
                 tname
             ),
             LogKind::Spell,
+            vec![CardProjectile::new(pid, target, ProjectileKind::Duel)],
         );
         self.queue.push_back(Step::Duel { caster: pid, target });
         self.drive();
@@ -2355,7 +2434,7 @@ impl Game {
         } else {
             format!("{}'s hand", tname)
         };
-        self.log(
+        self.log_fx(
             format!(
                 "{} {} {} and {} at {}.",
                 name,
@@ -2365,6 +2444,7 @@ impl Game {
                 at
             ),
             LogKind::Spell,
+            vec![CardProjectile::new(pid, target, ProjectileKind::Arcane)],
         );
         self.queue.push_back(Step::Peek {
             viewer: pid,
@@ -2418,7 +2498,7 @@ impl Game {
         }
         self.take_hand_card(pid, idx);
         let (name, tname) = (self.name_of(pid), self.name_of(target));
-        self.log(
+        self.log_fx(
             format!(
                 "{} {} {} and {} Fireball at {}!",
                 name,
@@ -2428,6 +2508,7 @@ impl Game {
                 tname
             ),
             LogKind::Spell,
+            vec![CardProjectile::new(pid, target, ProjectileKind::Fire)],
         );
         self.queue.push_back(Step::Fireball {
             caster: pid,
@@ -2493,7 +2574,7 @@ impl Game {
             CopySpell::Stoke => {
                 self.draw_silent(pid);
                 let n = self.deck.len();
-                self.log(
+                self.log_fx(
                     format!(
                         "{} {} a card from the borrowed Stoke. ({} left in the deck.)",
                         name,
@@ -2501,12 +2582,13 @@ impl Game {
                         n
                     ),
                     LogKind::Info,
+                    vec![CardProjectile::self_cast(pid, ProjectileKind::Draw)],
                 );
             }
             CopySpell::Eight => {
                 self.players[pid].ward += WARD_GAIN;
                 let ward = self.players[pid].ward;
-                self.log(
+                self.log_fx(
                     format!(
                         "{} {} an Octet Ward with the borrowed spell. (+{} Ward → {} Ward)",
                         name,
@@ -2515,18 +2597,25 @@ impl Game {
                         ward
                     ),
                     LogKind::Spell,
+                    vec![CardProjectile::self_cast(pid, ProjectileKind::Ward)],
                 );
             }
             CopySpell::Nine => {
-                self.log(
+                let targets = self.other_alive(pid);
+                let shots = targets
+                    .iter()
+                    .map(|&t| CardProjectile::new(pid, t, ProjectileKind::Wave))
+                    .collect();
+                self.log_fx(
                     format!(
                         "{} {} the Ninth Wave with the borrowed spell!",
                         name,
                         verb(pid, "unleashes", "unleash")
                     ),
                     LogKind::Spell,
+                    shots,
                 );
-                for t in self.other_alive(pid) {
+                for t in targets {
                     self.queue.push_back(Step::WaveHit { caster: pid, target: t });
                 }
             }
@@ -2535,7 +2624,7 @@ impl Game {
             }
             CopySpell::Two => {
                 if let Some(t) = target {
-                    self.log(
+                    self.log_fx(
                         format!(
                             "{} {} {} to a duel with the borrowed 2!",
                             name,
@@ -2543,6 +2632,7 @@ impl Game {
                             tname
                         ),
                         LogKind::Spell,
+                        vec![CardProjectile::new(pid, t, ProjectileKind::Duel)],
                     );
                     self.queue.push_back(Step::Duel { caster: pid, target: t });
                 }
@@ -2573,7 +2663,7 @@ impl Game {
                     } else {
                         format!("{}'s hand", tname)
                     };
-                    self.log(
+                    self.log_fx(
                         format!(
                             "{} {} at {} with the borrowed Queen.",
                             name,
@@ -2581,6 +2671,7 @@ impl Game {
                             at
                         ),
                         LogKind::Spell,
+                        vec![CardProjectile::new(pid, t, ProjectileKind::Arcane)],
                     );
                     self.queue.push_back(Step::Peek {
                         viewer: pid,
@@ -2604,7 +2695,7 @@ impl Game {
             }
             CopySpell::Ace => {
                 if let Some(t) = target {
-                    self.log(
+                    self.log_fx(
                         format!(
                             "{} {} Fireball at {} with the borrowed Ace!",
                             name,
@@ -2612,6 +2703,7 @@ impl Game {
                             tname
                         ),
                         LogKind::Spell,
+                        vec![CardProjectile::new(pid, t, ProjectileKind::Fire)],
                     );
                     self.queue.push_back(Step::Fireball { caster: pid, target: t });
                 }
@@ -2661,7 +2753,13 @@ impl Game {
             .collect::<Vec<_>>()
             .join(" + ");
         let name = self.name_of(pid);
-        self.log(
+        let mut shots = vec![CardProjectile::self_cast(pid, ProjectileKind::Shadow)];
+        shots.extend(
+            targets
+                .iter()
+                .map(|&t| CardProjectile::new(pid, t, ProjectileKind::Shadow)),
+        );
+        self.log_fx(
             format!(
                 "{} {} BLACK MAGIC with {} — {}!",
                 name,
@@ -2670,6 +2768,7 @@ impl Game {
                 spell.name()
             ),
             LogKind::Spell,
+            shots,
         );
         let cost = pip_sum_damage(info.pip_sum);
         match spell {
@@ -2737,13 +2836,14 @@ impl Game {
         match spell {
             RedSpell::Tulikilpi => {
                 self.players[pid].fire_shield = true;
-                self.log(
+                self.log_fx(
                     format!(
                         "{} {} Tulikilpi — the next damage a rival deals them is turned back!",
                         name,
                         verb(pid, "raises", "raise")
                     ),
                     LogKind::Spell,
+                    vec![CardProjectile::self_cast(pid, ProjectileKind::Ward)],
                 );
             }
             RedSpell::BubbleShield => {
@@ -2752,7 +2852,7 @@ impl Game {
                 p.hp += healed;
                 let (hp, max_hp) = (p.hp, p.max_hp);
                 if healed > 0 {
-                    self.log(
+                    self.log_fx(
                         format!(
                             "{} {} restored by Bubble Shield (+{} HP). ({}/{} HP)",
                             name,
@@ -2762,9 +2862,10 @@ impl Game {
                             max_hp
                         ),
                         LogKind::Good,
+                        vec![CardProjectile::self_cast(pid, ProjectileKind::Heal)],
                     );
                 } else {
-                    self.log(
+                    self.log_fx(
                         format!(
                             "{} {} Bubble Shield, but is already at full health. ({}/{} HP)",
                             name,
@@ -2773,18 +2874,20 @@ impl Game {
                             max_hp
                         ),
                         LogKind::Spell,
+                        vec![CardProjectile::self_cast(pid, ProjectileKind::Heal)],
                     );
                 }
             }
             RedSpell::HovinTurva => {
                 self.players[pid].court_ward = true;
-                self.log(
+                self.log_fx(
                     format!(
                         "{} {} Hovin turva — rivals cannot target them with cards until their next turn!",
                         name,
                         verb(pid, "raises", "raise")
                     ),
                     LogKind::Spell,
+                    vec![CardProjectile::self_cast(pid, ProjectileKind::Ward)],
                 );
             }
         }
@@ -3962,6 +4065,255 @@ mod tests {
         );
         println!("duels {duels}, jack hits {jack_hits} / misses {jack_misses}");
         println!("spells {spells:?}");
+    }
+
+    fn shots_since(g: &Game, from: usize) -> Vec<(usize, usize, ProjectileKind)> {
+        g.log[from..]
+            .iter()
+            .flat_map(|l| l.projectiles.iter().map(|p| (p.from, p.to, p.kind)))
+            .collect()
+    }
+
+    fn turn_of(g: &mut Game, pid: usize) {
+        g.current = pid;
+        g.phase = if pid == HUMAN { Phase::HumanTurn } else { Phase::AiTurn };
+    }
+
+    #[test]
+    fn card_effects_log_projectiles_at_affected_players() {
+        use ProjectileKind::*;
+
+        // Stoke: a draw spell thrown at the caster themself.
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("3C"), c("AH")];
+        g.deck.push_back(c("2S"));
+        let at = g.log.len();
+        g.play_stoke(HUMAN, 0);
+        assert_eq!(shots_since(&g, at), vec![(HUMAN, HUMAN, Draw)]);
+
+        // Octet Ward: self-cast protection.
+        let mut g = table();
+        turn_of(&mut g, 1);
+        g.players[1].hand = vec![c("8C"), c("AH")];
+        let at = g.log.len();
+        g.play_eight(1, 0);
+        assert_eq!(shots_since(&g, at), vec![(1, 1, Ward)]);
+
+        // Reclaim: draw 2 / bottom 1 lands on the caster.
+        let mut g = table();
+        turn_of(&mut g, 1);
+        g.players[1].hand = vec![c("10C"), c("4H"), c("5H")];
+        g.deck.extend([c("AS"), c("KS"), c("QS")]);
+        let at = g.log.len();
+        g.play_ten(1, 0);
+        assert_eq!(shots_since(&g, at), vec![(1, 1, Draw)]);
+
+        // Ninth Wave: one wave projectile per rival.
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("9C")];
+        let at = g.log.len();
+        g.play_nine(HUMAN, 0);
+        assert_eq!(
+            shots_since(&g, at),
+            vec![(HUMAN, 1, Wave), (HUMAN, 2, Wave), (HUMAN, 3, Wave)]
+        );
+
+        // Fireball into Tulikilpi: shot to the target, then turned back on the caster.
+        let mut g = table();
+        turn_of(&mut g, 1);
+        g.players[1].hand = vec![c("AS")];
+        g.players[2].fire_shield = true;
+        let at = g.log.len();
+        g.play_ace(1, 0, 2);
+        assert_eq!(shots_since(&g, at), vec![(1, 2, Fire), (2, 1, Fire)]);
+
+        // Duel: challenge projectile, then a winning bolt from winner to loser.
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("2S"), c("KS"), c("4C")];
+        g.players[1].hand = vec![c("3C"), c("4D")];
+        let at = g.log.len();
+        g.play_two(HUMAN, 0, 1);
+        assert_eq!(shots_since(&g, at), vec![(HUMAN, 1, Duel)]);
+        let at = g.log.len();
+        g.submit_wager(0); // wager the King
+        assert_eq!(shots_since(&g, at), vec![(HUMAN, 1, Duel)]);
+
+        // Jack's Guess: hit -> caster to target; miss -> backfires on caster; Pata Q -> curse.
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("JS"), c("4C")];
+        g.players[1].hand = vec![c("3C"), c("4D")];
+        let at = g.log.len();
+        g.play_jack(HUMAN, 0, 1, Guess::Three);
+        assert_eq!(shots_since(&g, at), vec![(HUMAN, 1, Fire)]);
+
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("JS"), c("4C")];
+        g.players[1].hand = vec![c("4D"), c("5D")];
+        let at = g.log.len();
+        g.play_jack(HUMAN, 0, 1, Guess::Three);
+        assert_eq!(shots_since(&g, at), vec![(1, HUMAN, Fire)]);
+
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("JS"), c("4C")];
+        g.players[1].hand = vec![c("QS"), c("4D")];
+        let at = g.log.len();
+        g.play_jack(HUMAN, 0, 1, Guess::PataQ);
+        assert_eq!(shots_since(&g, at), vec![(HUMAN, 1, Shadow)]);
+
+        // Queen's Gaze: an arcane eye-bolt at the hand being read.
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("QH"), c("4C")];
+        g.players[1].hand = vec![c("3C"), c("4D")];
+        g.deck.push_back(c("AS"));
+        let at = g.log.len();
+        g.play_queen(HUMAN, 0, 1);
+        assert_eq!(shots_since(&g, at), vec![(HUMAN, 1, Arcane)]);
+        g.ack_reveal();
+
+        // King's Gift: cards fly both ways once the exchange resolves.
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("KS"), c("4C")];
+        g.players[1].hand = vec![c("3C"), c("4D")];
+        g.deck.push_back(c("AS"));
+        let at = g.log.len();
+        g.play_king(HUMAN, 0, 1);
+        assert!(shots_since(&g, at).is_empty(), "nothing has been exchanged yet");
+        g.submit_king_gift(0);
+        assert_eq!(
+            shots_since(&g, at),
+            vec![(HUMAN, 1, Arcane), (1, HUMAN, Arcane)]
+        );
+
+        // Black magic: self-cost plus every target, in shadow violet.
+        let mut g = table();
+        turn_of(&mut g, 1);
+        g.players[1].hand = vec![c("4C"), c("6C"), c("9D")];
+        let at = g.log.len();
+        g.play_black_pair(1, BlackSpell::KirottuFireball, &[0, 2]);
+        assert_eq!(
+            shots_since(&g, at),
+            vec![(1, 1, Shadow), (1, 0, Shadow), (1, 2, Shadow)]
+        );
+
+        let mut g = table();
+        turn_of(&mut g, 1);
+        g.players[1].hand = vec![c("4C"), c("6C"), c("9D")];
+        g.players[2].hand = vec![c("3D"), c("4D")];
+        let at = g.log.len();
+        g.play_black_pair(1, BlackSpell::Pikkupaha, &[2]);
+        assert_eq!(
+            shots_since(&g, at),
+            vec![(1, 1, Shadow), (1, 2, Shadow)]
+        );
+
+        let mut g = table();
+        turn_of(&mut g, 1);
+        g.players[1].hand = vec![c("4C"), c("6C"), c("9D")];
+        g.players[2].hand = vec![c("3D"), c("4D")];
+        let at = g.log.len();
+        g.play_black_pair(1, BlackSpell::Veijariheitto, &[2]);
+        assert_eq!(
+            shots_since(&g, at),
+            vec![(1, 1, Shadow), (1, 2, Shadow)]
+        );
+
+        // Protection magic: ward, heal or court ward thrown at the caster.
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("4H"), c("6H")];
+        let at = g.log.len();
+        g.play_red_pair(HUMAN, RedSpell::Tulikilpi);
+        assert_eq!(shots_since(&g, at), vec![(HUMAN, HUMAN, Ward)]);
+
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hp = 5;
+        g.players[HUMAN].hand = vec![c("4H"), c("6H")];
+        let at = g.log.len();
+        g.play_red_pair(HUMAN, RedSpell::BubbleShield);
+        assert_eq!(shots_since(&g, at), vec![(HUMAN, HUMAN, Heal)]);
+
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("4H"), c("6H")];
+        let at = g.log.len();
+        g.play_red_pair(HUMAN, RedSpell::HovinTurva);
+        assert_eq!(shots_since(&g, at), vec![(HUMAN, HUMAN, Ward)]);
+    }
+
+    #[test]
+    fn joker_copy_spells_also_throw_projectiles() {
+        use ProjectileKind::*;
+        let setup = |hand: Vec<Card>, target: Vec<Card>| {
+            let mut g = table();
+            turn_of(&mut g, 1);
+            g.players[1].hand = hand;
+            g.players[2].hand = target;
+            g
+        };
+
+        let mut g = setup(vec![joker(0), c("4C")], vec![]);
+        g.deck.push_back(c("AS"));
+        let at = g.log.len();
+        g.play_joker_copy(1, 0, CopySpell::Stoke, None, None);
+        assert_eq!(shots_since(&g, at), vec![(1, 1, Draw)]);
+
+        let mut g = setup(vec![joker(0), c("KS")], vec![c("3D")]);
+        let at = g.log.len();
+        g.play_joker_copy(1, 0, CopySpell::Two, Some(2), None);
+        let shots = shots_since(&g, at);
+        assert_eq!(shots.first(), Some(&(1, 2, Duel)));
+        assert!(shots.iter().all(|s| s.2 == Duel));
+
+        let mut g = setup(vec![joker(0), c("4C")], vec![]);
+        let at = g.log.len();
+        g.play_joker_copy(1, 0, CopySpell::Eight, None, None);
+        assert_eq!(shots_since(&g, at), vec![(1, 1, Ward)]);
+
+        let mut g = setup(vec![joker(0), c("4C")], vec![]);
+        let at = g.log.len();
+        g.play_joker_copy(1, 0, CopySpell::Nine, None, None);
+        assert_eq!(
+            shots_since(&g, at),
+            vec![(1, 0, Wave), (1, 2, Wave), (1, 3, Wave)]
+        );
+
+        let mut g = setup(vec![joker(0), c("KS"), c("4C")], vec![]);
+        g.deck.extend([c("AS"), c("QS"), c("JS")]);
+        let at = g.log.len();
+        g.play_joker_copy(1, 0, CopySpell::Ten, None, None);
+        assert_eq!(shots_since(&g, at), vec![(1, 1, Draw)]);
+
+        let mut g = setup(vec![joker(0), c("4C")], vec![c("3D"), c("4D")]);
+        let at = g.log.len();
+        g.play_joker_copy(1, 0, CopySpell::Jack, Some(2), Some(Guess::Three));
+        assert_eq!(shots_since(&g, at), vec![(1, 2, Fire)]);
+
+        let mut g = setup(vec![joker(0), c("4C")], vec![c("3D"), c("4D")]);
+        let at = g.log.len();
+        g.play_joker_copy(1, 0, CopySpell::Queen, Some(2), None);
+        assert_eq!(shots_since(&g, at), vec![(1, 2, Arcane)]);
+
+        let mut g = setup(vec![joker(0), c("KS")], vec![c("3D"), c("4D")]);
+        let at = g.log.len();
+        g.play_joker_copy(1, 0, CopySpell::King, Some(2), None);
+        assert_eq!(
+            shots_since(&g, at),
+            vec![(1, 2, Arcane), (2, 1, Arcane)]
+        );
+
+        let mut g = setup(vec![joker(0), c("4C")], vec![c("3D"), c("4D")]);
+        let at = g.log.len();
+        g.play_joker_copy(1, 0, CopySpell::Ace, Some(2), None);
+        assert_eq!(shots_since(&g, at), vec![(1, 2, Fire)]);
     }
 
     #[test]

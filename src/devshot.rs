@@ -43,6 +43,7 @@ const SHOT_NAMES: &[&str] = &[
     "20_round_complete.png",
     "21_discard_pile.png",
     "22_secret_exchange.png",
+    "23_kirottu_volley.png",
 ];
 
 fn card(id: u8) -> Card {
@@ -120,36 +121,43 @@ fn showcase_board() -> Game {
         turn: 4,
         text: "You give Eight of Clubs to Morvan; Morvan gives you Two of Hearts in the King's Gift.".into(),
         kind: LogKind::Spell,
+        projectiles: Vec::new(),
     });
     g.log.push(LogEntry {
         turn: 5,
         text: "Selene plays 2 of Diamonds and challenges Azrael to a duel!".into(),
         kind: LogKind::Spell,
+        projectiles: Vec::new(),
     });
     g.log.push(LogEntry {
         turn: 5,
         text: "Selene wagers Four of Hearts; Azrael wagers Three of Spades.".into(),
         kind: LogKind::Spell,
+        projectiles: Vec::new(),
     });
     g.log.push(LogEntry {
         turn: 5,
         text: "Selene wins the duel! Azrael discards Three of Spades.".into(),
         kind: LogKind::Spell,
+        projectiles: Vec::new(),
     });
     g.log.push(LogEntry {
         turn: 5,
         text: "Azrael takes 3 fire damage from the duel. (7/10 HP)".into(),
         kind: LogKind::Damage,
+        projectiles: Vec::new(),
     });
     g.log.push(LogEntry {
         turn: 5,
         text: "Selene plays 8 of Diamonds and raises an Octet Ward. (+3 Ward → 3 Ward)".into(),
         kind: LogKind::Spell,
+        projectiles: Vec::new(),
     });
     g.log.push(LogEntry {
         turn: 6,
         text: "You draw a card. (31 left in the deck.)".into(),
         kind: LogKind::Info,
+        projectiles: Vec::new(),
     });
     refill_deck(&mut g);
     g
@@ -211,11 +219,13 @@ fn end_fixture() -> Game {
         turn: 22,
         text: "The ritual ends: Last Wizard Standing.".into(),
         kind: LogKind::System,
+        projectiles: Vec::new(),
     });
     g.log.push(LogEntry {
         turn: 22,
         text: "You win the ritual!".into(),
         kind: LogKind::Good,
+        projectiles: Vec::new(),
     });
     refill_deck(&mut g);
     g
@@ -338,6 +348,37 @@ fn scripted_morvan_turn() -> (Game, Game, Vec<LogEntry>, Vec<Game>, Vec<Beat>) {
     (before, g, logs, snaps, beats)
 }
 
+/// Script a human Kirottu Fireball at Morvan and Selene: three shadow
+/// projectiles leave the human hand for the caster and both targets.
+fn scripted_kirottu_volley() -> (Game, Game, Vec<LogEntry>, Vec<Game>, Vec<Beat>) {
+    let mut g = plain_game(
+        [
+            vec![42, 44, 0, 14, 8], // 4♣, 6♣, A♠, 2♥, 9♠
+            vec![25, 45, 46, 11],
+            vec![32, 16, 47, 10],
+            vec![26, 4, 40, 18],
+        ],
+        &[13, 22, 2, 33],
+    );
+    g.turn_number = 9;
+    g.heat = 1;
+    g.current = HUMAN;
+    g.phase = Phase::HumanTurn;
+    g.awaiting = None;
+    let before = g.clone();
+    let start = before.log.len();
+    g.begin_log_capture();
+    g.play_black_pair(HUMAN, BlackSpell::KirottuFireball, &[1, 2]);
+    let snaps = g.take_log_capture();
+    let logs = g.log[start..].to_vec();
+    let beats = presentation::build_beats(&before, &logs, &snaps);
+    assert!(
+        beats.first().is_some_and(|b| b.visual.projectiles.len() == 3),
+        "Kirottu volley should throw three projectiles"
+    );
+    (before, g, logs, snaps, beats)
+}
+
 /// Match state after a five-round classic: You 3, Morvan 1, Selene 0, Azrael 1.
 fn fixture_final_match() -> MatchState {
     use crate::ui::RoundRecord;
@@ -400,6 +441,7 @@ fn discard_fixture() -> Game {
         turn: 6,
         text: "You place 6 of Hearts on the bottom of the deck.".into(),
         kind: LogKind::Spell,
+        projectiles: Vec::new(),
     });
     g
 }
@@ -420,11 +462,13 @@ fn secret_exchange_fixture() -> Game {
         turn: 6,
         text: "Azrael wagers 10 of Hearts; Selene wagers 7 of Hearts.".into(),
         kind: LogKind::Spell,
+        projectiles: Vec::new(),
     });
     g.log.push(LogEntry {
         turn: 6,
         text: "Azrael wins the duel! Selene discards 7 of Hearts.".into(),
         kind: LogKind::Spell,
+        projectiles: Vec::new(),
     });
     g.current = 1;
     g.phase = Phase::AiTurn;
@@ -639,6 +683,21 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
             ui.screen = Screen::Game;
             ui.overlay = Some(Overlay::Log { page: 0 });
             ui.game = secret_exchange_fixture();
+        }
+        22 => {
+            // Kirottu Fireball volley: three shadow projectiles leave the
+            // human hand for the caster (self-cost) and both chosen rivals.
+            let (_before, _after, _logs, snaps, beats) = scripted_kirottu_volley();
+            ui.screen = Screen::Game;
+            ui.overlay = None;
+            ui.match_state = MatchState::default();
+            ui.game = snaps[0].clone();
+            ui.selected_card = None;
+            ui.plan = None;
+            ui.bottom_selected.clear();
+            ui.sync_visuals_to_game();
+            presentation::apply_human_beats(ui, &beats);
+            return;
         }
         _ => {}
     }
