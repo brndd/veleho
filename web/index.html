@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <meta name="theme-color" content="#030509" />
+  <title>VELEHO 2.0 — Arcane Card Ritual</title>
+  <style>
+    :root { color-scheme: dark; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #030509;
+      color: #f2dfb4;
+      font-family: Georgia, "Times New Roman", serif;
+      overscroll-behavior: none;
+    }
+    #veleho-shell {
+      position: fixed;
+      inset: 0;
+      background: radial-gradient(ellipse at 50% 35%, #101d30 0%, #050911 62%, #020408 100%);
+    }
+    #veleho-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+      touch-action: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    #veleho-loading {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 0.7rem;
+      background: radial-gradient(ellipse at 50% 40%, #12233a 0%, #050911 65%, #020408 100%);
+      z-index: 10;
+      text-align: center;
+      padding: 1.5rem;
+      box-sizing: border-box;
+      transition: opacity 0.6s ease;
+    }
+    #veleho-loading h1 {
+      margin: 0;
+      font-size: clamp(2.3rem, 8vw, 5.5rem);
+      letter-spacing: 0.06em;
+      color: #f7da94;
+      text-shadow: 0 4px 0 #3c2410, 0 0 34px rgba(240, 190, 90, 0.28);
+      font-weight: 700;
+    }
+    #veleho-loading p { margin: 0; color: #cbb486; font-style: italic; font-size: 1.02rem; }
+    #veleho-loading .bar {
+      width: min(280px, 64vw);
+      height: 4px;
+      margin-top: 0.6rem;
+      border-radius: 4px;
+      background: linear-gradient(90deg, transparent, #e2b65f, transparent);
+      background-size: 200% 100%;
+      animation: sweep 1.4s linear infinite;
+    }
+    #veleho-loading.error .bar { display: none; }
+    #veleho-loading.error p { color: #ff9c88; font-style: normal; white-space: pre-wrap; }
+    @keyframes sweep { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+  </style>
+</head>
+<body>
+  <div id="veleho-shell">
+    <canvas id="veleho-canvas" tabindex="0" aria-label="VELEHO 2.0 game canvas"></canvas>
+  </div>
+  <div id="veleho-loading" role="status" aria-live="polite">
+    <h1>VELEHO 2.0</h1>
+    <p id="veleho-status">Shuffling the deck and lighting the candles…</p>
+    <div class="bar"></div>
+  </div>
+  <script type="module">
+    import init from './veleho.js';
+    const loading = document.getElementById('veleho-loading');
+    const status = document.getElementById('veleho-status');
+    init()
+      .then(() => {
+        loading.style.opacity = '0';
+        setTimeout(() => loading.remove(), 650);
+        document.getElementById('veleho-canvas').focus();
+      })
+      .catch((err) => {
+        console.error(err);
+        loading.classList.add('error');
+        status.textContent = 'The ritual could not start.\n' + (err && err.message ? err.message : err);
+      });
+  </script>
+</body>
+</html>

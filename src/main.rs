@@ -1,0 +1,72 @@
+mod ai;
+#[cfg(debug_assertions)]
+mod devshot;
+mod game;
+mod overlays;
+mod rules;
+mod ui;
+
+use bevy::asset::AssetPlugin;
+use bevy::prelude::*;
+use bevy::ui::UiScale;
+use bevy::window::WindowResolution;
+
+/// Where the runtime looks for `assets/`.
+///
+/// During native development `cargo run`/`target/debug/veleho` can be launched
+/// from anywhere, so prefer the project's asset directory when it exists.
+/// Packaged desktop builds, mobile targets and the web build use the standard
+/// relative `assets` folder next to the executable / beside index.html.
+fn assets_path() -> String {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    {
+        let dev_path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets");
+        if std::path::Path::new(dev_path).exists() {
+            return dev_path.to_string();
+        }
+    }
+    "assets".to_string()
+}
+
+fn main() {
+    let mut app = App::new();
+    app.insert_resource(ClearColor(Color::srgb_u8(3, 5, 9)))
+        .add_plugins(
+            DefaultPlugins
+                .set(AssetPlugin {
+                    file_path: assets_path(),
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "VELEHO 2.0 — Arcane Card Ritual".into(),
+                        resolution: WindowResolution::new(1440.0, 900.0),
+                        resizable: true,
+                        // On the web, render into the canvas defined by web/index.html.
+                        canvas: Some("#veleho-canvas".into()),
+                        fit_canvas_to_parent: true,
+                        ..default()
+                    }),
+                    ..default()
+                }),
+        )
+        .insert_resource(UiScale(1.0))
+        .init_resource::<ui::UiState>()
+        .add_systems(Startup, ui::setup)
+        .add_systems(
+            Update,
+            (
+                ui::update_ui_scale,
+                ui::handle_escape,
+                ui::handle_actions,
+                ui::ai_timer_system,
+                ui::rebuild_ui,
+                ui::hover_buttons,
+                ui::animate_thinking,
+            )
+                .chain(),
+        );
+    #[cfg(debug_assertions)]
+    app.add_systems(Update, devshot::devshot_system);
+    app.run();
+}
