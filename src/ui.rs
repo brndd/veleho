@@ -388,6 +388,31 @@ pub struct HoverStyle {
     pub hover_border: Color,
 }
 
+/// Smooth hover preview for a small card in a rival's hand: while hovered it
+/// grows to readable size and rises above its sibling cards (`ZIndex`) without
+/// escaping the panel's draw order — so dialogs and overlays still cover it.
+#[derive(Component)]
+pub struct HoverZoom {
+    pub amount: f32,
+    /// Full-hover scale factor (1.0 = resting size).
+    pub zoom: f32,
+    /// Pixels raised at full hover.
+    pub lift: f32,
+    /// Local ZIndex while the preview is visible.
+    pub hover_z: i32,
+    /// Local ZIndex at rest.
+    pub rest_z: i32,
+}
+
+/// Hearthstone-style motion for a full-height hand card: hovering pops it to
+/// the top of the overlapping fan and lifts/enlarges it slightly.
+#[derive(Component)]
+pub struct HandCardMotion {
+    pub hover: f32,
+    pub base_z: i32,
+    pub selected: bool,
+}
+
 #[derive(Component)]
 pub struct ThinkingDots {
     pub base: String,
@@ -953,6 +978,61 @@ pub fn hover_buttons(
         let active = hovered.get();
         bg.0 = if active { style.hover_bg } else { style.normal_bg };
         border.set_all(if active { style.hover_border } else { style.normal_border });
+    }
+}
+
+/// Animate hand cards toward their hover target: the hovered card rises above
+/// the overlapping fan (higher `ZIndex`), lifts and scales up a little.
+pub fn animate_hand_cards(
+    time: Res<Time>,
+    mut q: Query<(&Hovered, &mut HandCardMotion, &mut UiTransform, &mut ZIndex)>,
+) {
+    let dt = time.delta_secs();
+    let k = 1.0 - (-dt * 17.0).exp();
+    for (hovered, mut motion, mut tr, mut z) in &mut q {
+        let target = if hovered.get() { 1.0 } else { 0.0 };
+        motion.hover += (target - motion.hover) * k;
+        if (target - motion.hover).abs() < 0.004 {
+            motion.hover = target;
+        }
+        let h = motion.hover;
+        // Selected cards peek up just into the header edge; hovered cards lift
+        // clear of the fan and enlarge so the full face is easy to read.
+        let sel_lift = if motion.selected { 4.0 } else { 0.0 };
+        let sel_scale = if motion.selected { 0.015 } else { 0.0 };
+        tr.translation = Val2::px(0.0, -(sel_lift + 12.0 * h));
+        tr.scale = Vec2::splat(1.0 + sel_scale + 0.08 * h);
+        z.0 = if hovered.get() || h > 0.04 {
+            90 + motion.base_z
+        } else if motion.selected {
+            70 + motion.base_z
+        } else {
+            motion.base_z
+        };
+    }
+}
+
+/// Animate small opponent-hand cards: hovering enlarges the card smoothly
+/// into a readable preview and raises it above the rest of the board.
+pub fn animate_hover_zoom(
+    time: Res<Time>,
+    mut q: Query<(&Hovered, &mut HoverZoom, &mut UiTransform, &mut ZIndex)>,
+) {
+    let dt = time.delta_secs();
+    let k = 1.0 - (-dt * 18.0).exp();
+    for (hovered, mut zoom, mut tr, mut z) in &mut q {
+        let target = if hovered.get() { 1.0 } else { 0.0 };
+        zoom.amount += (target - zoom.amount) * k;
+        if (target - zoom.amount).abs() < 0.004 {
+            zoom.amount = target;
+        }
+        let a = zoom.amount;
+        tr.scale = Vec2::splat(1.0 + (zoom.zoom - 1.0) * a);
+        tr.translation = Val2::px(0.0, -zoom.lift * a);
+        // Local ZIndex only: the enlarged card sits above its sibling cards in
+        // the same hand row, but stays inside the panel's stacking context so
+        // modals, backdrops and the FX layer still draw over it.
+        z.0 = if a > 0.02 { zoom.hover_z } else { zoom.rest_z };
     }
 }
 
@@ -2111,9 +2191,9 @@ fn spawn_game(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState) 
     // Opponent panels: Selene presides at the top; Morvan and Azrael flank
     // the arena on the left, opposite the action feed.
     let tv = compute_target_view(ui);
-    spawn_opponent_panel(p, f, art, ui, 1, 52.0, 264.0, 392.0, 124.0, &tv);
-    spawn_opponent_panel(p, f, art, ui, 2, 604.0, 130.0, 392.0, 124.0, &tv);
-    spawn_opponent_panel(p, f, art, ui, 3, 52.0, 492.0, 392.0, 124.0, &tv);
+    spawn_opponent_panel(p, f, art, ui, 1, 52.0, 264.0, 440.0, 130.0, &tv);
+    spawn_opponent_panel(p, f, art, ui, 2, 580.0, 128.0, 440.0, 130.0, &tv);
+    spawn_opponent_panel(p, f, art, ui, 3, 52.0, 492.0, 440.0, 130.0, &tv);
 
     // Center ritual medallion, piles and ticker.
     spawn_center(p, f, art, ui);
@@ -2477,9 +2557,6 @@ fn spawn_opponent_panel(
                             BONE
                         },
                     );
-                    if active && alive {
-                        label(nr, "· ACTING", &f.heading_bold, 9.6, GOLD);
-                    }
                 });
                 label(
                     mid,
@@ -2497,7 +2574,7 @@ fn spawn_opponent_panel(
                     ..default()
                 })
                 .with_children(|hp| {
-                    spawn_hp_bar(hp, f, pid, ui.hp_display[pid], player.max_hp, 74.0);
+                    spawn_hp_bar(hp, f, pid, ui.hp_display[pid], player.max_hp, 58.0);
                 });
                 mid.spawn(Node {
                     flex_direction: FlexDirection::Row,
@@ -2518,7 +2595,7 @@ fn spawn_opponent_panel(
             let backs = hand_len.saturating_sub(shown_seen);
             panel
                 .spawn(Node {
-                    width: Val::Px(150.0),
+                    width: Val::Px(216.0),
                     flex_shrink: 0.0,
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::FlexStart,
@@ -2527,24 +2604,26 @@ fn spawn_opponent_panel(
                 })
                 .with_children(|col| {
                     col.spawn(Node {
-                        width: Val::Px(150.0),
+                        width: Val::Px(216.0),
                         flex_direction: FlexDirection::Row,
                         flex_wrap: FlexWrap::Wrap,
                         align_items: AlignItems::FlexStart,
                         row_gap: Val::Px(3.0),
-                        column_gap: Val::Px(2.0),
+                        column_gap: Val::Px(3.0),
                         ..default()
                     })
                     .with_children(|row| {
+                        // 40×56 mini cards; hovering enlarges one to a readable
+                        // preview that floats above the board.
                         for card in known.iter().take(shown_seen) {
                             row.spawn((
                                 Node {
-                                    width: Val::Px(28.0),
-                                    height: Val::Px(39.0),
+                                    width: Val::Px(40.0),
+                                    height: Val::Px(56.0),
                                     flex_shrink: 0.0,
-                                    border: UiRect::all(Val::Px(1.8)),
+                                    border: UiRect::all(Val::Px(2.0)),
                                     overflow: Overflow::clip(),
-                                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                                    border_radius: BorderRadius::all(Val::Px(5.0)),
                                     ..default()
                                 },
                                 BorderColor::all(CYAN),
@@ -2554,26 +2633,46 @@ fn spawn_opponent_panel(
                                     image_mode: NodeImageMode::Stretch,
                                     ..default()
                                 },
+                                Hovered::default(),
+                                HoverZoom {
+                                    amount: 0.0,
+                                    zoom: 3.0,
+                                    lift: 0.0,
+                                    hover_z: 50,
+                                    rest_z: 1,
+                                },
+                                UiTransform::IDENTITY,
+                                ZIndex(1),
                             ));
                         }
                         for _ in 0..backs {
                             row.spawn((
                                 Node {
-                                    width: Val::Px(28.0),
-                                    height: Val::Px(39.0),
+                                    width: Val::Px(40.0),
+                                    height: Val::Px(56.0),
                                     flex_shrink: 0.0,
-                                    border: UiRect::all(Val::Px(1.0)),
+                                    border: UiRect::all(Val::Px(1.2)),
                                     overflow: Overflow::clip(),
-                                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                                    border_radius: BorderRadius::all(Val::Px(5.0)),
                                     ..default()
                                 },
-                                BorderColor::all(Color::srgba_u8(150, 116, 64, 160)),
+                                BorderColor::all(Color::srgba_u8(150, 116, 64, 170)),
                                 BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
                                 ImageNode {
                                     image: art.card_back.clone(),
                                     image_mode: NodeImageMode::Stretch,
                                     ..default()
                                 },
+                                Hovered::default(),
+                                HoverZoom {
+                                    amount: 0.0,
+                                    zoom: 3.0,
+                                    lift: 0.0,
+                                    hover_z: 50,
+                                    rest_z: 1,
+                                },
+                                UiTransform::IDENTITY,
+                                ZIndex(1),
                             ));
                         }
                         if hand_len == 0 {
@@ -2591,14 +2690,14 @@ fn spawn_opponent_panel(
                         col,
                         info,
                         &f.heading_bold,
-                        8.8,
+                        9.4,
                         if shown_seen > 0 { CYAN } else { MUTED },
                     );
                 });
         } else {
             panel
                 .spawn(Node {
-                    width: Val::Px(150.0),
+                    width: Val::Px(216.0),
                     height: Val::Px(64.0),
                     flex_shrink: 0.0,
                     flex_direction: FlexDirection::Column,
@@ -2615,7 +2714,7 @@ fn spawn_opponent_panel(
                             &f.sans,
                             10.0,
                             Color::srgba_u8(160, 140, 124, 200),
-                            146.0,
+                            208.0,
                             Justify::Center,
                         );
                     }
@@ -3043,6 +3142,30 @@ fn spawn_human_panel(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &Ui
     });
 }
 
+/// Full-height hand fan geometry. Cards use the entire height of the hand
+/// zone's card area (204 px) at the art's 5:7 aspect, and overlap horizontally
+/// whenever there are too many to sit side by side in the 484 px inner width.
+pub const HAND_CARD_H: f32 = 204.0;
+pub const HAND_CARD_W: f32 = HAND_CARD_H / 1.4;
+pub const HAND_FAN_W: f32 = 484.0;
+
+/// Left offsets for `n` full-height cards centred in the fan area. With few
+/// cards they sit side by side (12 px apart); with more they overlap by the
+/// same step so every card still shows a readable left strip.
+pub fn hand_fan_offsets(n: usize, area_w: f32, card_w: f32) -> Vec<f32> {
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![(area_w - card_w) * 0.5];
+    }
+    let max_step = card_w + 12.0;
+    let step = ((area_w - card_w) / (n as f32 - 1.0)).min(max_step);
+    let total = card_w + step * (n as f32 - 1.0);
+    let start = (area_w - total) * 0.5;
+    (0..n).map(|i| start + step * i as f32).collect()
+}
+
 fn spawn_hand(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState, _tv: &TargetView) {
     let game = ui.view();
     let hand = &game.players[HUMAN].hand;
@@ -3056,22 +3179,6 @@ fn spawn_hand(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState, 
         && ui.overlay.is_none()
         && !ui.is_presenting()
         && game.awaiting.is_none();
-    let n = hand.len();
-    let (card_w, gap) = match n {
-        0 | 1 => (152.0, 16.0),
-        2 => (146.0, 20.0),
-        3 => (134.0, 16.0),
-        4 => (108.0, 10.0),
-        5 => (87.0, 8.0),
-        6 => (72.0, 6.0),
-        7 => (61.0, 5.0),
-        _ => {
-            let g = 4.0;
-            let w = ((476.0 - g * (n as f32 - 1.0)) / n as f32).max(30.0);
-            (w, g)
-        }
-    };
-    let card_h = card_w * 1.4;
 
     p.spawn((
         Node {
@@ -3095,7 +3202,7 @@ fn spawn_hand(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState, 
         // Header strip.
         zone.spawn(Node {
             width: Val::Percent(100.0),
-            height: Val::Px(28.0),
+            height: Val::Px(22.0),
             flex_direction: FlexDirection::Row,
             align_items: AlignItems::Center,
             justify_content: JustifyContent::SpaceBetween,
@@ -3103,7 +3210,7 @@ fn spawn_hand(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState, 
             ..default()
         })
         .with_children(|head| {
-            label(head, "YOUR HAND", &f.heading_bold, 12.6, INK);
+            label(head, "YOUR HAND", &f.heading_bold, 12.2, INK);
             let (hint, col) = if bottoming {
                 (
                     format!(
@@ -3129,29 +3236,40 @@ fn spawn_hand(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState, 
             } else if game.phase == Phase::GameOver {
                 ("ROUND OVER".to_string(), INK)
             } else if game.phase == Phase::HumanTurn && game.current == HUMAN {
-                ("PICK A CARD".to_string(), Color::srgba_u8(70, 44, 22, 190))
+                ("PICK A CARD · HOVER TO INSPECT".to_string(), Color::srgba_u8(70, 44, 22, 190))
             } else {
-                (format!("{} CARDS IN HAND", n), Color::srgba_u8(70, 44, 22, 190))
+                (format!("{} CARDS IN HAND", hand.len()), Color::srgba_u8(70, 44, 22, 190))
             };
-            label(head, &hint, &f.heading_bold, 11.0, col);
+            label(head, &hint, &f.heading_bold, 10.8, col);
         });
 
-        // Cards row.
+        // Full-height overlapping fan. Cards are absolute siblings so they can
+        // overlap, and ZIndex + UiTransform let a hovered card pop to the top.
         zone.spawn(Node {
-            width: Val::Percent(100.0),
-            flex_grow: 1.0,
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::FlexEnd,
-            justify_content: JustifyContent::Center,
-            column_gap: Val::Px(gap),
-            padding: UiRect::px(0.0, 0.0, 0.0, 2.0),
-            overflow: Overflow::clip(),
+            width: Val::Px(HAND_FAN_W),
+            height: Val::Px(HAND_CARD_H),
+            position_type: PositionType::Relative,
+            flex_shrink: 0.0,
             ..default()
         })
-        .with_children(|row| {
+        .with_children(|fan| {
             if hand.is_empty() {
-                label(row, "Your hand is empty.", &f.body_italic, 16.0, INK);
+                fan.spawn(Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    top: Val::Px(0.0),
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                })
+                .with_children(|empty| {
+                    label(empty, "Your hand is empty.", &f.body_italic, 16.0, INK);
+                });
+                return;
             }
+            let offsets = hand_fan_offsets(hand.len(), HAND_FAN_W, HAND_CARD_W);
             for (idx, card) in hand.iter().copied().enumerate() {
                 let selected = ui.selected_card == Some(idx);
                 let going_bottom = ui.bottom_selected.contains(&idx);
@@ -3160,166 +3278,131 @@ fn spawn_hand(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState, 
                         && ui.plan.is_none()
                         && game.card_action_available(HUMAN, idx));
                 let can_click = available;
-                let lift = if selected && !bottoming { -10.0 } else { 0.0 };
+                let raised = selected || going_bottom;
+                let base_z = 10 + idx as i32;
                 let border = if going_bottom {
                     Color::srgb_u8(232, 86, 66)
                 } else if selected {
                     CYAN
                 } else if can_click {
-                    Color::srgba_u8(186, 146, 82, 225)
+                    Color::srgba_u8(186, 146, 82, 235)
                 } else {
-                    Color::srgba_u8(96, 78, 58, 130)
-                };
-                let node = Node {
-                    position_type: PositionType::Relative,
-                    top: Val::Px(lift),
-                    width: Val::Px(card_w),
-                    height: Val::Px(card_h),
-                    flex_shrink: 0.0,
-                    overflow: Overflow::clip(),
-                    border_radius: BorderRadius::all(Val::Px(12.0)),
-                    ..default()
+                    Color::srgba_u8(96, 78, 58, 160)
                 };
                 let img_col = if can_click {
                     Color::WHITE
                 } else if card.is_pata_q() {
-                    Color::srgba(0.72, 0.6, 0.72, 0.92)
+                    Color::srgba(0.82, 0.72, 0.82, 0.95)
                 } else {
-                    Color::srgba(0.5, 0.5, 0.56, 0.88)
+                    Color::srgba(0.66, 0.66, 0.72, 0.93)
                 };
-                let border_w = if selected || going_bottom { 3.0 } else { 2.0 };
-                if can_click {
-                    let look = ButtonLook {
-                        bg: Color::srgba_u8(12, 8, 5, 25),
-                        hover_bg: Color::srgba_u8(255, 228, 170, 38),
-                        border,
-                        hover_border: if going_bottom {
-                            Color::srgb_u8(255, 176, 150)
-                        } else if selected {
-                            Color::srgb_u8(215, 248, 255)
-                        } else {
-                            GOLD_BRIGHT
-                        },
-                        text: BONE,
-                        radius: 12.0,
-                        border_w,
-                    };
-                    let card_handle = art.cards[card.id as usize].clone();
-                    let badge: Option<&'static str> = if going_bottom {
-                        Some("TO BOTTOM")
+                let border_w = if raised { 3.2 } else { 2.2 };
+                let node = Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(offsets[idx]),
+                    top: Val::Px(0.0),
+                    width: Val::Px(HAND_CARD_W),
+                    height: Val::Px(HAND_CARD_H),
+                    flex_shrink: 0.0,
+                    overflow: Overflow::clip(),
+                    border_radius: BorderRadius::all(Val::Px(14.0)),
+                    ..default()
+                };
+                let motion = HandCardMotion {
+                    hover: 0.0,
+                    base_z,
+                    selected: raised,
+                };
+                let look = ButtonLook {
+                    bg: Color::srgba_u8(8, 10, 16, 190),
+                    hover_bg: Color::srgba_u8(14, 18, 28, 210),
+                    border,
+                    hover_border: if going_bottom {
+                        Color::srgb_u8(255, 176, 150)
                     } else if selected {
-                        Some("SELECTED")
+                        Color::srgb_u8(215, 248, 255)
                     } else {
-                        None
-                    };
-                    row.spawn((
+                        GOLD_BRIGHT
+                    },
+                    text: BONE,
+                    radius: 14.0,
+                    border_w,
+                };
+                let card_handle = art.cards[card.id as usize].clone();
+                let badge: Option<(&'static str, Color, Color)> = if going_bottom {
+                    Some((
+                        "BOTTOM",
+                        Color::srgba_u8(166, 42, 34, 245),
+                        Color::srgb_u8(255, 238, 224),
+                    ))
+                } else if selected {
+                    Some(("SELECTED", Color::srgba_u8(18, 60, 80, 246), CYAN))
+                } else if card.is_pata_q() {
+                    Some((
+                        "CURSED",
+                        Color::srgba_u8(72, 20, 44, 242),
+                        Color::srgb_u8(255, 208, 232),
+                    ))
+                } else {
+                    None
+                };
+
+                let mut e = if can_click {
+                    fan.spawn((
+                        node,
                         Button,
                         Hovered::default(),
                         ActionButton(Action::HandCard(idx)),
                         BackgroundColor(look.bg),
                         BorderColor::all(look.border),
                         look.hover_style(),
-                        node,
+                        motion,
+                        ZIndex(base_z),
+                        UiTransform::IDENTITY,
                     ))
-                    .with_children(|b| {
-                        b.spawn((
-                            ImageNode {
-                                image: card_handle,
-                                color: img_col,
-                                image_mode: NodeImageMode::Stretch,
-                                ..default()
-                            },
-                            fill(),
-                        ));
-                        if let Some(txt) = badge {
-                            let (bg, fg) = if going_bottom {
-                                (Color::srgb_u8(166, 42, 34), Color::srgb_u8(255, 238, 224))
-                            } else {
-                                (Color::srgba_u8(18, 60, 80, 246), CYAN)
-                            };
-                            b.spawn((
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    top: Val::Px(4.0),
-                                    right: Val::Px(4.0),
-                                    padding: UiRect::px(5.0, 5.0, 1.0, 1.0),
-                                    border: UiRect::all(Val::Px(1.0)),
-                                    border_radius: BorderRadius::all(Val::Px(6.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(bg),
-                                BorderColor::all(Color::srgba_u8(255, 240, 220, 170)),
-                            ))
-                            .with_children(|chip| {
-                                label(chip, txt, &f.heading_bold, 8.2, fg);
-                            });
-                        }
-                    });
                 } else {
-                    row.spawn((
+                    fan.spawn((
                         node,
-                        BackgroundColor(Color::srgba_u8(8, 10, 16, 180)),
+                        Hovered::default(),
+                        BackgroundColor(Color::srgba_u8(8, 10, 16, 190)),
                         BorderColor::all(border),
+                        motion,
+                        ZIndex(base_z),
+                        UiTransform::IDENTITY,
                     ))
-                    .with_children(|b| {
+                };
+                e.with_children(|b| {
+                    b.spawn((
+                        ImageNode {
+                            image: card_handle,
+                            color: img_col,
+                            image_mode: NodeImageMode::Stretch,
+                            ..default()
+                        },
+                        fill(),
+                    ));
+                    if let Some((txt, bg, fg)) = badge {
+                        // Badge sits in the exposed left strip, below the rank index.
                         b.spawn((
-                            ImageNode {
-                                image: art.cards[card.id as usize].clone(),
-                                color: img_col,
-                                image_mode: NodeImageMode::Stretch,
+                            Node {
+                                position_type: PositionType::Absolute,
+                                top: Val::Px(34.0),
+                                left: Val::Px(5.0),
+                                padding: UiRect::px(6.0, 6.0, 1.5, 1.5),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(6.0)),
                                 ..default()
                             },
-                            fill(),
-                        ));
-                        if card.is_pata_q() {
-                            b.spawn((
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    top: Val::Px(4.0),
-                                    left: Val::Px(4.0),
-                                    padding: UiRect::px(5.0, 5.0, 1.0, 1.0),
-                                    border: UiRect::all(Val::Px(1.0)),
-                                    border_radius: BorderRadius::all(Val::Px(6.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgba_u8(72, 20, 44, 240)),
-                                BorderColor::all(Color::srgba_u8(244, 150, 196, 190)),
-                            ))
-                            .with_children(|chip| {
-                                label(chip, "CURSED", &f.heading_bold, 8.0, Color::srgb_u8(255, 208, 232));
-                            });
-                        }
-                    });
-                }
+                            BackgroundColor(bg),
+                            BorderColor::all(Color::srgba_u8(255, 240, 220, 180)),
+                        ))
+                        .with_children(|chip| {
+                            label(chip, txt, &f.heading_bold, 8.8, fg);
+                        });
+                    }
+                });
             }
         });
-
-        // Footer hint (bottoming guidance / general).
-        if bottoming {
-            let qs_chosen = ui
-                .bottom_selected
-                .iter()
-                .any(|&i| hand.get(i).map(|c| c.is_pata_q()).unwrap_or(false));
-            label(
-                zone,
-                if qs_chosen {
-                    "Pata Q is safe on the bottom.".to_string()
-                } else {
-                    format!(
-                        "Mark {} card{} for the bottom, then confirm on the right.",
-                        bottom_count,
-                        if bottom_count == 1 { "" } else { "s" }
-                    )
-                },
-                &f.sans_medium,
-                11.0,
-                if qs_chosen {
-                    Color::srgb_u8(160, 232, 255)
-                } else {
-                    Color::srgba_u8(236, 218, 184, 238)
-                },
-            );
-        }
     });
 }
 
@@ -4475,6 +4558,35 @@ mod tests {
         ui.dirty = false;
         ui.ai_pending_serial = None;
         ui
+    }
+
+    #[test]
+    fn hand_fan_offsets_fill_area_and_overlap_when_crowded() {
+        let w = HAND_CARD_W;
+        assert!((w * 1.4 - HAND_CARD_H).abs() < 0.001, "hand cards keep the 5:7 card aspect");
+        assert!((HAND_CARD_H + 22.0 + 4.0) <= 246.0 - 13.0, "fan fills the hand zone height");
+        // A single card is centred.
+        let one = hand_fan_offsets(1, HAND_FAN_W, w);
+        assert_eq!(one.len(), 1);
+        assert!((one[0] + w / 2.0 - HAND_FAN_W / 2.0).abs() < 0.01);
+        // Two or three cards sit side by side without overlapping.
+        for n in 2..=3 {
+            let o = hand_fan_offsets(n, HAND_FAN_W, w);
+            assert_eq!(o.len(), n);
+            assert!(o[1] - o[0] > w, "n={n} should not overlap");
+            assert!(o[0] >= 0.0 && o[n - 1] + w <= HAND_FAN_W + 0.01);
+        }
+        // Four or more cards exactly fill the width by overlapping.
+        for n in 4..=10 {
+            let o = hand_fan_offsets(n, HAND_FAN_W, w);
+            assert_eq!(o.len(), n);
+            assert!(o[0].abs() < 0.01, "n={n} starts at the left edge");
+            assert!((o[n - 1] + w - HAND_FAN_W).abs() < 0.01, "n={n} ends at the right edge");
+            for i in 1..n {
+                assert!(o[i] > o[i - 1], "n={n} keeps card order");
+                assert!(o[i] - o[i - 1] < w, "n={n} cards overlap");
+            }
+        }
     }
 
     #[test]
