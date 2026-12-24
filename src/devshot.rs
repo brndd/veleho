@@ -33,16 +33,16 @@ const SHOT_NAMES: &[&str] = &[
     "10_pause_menu.png",
     "11_end_summary.png",
     "12_end_rules.png",
-    "13_ten_return.png",
+    "13_reclaim_return.png",
     "14_queens_gaze_reveal.png",
-    "15_narrin_kosto_guess.png",
+    "15_duel_wager.png",
     "16_kirottu_targeting.png",
     "17_fresh_game.png",
     "18_cpu_fireball_cast.png",
     "19_cpu_fireball_impact.png",
     "20_round_complete.png",
     "21_discard_pile.png",
-    "22_secret_comparison.png",
+    "22_secret_exchange.png",
 ];
 
 fn card(id: u8) -> Card {
@@ -56,10 +56,9 @@ fn base_fixture() -> Game {
         p.alive = true;
         p.hp = MAX_HP;
         p.max_hp = MAX_HP;
-        p.shield_8 = false;
-        p.court_ward = false;
+        p.ward = 0;
         p.fire_shield = false;
-        p.bubble = false;
+        p.court_ward = false;
         p.eliminated_reason = None;
         p.final_card = None;
         p.final_hp = MAX_HP;
@@ -71,11 +70,11 @@ fn base_fixture() -> Game {
     g.phase = Phase::HumanTurn;
     g.current = HUMAN;
     g.turn_number = 6;
+    g.heat = 0;
     g.winners.clear();
     g.end_reason = None;
     g.ai_memory = vec![AiMemory::default(); 4];
     g.human_notes.clear();
-    g.jacks_recycled = false;
     g.log.clear();
     g
 }
@@ -93,42 +92,63 @@ fn refill_deck(g: &mut Game) {
 
 fn showcase_board() -> Game {
     let mut g = base_fixture();
-    g.players[0].hand = vec![card(0), card(50)]; // A♠, Q♣
-    g.players[1].hand = vec![card(25)]; // K♥
-    g.players[2].hand = vec![card(32)]; // 7♦
-    g.players[3].hand = vec![card(46)]; // 8♣
-    g.discard = vec![card(13), card(10), card(18), card(30)]; // A♥, J♠, 6♥, 5♦
-    g.players[0].hp = 4;
-    g.players[1].hp = 3;
-    g.players[1].bubble = true;
+    g.heat = 1;
+    // You: Fireball, the 2♥ gifted by Morvan, a black pair (4♣ + 6♣) and Jack's Guess.
+    g.players[0].hand = vec![card(0), card(14), card(44), card(42), card(10)];
+    // Morvan: 8♣ given to him (SEEN) plus three hidden cards.
+    g.players[1].hand = vec![card(25), card(30), card(46), card(11)];
+    g.players[1].hp = 7;
     g.players[1].fire_shield = true;
-    g.players[2].hp = 2;
-    g.players[2].shield_8 = true;
+    // Selene: wounded, warded and behind Hovin turva; holds the duel-won 4♥.
+    g.players[2].hand = vec![card(16), card(47), card(9), card(50)];
+    g.players[2].hp = 5;
+    g.players[2].ward = 3;
     g.players[2].court_ward = true;
-    g.human_notes.insert(1, card(25));
+    // Azrael: wounded by Selene's duel, holding a Joker.
+    g.players[3].hand = vec![card(6), card(53), card(26), card(40)];
+    g.players[3].hp = 7;
+    g.discard = vec![
+        card(22),
+        card(49),
+        card(13),
+        card(27),
+        card(2),
+        card(18),
+    ];
+    g.human_notes.insert(1, vec![card(46)]);
     g.log.push(LogEntry {
-        turn: 5,
-        text: "Selene plays 8 of Diamonds and raises an Octet Ward — immune to all spells until their next turn.".into(),
+        turn: 4,
+        text: "You give Eight of Clubs to Morvan; Morvan gives you Two of Hearts in the King's Gift.".into(),
         kind: LogKind::Spell,
     });
     g.log.push(LogEntry {
         turn: 5,
-        text: "Morvan invokes PROTECTION MAGIC — Bubble Shield. A Bubble Shield seals Morvan away from black magic for the rest of the game.".into(),
+        text: "Selene plays 2 of Diamonds and challenges Azrael to a duel!".into(),
         kind: LogKind::Spell,
     });
     g.log.push(LogEntry {
         turn: 5,
-        text: "Azrael plays 4 of Clubs on its own. Without a matching partner it has no spell.".into(),
+        text: "Selene wagers Four of Hearts; Azrael wagers Three of Spades.".into(),
+        kind: LogKind::Spell,
+    });
+    g.log.push(LogEntry {
+        turn: 5,
+        text: "Selene wins the duel! Azrael discards Three of Spades.".into(),
+        kind: LogKind::Spell,
+    });
+    g.log.push(LogEntry {
+        turn: 5,
+        text: "Azrael takes 3 fire damage from the duel. (7/10 HP)".into(),
+        kind: LogKind::Damage,
+    });
+    g.log.push(LogEntry {
+        turn: 5,
+        text: "Selene plays 8 of Diamonds and raises an Octet Ward. (+3 Ward → 3 Ward)".into(),
         kind: LogKind::Spell,
     });
     g.log.push(LogEntry {
         turn: 6,
-        text: "You draw a card. (Deck: hidden from this chronicle.)".into(),
-        kind: LogKind::Info,
-    });
-    g.log.push(LogEntry {
-        turn: 6,
-        text: "Selene's Octet Ward glimmers. You hold Ace of Spades and Queen of Clubs — one throws fire, the other is worth keeping.".into(),
+        text: "You draw a card. (31 left in the deck.)".into(),
         kind: LogKind::Info,
     });
     refill_deck(&mut g);
@@ -138,44 +158,68 @@ fn showcase_board() -> Game {
 fn end_fixture() -> Game {
     let mut g = showcase_board();
     g.phase = Phase::GameOver;
-    g.end_reason = Some(EndReason::DeckExhausted);
-    g.turn_number = 18;
-    g.current = 1;
+    g.end_reason = Some(EndReason::SoleSurvivor);
+    g.turn_number = 22;
+    g.current = 3;
     g.winners = vec![HUMAN];
+    g.heat = 2;
     g.players[0].alive = true;
-    g.players[0].final_card = Some(card(12)); // K♠
-    g.players[0].final_hp = 3;
-    g.players[0].hand = vec![card(12)];
+    g.players[0].hand = vec![card(0), card(17)];
+    g.players[0].hp = 4;
+    g.players[0].final_card = Some(card(0));
+    g.players[0].final_hp = 4;
+    g.players[0].ward = 0;
+    g.players[0].fire_shield = false;
+    g.players[0].court_ward = false;
     g.players[0].eliminated_reason = None;
-    g.players[1].alive = true;
-    g.players[1].final_card = Some(card(21)); // 9♥
-    g.players[1].final_hp = 1;
-    g.players[1].hand = vec![card(21)];
-    g.players[1].eliminated_reason = None;
+    g.players[1].alive = false;
+    g.players[1].hand.clear();
+    g.players[1].hp = 0;
+    g.players[1].final_card = Some(card(25));
+    g.players[1].final_hp = 0;
+    g.players[1].ward = 0;
+    g.players[1].fire_shield = false;
+    g.players[1].eliminated_reason = Some("the Fireball reduced them to 0 HP".into());
     g.players[2].alive = false;
-    g.players[2].final_card = Some(card(11)); // Pata Q
-    g.players[2].final_hp = 0;
     g.players[2].hand.clear();
-    g.players[2].eliminated_reason = Some("Pata Q was given up to a Fireball (Musta surma)".into());
-    g.players[3].alive = true;
-    g.players[3].final_card = Some(card(49)); // J♣
-    g.players[3].final_hp = 2;
-    g.players[3].hand = vec![card(49)];
-    g.players[3].eliminated_reason = None;
+    g.players[2].hp = 2;
+    g.players[2].final_card = Some(card(11));
+    g.players[2].final_hp = 2;
+    g.players[2].ward = 0;
+    g.players[2].court_ward = false;
+    g.players[2].eliminated_reason = Some("Pata Q was forced out by Pikkupaha".into());
+    g.players[3].alive = false;
+    g.players[3].hand.clear();
+    g.players[3].hp = 0;
+    g.players[3].final_card = Some(card(53));
+    g.players[3].final_hp = 0;
+    g.players[3].eliminated_reason = Some("the Ninth Wave reduced them to 0 HP".into());
     g.discard = vec![
         card(11),
         card(25),
+        card(53),
         card(0),
         card(13),
         card(14),
         card(10),
         card(5),
+        card(46),
+        card(22),
     ];
     g.human_notes.clear();
+    g.log.push(LogEntry {
+        turn: 22,
+        text: "The ritual ends: Last Wizard Standing.".into(),
+        kind: LogKind::System,
+    });
+    g.log.push(LogEntry {
+        turn: 22,
+        text: "You win the ritual!".into(),
+        kind: LogKind::Good,
+    });
     refill_deck(&mut g);
     g
 }
-
 
 fn plain_game(hands: [Vec<u8>; 4], discard: &[u8]) -> Game {
     let mut g = base_fixture();
@@ -187,114 +231,106 @@ fn plain_game(hands: [Vec<u8>; 4], discard: &[u8]) -> Game {
     g
 }
 
-fn scene_ten_return() -> UiState {
-    let mut g = plain_game(
-        [vec![22, 50], vec![25], vec![32], vec![46]],
-        &[13, 10, 18, 30],
-    );
+fn ui_with_game(g: Game) -> UiState {
+    let mut ui = UiState::default();
+    ui.screen = Screen::Game;
+    ui.game = g;
+    ui.overlay = None;
+    ui.selected_card = None;
+    ui.plan = None;
+    ui.bottom_selected.clear();
+    ui
+}
+
+/// Human played Reclaim: the bottom-selection prompt with Pata Q marked.
+fn scene_reclaim_return() -> UiState {
+    let hands = [
+        vec![22, 11, 5, 29, 49], // 10♥, Pata Q, 6♠, 4♦, J♣
+        vec![25, 30, 46, 8],
+        vec![32, 16, 47, 10],
+        vec![26, 4, 40, 18],
+    ];
+    let mut g = plain_game(hands, &[13, 14, 2]);
     g.play_ten(HUMAN, 0);
-    let mut ui = UiState::default();
-    ui.screen = Screen::Game;
-    ui.game = g;
-    ui.overlay = None;
-    ui.selected_card = None;
-    ui.plan = None;
-    ui.bottom_selected = vec![1];
+    let qs_idx = g.players[HUMAN]
+        .hand
+        .iter()
+        .position(|c| c.is_pata_q())
+        .unwrap_or(0);
+    let mut ui = ui_with_game(g);
+    ui.bottom_selected = vec![qs_idx];
     ui
 }
 
+/// Human played Queen's Gaze: Morvan's whole hand is revealed.
 fn scene_reveal() -> UiState {
-    let mut g = plain_game([vec![24], vec![0, 42], vec![28], vec![44]], &[10, 19, 30]);
-    g.current = 1;
-    g.phase = Phase::AiTurn;
+    let hands = [
+        vec![24, 30, 5, 49, 28], // Q♥ first
+        vec![25, 45, 46, 11],    // K♥, 7♣, 8♣, Pata Q
+        vec![32, 16, 47, 10],
+        vec![26, 4, 40, 18],
+    ];
+    let mut g = plain_game(hands, &[13, 14, 2, 33]);
     g.turn_number = 9;
-    g.play_ace(1, 0, HUMAN);
-    let mut ui = UiState::default();
-    ui.screen = Screen::Game;
-    ui.game = g;
-    ui.overlay = None;
-    ui.selected_card = None;
-    ui.plan = None;
-    ui.bottom_selected.clear();
-    ui
+    g.play_queen(HUMAN, 0, 1);
+    ui_with_game(g)
 }
 
-fn scene_revenge() -> UiState {
-    let mut g = plain_game([vec![49], vec![0, 25], vec![28], vec![42]], &[4, 19, 30]);
-    g.current = 1;
-    g.phase = Phase::AiTurn;
-    g.turn_number = 10;
-    g.play_ace(1, 0, HUMAN);
-    let mut ui = UiState::default();
-    ui.screen = Screen::Game;
-    ui.game = g;
-    ui.overlay = None;
-    ui.selected_card = None;
-    ui.plan = None;
-    ui.bottom_selected.clear();
-    ui
+/// Human played Duel: choosing a hidden wager against Morvan.
+fn scene_wager() -> UiState {
+    let hands = [
+        vec![14, 12, 29, 49, 20], // 2♥, K♠, 4♦, J♣, 8♥
+        vec![25, 30, 46, 11],
+        vec![32, 16, 47, 10],
+        vec![26, 4, 40, 18],
+    ];
+    let mut g = plain_game(hands, &[13, 22, 2, 33]);
+    g.turn_number = 8;
+    g.play_two(HUMAN, 0, 1);
+    ui_with_game(g)
 }
 
 fn scene_plan() -> UiState {
-    let g = plain_game([vec![41, 5], vec![25], vec![32], vec![46]], &[10, 13, 30]);
-    let mut ui = UiState::default();
-    ui.screen = Screen::Game;
-    ui.game = g;
-    ui.overlay = None;
-    ui.selected_card = None;
+    let mut g = plain_game(
+        [vec![44, 42, 0, 14, 10], vec![25, 30, 46, 11], vec![32, 16, 47, 10], vec![26, 4, 40, 18]],
+        &[13, 22, 2, 33],
+    );
+    g.turn_number = 8;
+    let mut ui = ui_with_game(g);
     ui.plan = Some(TargetPlan {
-        source: PlaySource::BlackPair {
-            indices: [0, 1],
-            spell: BlackSpell::KirottuFireball,
-        },
+        source: PlaySource::BlackPair(BlackSpell::KirottuFireball),
         kind: TargetKind::BlackMagic,
         need: 2,
         chosen: vec![1],
     });
-    ui.bottom_selected.clear();
     ui
 }
 
-/// Script a deterministic Morvan turn (Ace of Spades at Selene) and return
-/// the capture needed to replay it in the animation showcase scenes.
+/// Script a deterministic Morvan turn (Ace of Spades at Selene).
 fn scripted_morvan_turn() -> (Game, Game, Vec<LogEntry>, Vec<Game>, Vec<Beat>) {
     let mut g = base_fixture();
-    g.players[0].hand = vec![card(50), card(25)]; // Q♣, K♥
-    g.players[1].hand = vec![card(0), card(41)]; // A♠, 3♣
-    g.players[2].hand = vec![card(32)]; // 7♦
-    g.players[3].hand = vec![card(46)]; // 8♣
-    g.discard = vec![card(13), card(10), card(18), card(30)];
-    g.players[0].hp = 4;
-    g.players[1].hp = 4;
-    g.players[2].hp = 3;
-    g.players[2].shield_8 = true;
-    g.players[3].hp = 5;
-    g.human_notes.insert(1, card(25));
-    g.log.clear();
-    g.log.push(LogEntry {
-        turn: 5,
-        text: "Selene plays 8 of Diamonds and raises an Octet Ward — immune to all spells until their next turn.".into(),
-        kind: LogKind::Spell,
-    });
-    g.log.push(LogEntry {
-        turn: 6,
-        text: "You draw a card. (Deck: hidden from this chronicle.)".into(),
-        kind: LogKind::Info,
-    });
+    g.players[0].hand = vec![card(50), card(25), card(8), card(17), card(40)]; // Q♣, K♥, 9♠, 5♥, 2♣
+    g.players[1].hand = vec![card(0), card(41), card(28), card(18)]; // A♠, 3♣, 3♦, 6♥
+    g.players[2].hand = vec![card(32), card(16), card(47), card(10)]; // 7♦, 4♥, 9♣, J♠
+    g.players[3].hand = vec![card(46), card(4), card(26), card(22)]; // 8♣, 5♠, A♦, 10♥
+    g.discard = vec![card(13), card(9), card(30), card(33)];
+    g.heat = 1;
+    g.players[0].hp = 8;
+    g.players[1].hp = 8;
+    g.players[2].hp = 5;
+    g.players[3].hp = 7;
+    g.players[2].ward = 1;
     refill_deck(&mut g);
     g.current = 1;
     g.phase = Phase::AiTurn;
     g.turn_number = 6;
     g.awaiting = None;
-    for p in &mut g.players {
-        p.shield_8 = p.id == 2;
-    }
 
     let before = g.clone();
     let start = before.log.len();
     g.begin_log_capture();
-    // Script the move directly so the showcase always shows Morvan casting
-    // Ace of Spades at Selene, regardless of AI target heuristics.
+    // Script the move directly so the showcase always shows Morvan's Fireball
+    // landing on Selene regardless of AI target heuristics.
     g.play_ace(1, 0, 2);
     let snaps = g.take_log_capture();
     let logs = g.log[start..].to_vec();
@@ -338,10 +374,10 @@ fn fixture_two_rounds() -> MatchState {
 /// A fuller discard pile for the discard-list modal screenshot.
 fn discard_fixture() -> Game {
     let mut g = base_fixture();
-    g.players[0].hand = vec![card(50), card(25)]; // Q♣, K♥
-    g.players[1].hand = vec![card(32)]; // 7♦
-    g.players[2].hand = vec![card(46)]; // 8♣
-    g.players[3].hand = vec![card(27)]; // 2♥
+    g.players[0].hand = vec![card(50), card(25), card(8), card(40), card(17)];
+    g.players[1].hand = vec![card(32), card(45), card(46), card(18)];
+    g.players[2].hand = vec![card(47), card(16), card(23), card(28)];
+    g.players[3].hand = vec![card(26), card(4), card(22), card(6)];
     g.discard = vec![
         card(0),  // A♠
         card(13), // A♥
@@ -350,47 +386,50 @@ fn discard_fixture() -> Game {
         card(10), // J♠
         card(11), // Pata Q
         card(12), // K♠
-        card(22), // 10♥
+        card(1),  // 2♠
         card(35), // 9♦
         card(48), // 10♣
         card(52), // Joker
         card(53), // Joker
         card(30), // 5♦
-        card(18), // 6♥
+        card(19), // 7♥
         card(20), // 8♥
     ];
     refill_deck(&mut g);
     g.log.push(LogEntry {
         turn: 6,
-        text: "You place Six of Hearts on the bottom of the deck.".into(),
+        text: "You place 6 of Hearts on the bottom of the deck.".into(),
         kind: LogKind::Spell,
     });
     g
 }
 
-/// Morvan and Selene compare hands; the chronicle only records that a secret
-/// comparison happened, never the cards or the tie.
-fn secret_compare_fixture() -> Game {
+/// Two CPU rivals exchange a King's Gift in secret; a public duel reveal is
+/// shown for contrast. The chronicle never leaks the exchanged cards.
+fn secret_exchange_fixture() -> Game {
     let mut g = base_fixture();
-    g.players[0].hand = vec![card(50), card(25)]; // Q♣, K♥
-    g.players[1].hand = vec![card(1), card(12)]; // 2♠, K♠
-    g.players[2].hand = vec![card(38)]; // K♦
-    g.players[3].hand = vec![card(46)]; // 8♣
-    g.discard = vec![card(13), card(10), card(18), card(30)];
+    g.players[0].hand = vec![card(50), card(25), card(8), card(40), card(17)];
+    g.players[1].hand = vec![card(12), card(1), card(44), card(46)]; // K♠, 2♠, 6♣, 8♣
+    g.players[2].hand = vec![card(38), card(5), card(19), card(28)]; // K♦, 6♠, 7♥, 3♦
+    g.players[3].hand = vec![card(26), card(4), card(22), card(6)]; // A♦, 5♠, 10♥, 7♠
+    g.discard = vec![card(13), card(9), card(33), card(2)];
     refill_deck(&mut g);
     g.log.clear();
+    // A public duel snippet right before, to contrast hidden vs revealed info.
     g.log.push(LogEntry {
-        turn: 5,
-        text: "Azrael plays 8 of Clubs and raises an Octet Ward.".into(),
+        turn: 6,
+        text: "Azrael wagers 10 of Hearts; Selene wagers 7 of Hearts.".into(),
+        kind: LogKind::Spell,
+    });
+    g.log.push(LogEntry {
+        turn: 6,
+        text: "Azrael wins the duel! Selene discards 7 of Hearts.".into(),
         kind: LogKind::Spell,
     });
     g.current = 1;
     g.phase = Phase::AiTurn;
-    g.turn_number = 6;
-    g.awaiting = None;
-    // Both hold a King: a tie, so neither drops. Only Morvan and Selene learn
-    // each other's card; the chronicle gets the secret-comparison line.
-    g.play_two(1, 0, 2);
+    g.turn_number = 7;
+    g.play_king(1, 0, 2);
     g
 }
 
@@ -403,6 +442,7 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
         0 => {
             ui.screen = Screen::Menu;
             ui.overlay = None;
+            ui.match_state = MatchState::default();
         }
         1 => {
             ui.screen = Screen::Menu;
@@ -414,43 +454,39 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
         2 => {
             ui.screen = Screen::Game;
             ui.overlay = None;
+            ui.match_state = MatchState::default();
             ui.game = showcase_board();
         }
         3 => {
             ui.screen = Screen::Game;
             ui.overlay = None;
             ui.game = showcase_board();
-            ui.selected_card = Some(0); // Ace of Spades -> target mode
+            ui.selected_card = Some(0); // Ace of Spades -> Fireball targeting
         }
         4 => {
             ui.screen = Screen::Game;
-            ui.overlay = None;
-            let mut g = showcase_board();
-            g.players[0].hand = vec![card(41), card(5)]; // 3♣, 6♠
-            refill_deck(&mut g);
-            ui.game = g;
-            ui.overlay = Some(Overlay::BlackSpells { indices: [0, 1] });
+            ui.overlay = Some(Overlay::BlackSpells);
+            ui.game = showcase_board();
+            ui.selected_card = Some(2); // 6♣ (black pair 4♣ + 6♣ ready)
         }
         5 => {
             ui.screen = Screen::Game;
             ui.overlay = None;
             let mut g = showcase_board();
-            g.players[0].hand = vec![card(41), card(52)]; // 3♣, Joker
-            g.discard.push(card(26)); // A♦ so two Aces are discarded
+            g.players[0].hand = vec![card(41), card(52), card(0), card(24), card(14)]; // 3♣, Joker, ...
             refill_deck(&mut g);
             ui.game = g;
+            ui.selected_card = Some(1);
             ui.overlay = Some(Overlay::JokerSpells { idx: 1 });
         }
         6 => {
             ui.screen = Screen::Game;
             ui.overlay = None;
             ui.game = showcase_board();
-            ui.selected_card = Some(0);
+            ui.selected_card = Some(4); // Jack of Spades
             ui.overlay = Some(Overlay::Guess {
-                mode: GuessMode::Own {
-                    source: PlaySource::Card(0),
-                    target: 1,
-                },
+                source: PlaySource::Card(4),
+                target: 1,
             });
         }
         7 => {
@@ -487,7 +523,7 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
             ui.match_state = fixture_final_match();
         }
         12 => {
-            let s = scene_ten_return();
+            let s = scene_reclaim_return();
             *ui = s;
         }
         13 => {
@@ -495,7 +531,7 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
             *ui = s;
         }
         14 => {
-            let s = scene_revenge();
+            let s = scene_wager();
             *ui = s;
         }
         15 => {
@@ -503,6 +539,7 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
             *ui = s;
         }
         16 => {
+            ui.match_state = MatchState::default();
             ui.start_new_game();
             presentation::start_game_show(ui);
             // The screenshot is taken ~0.45s after the scene is applied, so
@@ -527,6 +564,7 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
             ui.screen = Screen::Game;
             ui.overlay = None;
             ui.game = after;
+            ui.match_state = MatchState::default();
             ui.sync_visuals_to_game();
             ui.hp_display = [
                 before.players[0].hp as f32,
@@ -539,7 +577,8 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
             return;
         }
         18 => {
-            // Fireball damage beat: damage popup, floating -1 HP, burst ring and screen tint.
+            // Fireball damage beat: damage popup, floating HP loss, burst ring,
+            // screen tint and three floating toast cards in the feed.
             let (_before, after, logs, snaps, beats) = scripted_morvan_turn();
             let hit_at = beats
                 .iter()
@@ -547,11 +586,13 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
                 .expect("scripted Morvan turn should deal fire damage");
             assert!(hit_at >= 1, "the cast comes before the damage beat");
             let cast_snapshot = beats[hit_at - 1].snapshot.clone();
+            let cast_text = beats[hit_at - 1].text.clone();
             let rest_logs = logs[hit_at..].to_vec();
             let rest_snaps = snaps[hit_at..].to_vec();
             ui.screen = Screen::Game;
             ui.overlay = None;
             ui.game = after;
+            ui.match_state = MatchState::default();
             ui.sync_visuals_to_game();
             ui.hp_display = [
                 cast_snapshot.players[0].hp as f32,
@@ -560,21 +601,21 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
                 cast_snapshot.players[3].hp as f32,
             ];
             // Two earlier beats are still on screen as toast cards, so the
-            // impact frame shows the three-card scrolling feed in action.
+            // impact frame shows the feed in action beneath the live beat.
             ui.pending_fx.push(FxRequest::Toast {
                 delay: 0.0,
-                kicker: "STEP 1/6 · FIREBALL · MORVAN".into(),
-                text: "Morvan plays Ace of Spades and casts Fireball at Selene!".into(),
-                tone: BeatTone::Damage,
+                kicker: "STEP 1/4 · DRAW · MORVAN".into(),
+                text: "Morvan draws a card. (33 left in the deck.)".into(),
+                tone: BeatTone::Draw,
             });
             ui.pending_fx.push(FxRequest::Toast {
                 delay: 0.01,
-                kicker: "STEP 2/6 · FIREBALL IMPACT · MORVAN".into(),
-                text: "The Fireball hits Selene! They give up Seven of Diamonds.".into(),
+                kicker: "STEP 2/4 · FIREBALL · MORVAN".into(),
+                text: cast_text,
                 tone: BeatTone::Damage,
             });
             presentation::begin_ai_presentation(ui, cast_snapshot, &rest_logs, &rest_snaps);
-            ui.presentation.total = 6;
+            ui.presentation.total = 4;
             ui.presentation.step = 2;
             ui.presentation.gap = 0.06;
             return;
@@ -593,10 +634,11 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
             ui.game = discard_fixture();
         }
         21 => {
-            // Two CPU rivals compare hands: the chronicle keeps the cards secret.
+            // Two CPU rivals exchange a King's Gift in secret: the chronicle
+            // only says that cards were exchanged.
             ui.screen = Screen::Game;
             ui.overlay = Some(Overlay::Log { page: 0 });
-            ui.game = secret_compare_fixture();
+            ui.game = secret_exchange_fixture();
         }
         _ => {}
     }

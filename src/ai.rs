@@ -1,664 +1,1007 @@
-//! Heuristic AI for the three CPU wizards.
+//! Heuristic AI for the three CPU wizards in VELEHO 3.0.
 //!
-//! The AI only uses public information plus cards it has genuinely seen (via
-//! Q / Queen's Gaze / a Crown's Shield gift) and remembers until that hand
-//! changes. It scores every legal play and picks the best one with a small
-//! persona-flavoured jitter.
+//! The AI only uses public information plus cards it has genuinely seen and
+//! remembers (Queen's Gaze, duel wagers, King's Gifts, plunder, peeks). It
+//! weighs every legal play against a common value scale (damage, self-harm,
+//! wards, information, card advantage) and solves the simultaneous duel
+//! wager subgame with a simple mixed-strategy opponent model.
 #![allow(dead_code)]
+
+use std::collections::HashSet;
 
 use crate::game::*;
 
 #[derive(Clone, Debug)]
 enum AiMove {
-    Plain(usize),
-    Two(usize, usize),
+    Stoke(usize),
+    Eight(usize),
+    Nine(usize),
     Ten(usize),
+    Ace(usize, usize),
+    Two(usize, usize),
     Jack(usize, usize, Guess),
     Queen(usize, usize),
     King(usize, usize),
-    Ace(usize, usize),
-    PataQ(usize),
     JokerCopy(usize, CopySpell, Option<usize>, Option<Guess>),
-    BlackPair([usize; 2], BlackSpell, Vec<usize>),
-    RedPair([usize; 2], RedSpell),
+    BlackPair(BlackSpell, Vec<usize>),
+    RedPair(RedSpell),
 }
 
+/// Intrinsic value of holding a card (used for gifting, bottoming, stoking,
+/// losing a wager and estimating the value of stripping an opponent's card).
 fn keep_value(card: Card) -> f32 {
     if card.is_pata_q() {
-        110.0
+        30.0
     } else if card.is_joker() {
-        86.0
+        94.0
     } else {
         match card.rank {
-            Rank::Ten => 72.0,
-            Rank::Ace => 60.0,
-            Rank::Jack => 58.0,
+            Rank::Ace => 70.0,
+            Rank::Two => 64.0,
+            Rank::Three => 30.0,
+            Rank::Four => 32.0,
+            Rank::Five => 34.0,
+            Rank::Six => 36.0,
+            Rank::Seven => 38.0,
             Rank::Eight => 56.0,
-            Rank::King => 54.0,
-            Rank::Queen => 52.0,
-            Rank::Two => 46.0,
-            Rank::Nine => 30.0,
-            Rank::Seven => 28.0,
-            Rank::Six => 27.0,
-            Rank::Five => 26.0,
-            Rank::Four => 25.0,
-            Rank::Three => 24.0,
-            _ => 32.0,
+            Rank::Nine => 58.0,
+            Rank::Ten => 72.0,
+            Rank::Jack => 50.0,
+            Rank::Queen => 54.0,
+            Rank::King => 42.0,
+            Rank::Joker => 94.0,
         }
     }
 }
 
+/// Value of a card to someone who just stole it (Pata Q is a liability first).
+fn steal_keep(card: Card) -> f32 {
+    if card.is_pata_q() {
+        24.0
+    } else {
+        keep_value(card)
+    }
+}
+
+/// Cards `viewer` does not know the location of: not in their own hand, not
+/// in the public discard, and not remembered in any opponent's hand.
+fn unseen_pool(game: &Game, viewer: usize) -> Vec<Card> {
+    let mut excluded: HashSet<u8> = HashSet::new();
+    for c in &game.players[viewer].hand {
+        excluded.insert(c.id);
+    }
+    for c in &game.discard {
+        excluded.insert(c.id);
+    }
+    if viewer == HUMAN {
+        // The human seat in simulations shares the human notes.
+        for v in game.human_notes.values() {
+            for c in v {
+                excluded.insert(c.id);
+            }
+        }
+    } else {
+        for v in game.ai_memory[viewer].known.values() {
+            for c in v {
+                excluded.insert(c.id);
+            }
+        }
+    }
+    Card::full_deck()
+        .into_iter()
+        .filter(|c| !excluded.contains(&c.id))
+        .collect()
+}
+
+fn pool_counts(pool: &[Card]) -> [i32; 16] {
+    let mut counts = [0i32; 16];
+    for c in pool {
+        let s = c.strength().clamp(1, 15) as usize;
+        counts[s] += 1;
+    }
+    counts
+}
+
+/// Probability that `viewer`'s memory of `target` is the whole hand.
+fn hand_fully_known(game: &Game, viewer: usize, target: usize) -> bool {
+    let n = game.players[target].hand.len();
+    let known = if viewer == HUMAN {
+        game.human_notes.get(&target).map(|v| v.len()).unwrap_or(0)
+    } else {
+        game.ai_memory[viewer]
+            .known
+            .get(&target)
+            .map(|v| v.len())
+            .unwrap_or(0)
+    };
+    n > 0 && known >= n
+}
+
 impl Game {
+    // ---- basic valuations ---------------------------------------------------
+
+    pub(crate) fn ai_known(&self, viewer: usize, target: usize) -> Vec<Card> {
+        if viewer == HUMAN {
+            self.human_notes.get(&target).cloned().unwrap_or_default()
+        } else {
+            self.ai_memory[viewer]
+                .known
+                .get(&target)
+                .cloned()
+                .unwrap_or_default()
+        }
+    }
+
     fn persona_bias(persona: AiPersona, mv: &AiMove) -> f32 {
         match (persona, mv) {
             (AiPersona::Ember, AiMove::Ace(..)) => 7.0,
-            (AiPersona::Ember, AiMove::BlackPair(_, BlackSpell::KirottuFireball, _)) => 6.0,
-            (AiPersona::Ember, AiMove::Jack(..)) => 2.0,
-            (AiPersona::Ember, AiMove::Plain(..)) => -1.0,
-            (AiPersona::Moon, AiMove::Plain(_)) => 0.0, // handled by scores
-            (AiPersona::Moon, AiMove::BlackPair(_, BlackSpell::KirottuFireball, _)) => -5.0,
-            (AiPersona::Moon, AiMove::BlackPair(_, BlackSpell::Pikkupaha, _)) => -2.0,
-            (AiPersona::Moon, AiMove::JokerCopy(_, CopySpell::Queen, ..)) => 5.0,
-            (AiPersona::Moon, AiMove::Queen(..)) => 4.0,
+            (AiPersona::Ember, AiMove::BlackPair(BlackSpell::KirottuFireball, _)) => 7.0,
+            (AiPersona::Ember, AiMove::BlackPair(BlackSpell::Pikkupaha, _)) => 4.0,
+            (AiPersona::Ember, AiMove::Two(..)) => 6.0,
+            (AiPersona::Ember, AiMove::Queen(..)) => -2.0,
+            (AiPersona::Ember, AiMove::RedPair(RedSpell::BubbleShield)) => -2.0,
+            (AiPersona::Moon, AiMove::Queen(..)) => 6.0,
+            (AiPersona::Moon, AiMove::BlackPair(BlackSpell::KirottuFireball, _)) => -4.0,
+            (AiPersona::Moon, AiMove::RedPair(RedSpell::Tulikilpi)) => 5.0,
+            (AiPersona::Moon, AiMove::RedPair(RedSpell::BubbleShield)) => 5.0,
+            (AiPersona::Moon, AiMove::RedPair(RedSpell::HovinTurva)) => 4.0,
+            (AiPersona::Moon, AiMove::Eight(..)) => 3.0,
             (AiPersona::Veil, AiMove::JokerCopy(..)) => 4.0,
-            (AiPersona::Veil, AiMove::Ace(..)) => 2.0,
+            (AiPersona::Veil, AiMove::King(..)) => 3.0,
+            (AiPersona::Veil, AiMove::Two(..)) => 3.0,
+            (AiPersona::Veil, AiMove::BlackPair(BlackSpell::Veijariheitto, _)) => 4.0,
             _ => 0.0,
         }
     }
 
+    /// How dangerous `target` looks to `viewer`.
     fn threat_of(&self, viewer: usize, target: usize) -> f32 {
-        let known = self.card_is_known(viewer, target);
-        let mut score = known
-            .map(|c| keep_value(c))
-            .unwrap_or(52.0);
         let p = &self.players[target];
-        if p.bubble {
-            score += 4.0;
-        }
-        if p.court_ward {
-            score += 3.0;
+        let mut s = 18.0 + p.hand.len() as f32 * 5.0 + p.hp as f32 * 1.3 + p.ward as f32 * 1.7;
+        for c in self.ai_known(viewer, target) {
+            s += keep_value(c) * 0.14;
         }
         if p.fire_shield {
-            score += 2.0;
+            s += 3.0;
         }
-        // A wounded wizard is a little less scary as a long-term threat.
-        score += (p.hp as f32 - MAX_HP as f32 * 0.5) * 1.0;
-        score
+        if p.court_ward {
+            s += 2.0;
+        }
+        s
     }
 
-    /// Score comparing `own_card` against `target` using a 2.
-    fn score_compare(&self, caster: usize, own_card: Card, target: usize) -> f32 {
-        let threat = self.threat_of(caster, target);
-        let mut score;
-        if own_card.is_joker() {
-            // Comparisons cannot hurt a Joker, but cannot hurt the target either.
-            return 3.0;
-        } else if own_card.is_pata_q() {
-            score = 84.0 + threat * 0.5;
+    /// Positive "badness" of `pid` taking `amount` damage from their own
+    /// card, a failed guess or another non-reflectable source. Ward soaks
+    /// first.
+    fn self_harm_cost(&self, pid: usize, amount: i32) -> f32 {
+        if amount <= 0 {
+            return 0.0;
+        }
+        let p = &self.players[pid];
+        let absorbed = p.ward.min(amount);
+        let through = amount - absorbed;
+        if through >= p.hp {
+            return 250.0;
+        }
+        let mut c = absorbed as f32 * 5.0 + through as f32 * 9.0;
+        if p.hp - through <= 2 {
+            c += 12.0;
+        }
+        c
+    }
+
+    /// Value of dealing `amount` damage to `target` (including lethal
+    /// bonuses and the Tulikilpi reflection danger).
+    fn damage_payoff(&self, source: usize, target: usize, amount: i32) -> f32 {
+        if amount <= 0 {
+            return 0.0;
+        }
+        let t = &self.players[target];
+        if target != source && t.fire_shield {
+            // Reflected back on the source; also burns off their shield.
+            return -self.self_harm_cost(source, amount) - 5.0 + 3.0;
+        }
+        let eff = t.hp + t.ward;
+        if amount >= eff {
+            160.0 + 2.0 * t.hand.len() as f32 + self.threat_of(source, target) * 0.12
         } else {
-            let s = own_card.strength();
-            score = if s >= 10 {
-                55.0 + (s - 9) as f32 * 3.0 + threat * 0.35
-            } else if s >= 8 {
-                33.0 + (s - 7) as f32 * 3.5 + threat * 0.2
-            } else if s >= 6 {
-                14.0 + (s - 5) as f32 * 3.0
-            } else {
-                3.0
-            };
+            amount as f32 * 9.5
+                + if eff - amount <= 2 { 9.0 } else { 0.0 }
+                + if eff <= 4 { 5.0 } else { 0.0 }
         }
-        if let Some(known) = self.card_is_known(caster, target) {
-            if known.is_joker() {
-                // Target is immune to losing the comparison, but so are we.
-                score = 4.0;
+    }
+
+    fn avg_unseen_keep(&self, viewer: usize) -> f32 {
+        let pool = unseen_pool(self, viewer);
+        if pool.is_empty() {
+            return 44.0;
+        }
+        pool.iter().map(|c| keep_value(*c)).sum::<f32>() / pool.len() as f32
+    }
+
+    /// Estimated chance that `target` currently holds Pata Q, from `viewer`'s
+    /// information only.
+    fn pata_q_chance(&self, viewer: usize, target: usize) -> f32 {
+        let qs = Card::from_id(11);
+        if self.players[viewer].hand.contains(&qs) || self.discard.contains(&qs) {
+            return 0.0;
+        }
+        let known = self.ai_known(viewer, target);
+        if known.contains(&qs) {
+            return 1.0;
+        }
+        if hand_fully_known(self, viewer, target) {
+            return 0.0;
+        }
+        let pool = unseen_pool(self, viewer);
+        if pool.is_empty() || !pool.contains(&qs) {
+            return 0.0;
+        }
+        let unknown_target = self.players[target]
+            .hand
+            .len()
+            .saturating_sub(known.len())
+            .min(pool.len());
+        unknown_target as f32 / pool.len() as f32
+    }
+
+    // ---- duel wager model ---------------------------------------------------
+
+    /// Distribution over the strength (1..15) of `target`'s wager when
+    /// `viewer` anticipates it, mixing a "sacrifice the weakest" strategy
+    /// with a "fight with the strongest" strategy.
+    fn wager_strength_distribution(&self, viewer: usize, target: usize) -> [f32; 16] {
+        let known = self.ai_known(viewer, target);
+        let hand_len = self.players[target].hand.len().max(1);
+        let unknown_slots = hand_len.saturating_sub(known.len());
+        let pool = unseen_pool(self, viewer);
+        let counts = pool_counts(&pool);
+        let total = pool.len();
+
+        let known_min = known.iter().map(|c| c.strength()).min();
+        let known_max = known.iter().map(|c| c.strength()).max();
+
+        // Distribution of the minimum and maximum among unknown slots (with
+        // replacement approximation; deterministic and fast).
+        let mut min_dist = [0.0f32; 16];
+        let mut max_dist = [0.0f32; 16];
+        if unknown_slots == 0 || total == 0 {
+            if let Some(k) = known_min {
+                min_dist[k.clamp(1, 15) as usize] = 1.0;
+            }
+            if let Some(k) = known_max {
+                max_dist[k.clamp(1, 15) as usize] = 1.0;
+            }
+        } else {
+            let k = unknown_slots as f32;
+            // Min: P(min >= s) = (count_ge(s)/total)^k
+            let mut ge = [0.0f32; 17];
+            let mut acc = 0i32;
+            for s in (1..=15).rev() {
+                acc += counts[s];
+                let mut p = (acc as f32 / total as f32).powf(k);
+                if let Some(km) = known_min {
+                    if km < s as i32 {
+                        p = 0.0;
+                    }
+                }
+                ge[s] = p;
+            }
+            for s in 1..=15 {
+                min_dist[s] = (ge[s] - ge[s + 1]).max(0.0);
+            }
+            // Max: P(max <= s) = (count_le(s)/total)^k
+            let mut le = [0.0f32; 16];
+            let mut acc = 0i32;
+            for s in 1..=15 {
+                acc += counts[s];
+                let mut p = (acc as f32 / total as f32).powf(k);
+                if let Some(km) = known_max {
+                    if km > s as i32 {
+                        p = 0.0;
+                    }
+                }
+                le[s] = p;
+            }
+            for s in 1..=15 {
+                max_dist[s] = (le[s] - if s > 1 { le[s - 1] } else { 0.0 }).max(0.0);
+            }
+        }
+        let _ = hand_len;
+
+        // How likely is the target to sacrifice rather than fight? Healthy
+        // wizards protect their best cards; wounded ones fight to avoid the
+        // 2 damage. Holding a revealed champion invites a fight.
+        let tp = &self.players[target];
+        let mut q_sac = (0.60 + (tp.hp - 5) as f32 * 0.045).clamp(0.18, 0.80);
+        if known.iter().any(|c| c.strength() >= 12) {
+            q_sac -= 0.16;
+        }
+        if tp.hp <= 3 {
+            q_sac -= 0.10;
+        }
+        // A ward makes losing the duel less painful, so fighting is cheaper.
+        if tp.ward > 0 {
+            q_sac -= 0.05;
+        }
+        let q_sac = q_sac.clamp(0.08, 0.85);
+        let mut out = [0.0f32; 16];
+        for s in 1..=15 {
+            out[s] = q_sac * min_dist[s] + (1.0 - q_sac) * max_dist[s];
+        }
+        // Normalise defensively.
+        let sum: f32 = out.iter().sum();
+        if sum > 0.0 {
+            for v in &mut out {
+                *v /= sum;
+            }
+        } else {
+            out[8] = 1.0;
+        }
+        out
+    }
+
+    /// Expected value for `viewer` of wagering their hand card at `own_idx`
+    /// against `target`.
+    fn duel_ev(&self, viewer: usize, target: usize, own_idx: usize) -> f32 {
+        let own = match self.players[viewer].hand.get(own_idx) {
+            Some(c) => *c,
+            None => return -999.0,
+        };
+        let dist = self.wager_strength_distribution(viewer, target);
+        let s = own.strength().clamp(1, 15) as usize;
+        let mut p_win = 0.0;
+        let mut p_lose = 0.0;
+        for k in 1..=15 {
+            if k < s {
+                p_win += dist[k];
+            } else if k > s {
+                p_lose += dist[k];
+            }
+        }
+        let dmg = self.card_damage(DUEL_DAMAGE);
+        // Winning: deal damage and strip their wager.
+        let mut win_pay = self.damage_payoff(viewer, target, dmg);
+        win_pay += if self.players[viewer].fire_shield && !self.players[target].fire_shield {
+            // Their shield burned off by our Tulikilpi is already in payoff.
+            10.0
+        } else {
+            16.0
+        };
+        // Losing: discard our wager and take damage (unless our Tulikilpi
+        // turns it back).
+        let lose_pay = if self.players[viewer].fire_shield && !self.players[target].fire_shield {
+            -(keep_value(own)) + self.damage_payoff(viewer, target, dmg) - 3.0
+        } else {
+            -(keep_value(own) + self.self_harm_cost(viewer, dmg) + 5.0)
+        };
+        p_win * win_pay + p_lose * lose_pay
+    }
+
+    /// Choose which card (hand index) to wager in a duel. Pure function of
+    /// the chooser's own information; never peeks at the opponent's hand.
+    pub(crate) fn ai_choose_wager(&self, chooser: usize, opponent: usize) -> usize {
+        let n = self.players[chooser].hand.len();
+        if n == 0 {
+            return 0;
+        }
+        let mut best = (f32::MIN, 0usize);
+        for idx in 0..n {
+            let mut ev = self.duel_ev(chooser, opponent, idx);
+            // Tiny deterministic tie-break: prefer wagering low-value cards
+            // when the duel is a coin flip (keeps hand quality higher).
+            ev -= 0.01 * idx as f32;
+            if ev > best.0 {
+                best = (ev, idx);
+            }
+        }
+        best.1
+    }
+
+    fn duel_action_score(&self, pid: usize, target: usize) -> f32 {
+        let n = self.players[pid].hand.len();
+        let mut best = f32::MIN;
+        for idx in 0..n {
+            best = best.max(self.duel_ev(pid, target, idx));
+        }
+        best + 10.0
+    }
+
+    // ---- King's Gift and plunder -------------------------------------------
+
+    /// Choose which card (hand index) to give in a King's Gift. Pata Q is
+    /// always dumped; otherwise the least valuable card is given.
+    pub(crate) fn ai_choose_gift(&self, chooser: usize, _opponent: usize) -> usize {
+        let hand = &self.players[chooser].hand;
+        if hand.is_empty() {
+            return 0;
+        }
+        if let Some(i) = hand.iter().position(|c| c.is_pata_q()) {
+            return i;
+        }
+        let mut best = (f32::MAX, 0usize);
+        for (i, c) in hand.iter().enumerate() {
+            let v = keep_value(*c);
+            if v < best.0 {
+                best = (v, i);
+            }
+        }
+        best.1
+    }
+
+    /// Choose which card to steal. The effect legitimately reveals the
+    /// victim's hand to the thief, so this looks at the real hand.
+    pub(crate) fn ai_choose_steal(&self, _thief: usize, victim: usize) -> usize {
+        let hand = &self.players[victim].hand;
+        if hand.is_empty() {
+            return 0;
+        }
+        let mut best = (f32::MIN, 0usize);
+        for (i, c) in hand.iter().enumerate() {
+            let v = steal_keep(*c);
+            if v > best.0 {
+                best = (v, i);
+            }
+        }
+        best.1
+    }
+
+    /// Value of the best card the thief can take from the victim.
+    fn steal_best_value(&self, thief: usize, victim: usize) -> f32 {
+        let victim_hand = &self.players[victim].hand;
+        if victim_hand.is_empty() {
+            return 0.0;
+        }
+        if hand_fully_known(self, thief, victim) {
+            let known = self.ai_known(thief, victim);
+            known
+                .iter()
+                .map(|c| steal_keep(*c))
+                .fold(f32::MIN, f32::max)
+                .max(10.0)
+        } else {
+            // Best of an unknown hand is usually a premium card, and stealing
+            // both upgrades our hand and strips theirs.
+            62.0
+        }
+    }
+
+    // ---- guesses ------------------------------------------------------------
+
+    /// Hit probability that `target` holds `guess`, from `viewer`'s info.
+    fn guess_hit_chance(&self, viewer: usize, target: usize, guess: Guess) -> f32 {
+        let known = self.ai_known(viewer, target);
+        if known.iter().any(|c| guess.matches(*c)) {
+            return 1.0;
+        }
+        if hand_fully_known(self, viewer, target) {
+            return 0.0;
+        }
+        let unknown_slots = self.players[target]
+            .hand
+            .len()
+            .saturating_sub(known.len());
+        if unknown_slots == 0 {
+            return 0.0;
+        }
+        let pool = unseen_pool(self, viewer);
+        if pool.is_empty() {
+            return 0.0;
+        }
+        let hits = pool.iter().filter(|c| guess.matches(**c)).count();
+        if hits == 0 {
+            return 0.0;
+        }
+        let miss = 1.0 - hits as f32 / pool.len() as f32;
+        (1.0 - miss.powi(unknown_slots as i32)).clamp(0.0, 1.0)
+    }
+
+    /// Best guess against `target` and its expected value for `guesser`.
+    pub(crate) fn ai_best_guess(&self, guesser: usize, target: usize) -> (Guess, f32) {
+        let miss_cost = self.self_harm_cost(guesser, JACK_MISS_DAMAGE);
+        let mut best = (Guess::Ace, f32::MIN);
+        for g in Guess::ALL {
+            let p = self.guess_hit_chance(guesser, target, g);
+            let hit_pay = if g == Guess::PataQ {
+                // Pata Q is discarded and its curse eliminates the holder.
+                170.0 + self.threat_of(guesser, target) * 0.1
             } else {
-                let os = if own_card.is_pata_q() { 15 } else { own_card.strength() };
-                let ts = known.strength();
-                if os > ts {
-                    score += 20.0 + keep_value(known) * 0.12;
-                } else if os == ts {
-                    score += 2.0;
-                } else {
-                    score -= 32.0;
+                let strip = match g {
+                    Guess::Joker => 75.0,
+                    Guess::Ace => 42.0,
+                    Guess::Ten => 42.0,
+                    Guess::Two => 38.0,
+                    Guess::Nine | Guess::Eight | Guess::Queen => 32.0,
+                    Guess::King => 26.0,
+                    Guess::Seven | Guess::Six | Guess::Five | Guess::Four | Guess::Three => 20.0,
+                    Guess::PataQ => 0.0,
+                };
+                self.damage_payoff(guesser, target, self.card_damage(JACK_HIT_DAMAGE)) + strip + 6.0
+            };
+            let ev = p * hit_pay - (1.0 - p) * miss_cost;
+            // A sliver of preference for more likely hits breaks ties sanely.
+            let key = ev + p * 0.01;
+            if key > best.1 {
+                best = (g, key);
+            }
+        }
+        best
+    }
+
+    /// Pick a guess at `target` (used when a Jack is played).
+    pub(crate) fn ai_choose_guess(&mut self, guesser: usize, target: usize) -> Option<Guess> {
+        if self.players[target].hand.is_empty() {
+            return None;
+        }
+        Some(self.ai_best_guess(guesser, target).0)
+    }
+
+    /// Choose which cards to put on the bottom of the deck (Reclaim). Pata Q
+    /// is always bottomed first, then the least valuable cards.
+    pub(crate) fn ai_choose_bottom(&self, pid: usize, count: usize) -> Vec<usize> {
+        let hand = &self.players[pid].hand;
+        let mut order: Vec<usize> = (0..hand.len()).collect();
+        let sort_key = |c: Card| -> f32 {
+            if c.is_pata_q() {
+                -100.0
+            } else {
+                keep_value(c)
+            }
+        };
+        order.sort_by(|&a, &b| {
+            sort_key(hand[a])
+                .partial_cmp(&sort_key(hand[b]))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.cmp(&b))
+        });
+        order.truncate(count.min(hand.len()));
+        order
+    }
+
+    // ---- candidate scoring --------------------------------------------------
+
+    fn score_stoke(&self, pid: usize, idx: usize) -> f32 {
+        let card = self.players[pid].hand[idx];
+        let avg = self.avg_unseen_keep(pid);
+        let mut score = 24.0 + (avg - keep_value(card)) * 0.55;
+        // Breaking a ready pair is a real cost.
+        for color in self.pair_colors(pid) {
+            if let Some(info) = self.pair_info_for(pid, color) {
+                if info.indices.contains(&idx) {
+                    score -= 22.0;
                 }
             }
         }
         score
     }
 
-    fn add_jack_candidates(
-        &mut self,
-        pid: usize,
-        idx: usize,
-        cands: &mut Vec<(f32, AiMove)>,
-    ) {
-        let targets = self.valid_targets(pid, TargetKind::Jack);
-        for target in targets {
-            let threat = self.threat_of(pid, target);
-            let known = self.card_is_known(pid, target);
-            if self.players[target].fire_shield {
-                // Tulikilpi would burn the caster and deflect the guess.
-                cands.push((
-                    -12.0 - threat * 0.1,
-                    AiMove::Jack(idx, target, Guess::Ace),
-                ));
-                continue;
+    fn score_eight(&self, pid: usize) -> f32 {
+        let p = &self.players[pid];
+        let mut score = 30.0;
+        let eff = p.hp + p.ward;
+        if eff <= 5 {
+            score += 12.0;
+        }
+        if eff <= 3 {
+            score += 8.0;
+        }
+        if p.ward >= 6 {
+            score -= 12.0;
+        }
+        score
+    }
+
+    fn score_nine(&self, pid: usize) -> f32 {
+        let targets = self.other_alive(pid);
+        let rivals = targets.len();
+        if rivals == 0 {
+            return -999.0;
+        }
+        let base = if rivals == 1 { WAVE_LAST_DAMAGE } else { WAVE_DAMAGE };
+        let dmg = self.card_damage(base);
+        let mut score = 12.0;
+        for t in targets {
+            score += self.damage_payoff(pid, t, dmg);
+        }
+        score
+    }
+
+    fn score_ten(&self, pid: usize) -> f32 {
+        let hand = &self.players[pid].hand;
+        let has_pata = hand.iter().any(|c| c.is_pata_q());
+        let avg = self.avg_unseen_keep(pid);
+        // Two fresh cards, then bottom the worst: a steady card-advantage play.
+        let mut score = 40.0 + (avg - 44.0).max(-6.0);
+        if has_pata {
+            // Reclaim can safely bury Pata Q.
+            score += 16.0;
+        }
+        if hand.len() >= 6 {
+            score += 3.0;
+        }
+        score
+    }
+
+    fn score_queen(&self, pid: usize, target: usize) -> f32 {
+        let known = self.ai_known(pid, target);
+        let hand_len = self.players[target].hand.len().max(1);
+        let frac = (known.len() as f32 / hand_len as f32).clamp(0.0, 1.0);
+        let mut score = 37.0 * (1.0 - frac * 0.82) + self.threat_of(pid, target) * 0.06;
+        if frac >= 1.0 {
+            score = 4.0;
+        }
+        score
+    }
+
+    fn strip_value(&self, pid: usize, target: usize) -> f32 {
+        let known = self.ai_known(pid, target);
+        let hand_len = self.players[target].hand.len();
+        if hand_len == 0 {
+            return 0.0;
+        }
+        if known.iter().any(|c| c.is_pata_q()) {
+            // Pikkupaha discards the highest card: Pata Q is always highest.
+            return 185.0;
+        }
+        if hand_fully_known(self, pid, target) {
+            if let Some(best) = known.iter().max_by_key(|c| c.strength()) {
+                return keep_value(*best) + 8.0;
             }
-            let Some(guess) = self.ai_choose_guess(pid, target) else {
-                // A known Jack cannot be guessed. Playing J on it is a long shot.
-                cands.push((1.0, AiMove::Jack(idx, target, Guess::Ace)));
-                continue;
-            };
-            let score = match known {
-                Some(card) => {
-                    if card.rank == Rank::Jack {
-                        2.0
-                    } else {
-                        let crit = if card.is_pata_q() { 14.0 } else { 0.0 };
-                        92.0 + threat * 0.2 + crit
-                    }
-                }
-                None => 55.0 + threat * 0.35,
-            };
-            cands.push((score, AiMove::Jack(idx, target, guess)));
         }
+        // Unknown hand: the highest card is usually a premium card.
+        40.0 + 6.0 * self.pata_q_chance(pid, target)
     }
 
-    fn add_queen_candidates(
-        &mut self,
-        pid: usize,
-        idx: usize,
-        cands: &mut Vec<(f32, AiMove)>,
-    ) {
-        for target in self.valid_targets(pid, TargetKind::Queen) {
-            let threat = self.threat_of(pid, target);
-            let score = if self.card_is_known(pid, target).is_some() {
-                9.0 + threat * 0.1
-            } else {
-                43.0 + threat * 0.28
-            };
-            cands.push((score, AiMove::Queen(idx, target)));
+    fn score_king(&self, pid: usize, target: usize) -> f32 {
+        let hand = &self.players[pid].hand;
+        if hand.len() < 2 {
+            return -999.0;
         }
-    }
-
-    fn add_king_candidates(
-        &mut self,
-        pid: usize,
-        idx: usize,
-        cands: &mut Vec<(f32, AiMove)>,
-    ) {
-        let Some(own) = self.other_hand_card(pid, idx) else {
-            return;
+        let give_idx = self.ai_choose_gift(pid, target);
+        let give_card = hand[give_idx];
+        // Giving Pata Q away is a liberty; otherwise we lose the card's value.
+        let give_cost = if give_card.is_pata_q() {
+            -26.0
+        } else {
+            keep_value(give_card) * 0.75
         };
-        if own.is_pata_q() {
-            // Never trade away Pata Q unless the other card is truly cursed.
+        let known = self.ai_known(pid, target);
+        let p_pata = self.pata_q_chance(pid, target);
+        let receive_value: f32 = if hand_fully_known(self, pid, target) {
+            if p_pata > 0.5 {
+                -26.0
+            } else if let Some(worst) = known.iter().min_by_key(|c| keep_value(**c) as i32) {
+                keep_value(*worst) * 0.85
+            } else {
+                0.0
+            }
+        } else {
+            // They will usually give their worst card, unless they dump Pata Q.
+            let base = 27.0;
+            base * (1.0 - p_pata) - 26.0 * p_pata
+        };
+        let _ = known;
+        9.0 + receive_value - give_cost
+    }
+
+    fn score_black_pair(&self, pid: usize, spell: BlackSpell, targets: &[usize], pip_cost: i32) -> f32 {
+        let hp = self.players[pid].hp;
+        let eff_self = self.players[pid].hp + self.players[pid].ward;
+        let cost = match spell {
+            BlackSpell::KirottuFireball => KIROTTU_SELF_DAMAGE,
+            _ => pip_cost,
+        };
+        // Self-knockout is almost never worth it.
+        if cost >= eff_self {
+            return -240.0;
+        }
+        let mut score = match spell {
+            BlackSpell::KirottuFireball => {
+                let dmg = self.card_damage(KIROTTU_DAMAGE);
+                let mut s = 14.0;
+                for &t in targets {
+                    s += self.damage_payoff(pid, t, dmg);
+                }
+                s
+            }
+            BlackSpell::Pikkupaha => {
+                if let Some(&t) = targets.first() {
+                    if self.players[t].hand.is_empty() {
+                        return -999.0;
+                    }
+                    let mut s = self.strip_value(pid, t)
+                        + self.damage_payoff(pid, t, self.card_damage(PIKKUPAHA_DAMAGE))
+                        + 14.0;
+                    // Pikkupaha discarding Pata Q eliminates before damage;
+                    // strip_value already carries the lethal value.
+                    if self.pata_q_chance(pid, t) > 0.99 {
+                        s = 185.0 + 10.0;
+                    }
+                    s
+                } else {
+                    -999.0
+                }
+            }
+            BlackSpell::Veijariheitto => {
+                if let Some(&t) = targets.first() {
+                    if self.players[t].hand.is_empty() {
+                        return -999.0;
+                    }
+                    self.steal_best_value(pid, t) + 12.0
+                } else {
+                    -999.0
+                }
+            }
+        };
+        score -= self.self_harm_cost(pid, cost);
+        // Two cards leave the hand instead of one; a small tempo cost.
+        score -= 4.0;
+        let _ = hp;
+        score
+    }
+
+    fn score_red_pair(&self, pid: usize, spell: RedSpell) -> f32 {
+        let p = &self.players[pid];
+        let hp = p.hp;
+        let mut score = match spell {
+            RedSpell::Tulikilpi => {
+                let mut s = 22.0;
+                if hp <= 6 {
+                    s += 14.0;
+                }
+                if self.other_alive(pid).len() >= 2 {
+                    s += 4.0;
+                }
+                s
+            }
+            RedSpell::BubbleShield => {
+                let heal = BUBBLE_HEAL.min(p.max_hp - hp).max(0);
+                let mut s = heal as f32 * 8.0;
+                if hp <= 5 && heal > 0 {
+                    s += 6.0;
+                }
+                if heal == 0 {
+                    s = 1.0;
+                }
+                s
+            }
+            RedSpell::HovinTurva => {
+                let mut s = 26.0;
+                if hp <= 5 {
+                    s += 10.0;
+                }
+                if self.other_alive(pid).len() >= 2 {
+                    s += 8.0;
+                }
+                s
+            }
+        };
+        // Two cards leave the hand instead of one.
+        score -= 5.0;
+        score
+    }
+
+    // ---- main turn search ---------------------------------------------------
+
+    pub(crate) fn ai_play_best(&mut self, pid: usize) {
+        if !self.players[pid].alive {
+            self.pass_turn(pid);
             return;
         }
-        let own_val = keep_value(own);
-        for target in self.valid_targets(pid, TargetKind::King) {
-            let mut score;
-            if let Some(known) = self.card_is_known(pid, target) {
-                let gain = keep_value(known) - own_val;
-                score = if gain > 10.0 {
-                    46.0 + gain * 0.55
-                } else if gain > 0.0 {
-                    22.0 + gain * 0.4
-                } else {
-                    -8.0 + gain * 0.3
-                };
-                if known.is_joker() && self.aces_in_discard() < 2 {
-                    // The Joker may be awkward to play at first, but it is still gold.
-                    score -= 8.0;
-                }
-            } else {
-                score = if own_val <= 35.0 {
-                    38.0
-                } else if own_val <= 46.0 {
-                    22.0
-                } else if own_val <= 54.0 {
-                    9.0
-                } else {
-                    1.0
-                };
-                score += (self.threat_of(pid, target) - 52.0) * 0.12;
-            }
-            cands.push((score, AiMove::King(idx, target)));
-        }
-    }
-
-    fn add_ace_candidates(
-        &mut self,
-        pid: usize,
-        idx: usize,
-        cands: &mut Vec<(f32, AiMove)>,
-    ) {
-        let hp = self.players[pid].hp;
-        let other = self.other_hand_card(pid, idx);
-        for target in self.valid_targets(pid, TargetKind::Fireball) {
-            let threat = self.threat_of(pid, target);
-            let thp = self.players[target].hp;
-            let mut score = 42.0 + threat * 0.32;
-            if thp <= 1 {
-                score += 24.0;
-            }
-            if hp <= 2 {
-                score -= 24.0;
-            }
-            if let Some(card) = self.card_is_known(pid, target) {
-                if card.is_pata_q() {
-                    score = 122.0 + if thp <= 2 { 12.0 } else { 0.0 };
-                } else if card.rank == Rank::Ace || card.is_joker() {
-                    score = -170.0;
-                } else if card.rank == Rank::King {
-                    // Crown's Shield: we give our remaining hand card to them.
-                    let other_val = other.map(keep_value).unwrap_or(52.0);
-                    score += (56.0 - other_val) * 0.55 - 3.0;
-                    if other.map(|c| c.is_pata_q()).unwrap_or(false) {
-                        score -= 95.0;
-                    }
-                } else if card.rank == Rank::Jack {
-                    // Fool's Revenge: they get to guess our remaining card.
-                    score -= if other.map(|c| c.rank == Rank::Jack || c.is_pata_q()).unwrap_or(true) {
-                        2.0
-                    } else {
-                        9.0
-                    };
-                } else if card.rank == Rank::Queen {
-                    // Queen's Gaze: they see our card, which is a minor cost.
-                    score -= 2.0;
-                } else {
-                    score += 6.0;
-                }
-            }
-            cands.push((score, AiMove::Ace(idx, target)));
-        }
-    }
-
-    fn add_joker_candidates(
-        &mut self,
-        pid: usize,
-        idx: usize,
-        cands: &mut Vec<(f32, AiMove)>,
-    ) {
-        let hp = self.players[pid].hp;
-        let other = self.other_hand_card(pid, idx).unwrap_or_else(|| Card::from_id(0));
-        let other_val = keep_value(other);
-
-        // Copy 2
-        for target in self.valid_targets(pid, TargetKind::Compare2) {
-            let score = self.score_compare(pid, other, target);
-            cands.push((score, AiMove::JokerCopy(idx, CopySpell::Two, Some(target), None)));
-        }
-
-        // Copy 8 — shield until next turn
-        let mut eight = 40.0;
-        if other.is_pata_q() {
-            eight += 22.0;
-        }
-        if hp <= MAX_HP / 2 {
-            eight += 8.0;
-        }
-        if other_val <= 46.0 {
-            eight += 5.0;
-        }
-        cands.push((eight, AiMove::JokerCopy(idx, CopySpell::Eight, None, None)));
-
-        // Copy 10 — dig for a better hand
-        let ten = 58.0 + if other.is_pata_q() { 8.0 } else { 0.0 };
-        cands.push((ten, AiMove::JokerCopy(idx, CopySpell::Ten, None, None)));
-
-        // Copy J
-        let jack_targets = self.valid_targets(pid, TargetKind::Jack);
-        for target in jack_targets {
-            if self.players[target].fire_shield {
-                continue;
-            }
-            let Some(guess) = self.ai_choose_guess(pid, target) else {
-                continue;
-            };
-            let known = self.card_is_known(pid, target);
-            let score = match known {
-                Some(card) if card.rank == Rank::Jack => 2.0,
-                Some(card) => 88.0 + self.threat_of(pid, target) * 0.2
-                    + if card.is_pata_q() { 12.0 } else { 0.0 },
-                None => 56.0 + self.threat_of(pid, target) * 0.35,
-            };
-            cands.push((score, AiMove::JokerCopy(idx, CopySpell::Jack, Some(target), Some(guess))));
-        }
-
-        // Copy Q
-        for target in self.valid_targets(pid, TargetKind::Queen) {
-            let score = if self.card_is_known(pid, target).is_some() {
-                8.0
-            } else {
-                45.0 + self.threat_of(pid, target) * 0.28
-            };
-            cands.push((score, AiMove::JokerCopy(idx, CopySpell::Queen, Some(target), None)));
-        }
-
-        // Copy K
-        if !other.is_pata_q() {
-            for target in self.valid_targets(pid, TargetKind::King) {
-                let score = if let Some(known) = self.card_is_known(pid, target) {
-                    let gain = keep_value(known) - other_val;
-                    if gain > 10.0 {
-                        48.0 + gain * 0.55
-                    } else if gain > 0.0 {
-                        20.0 + gain * 0.4
-                    } else {
-                        -8.0
-                    }
-                } else if other_val <= 35.0 {
-                    40.0
-                } else if other_val <= 46.0 {
-                    24.0
-                } else {
-                    5.0
-                };
-                cands.push((score, AiMove::JokerCopy(idx, CopySpell::King, Some(target), None)));
-            }
-        }
-
-        // Copy A (fireball)
-        let other_copy = Some(other);
-        for target in self.valid_targets(pid, TargetKind::Fireball) {
-            let mut score = 41.0 + self.threat_of(pid, target) * 0.3;
-            let thp = self.players[target].hp;
-            if thp <= 1 {
-                score += 23.0;
-            }
-            if hp <= 2 {
-                score -= 25.0;
-            }
-            if let Some(card) = self.card_is_known(pid, target) {
-                if card.is_pata_q() {
-                    score = 124.0 + if thp <= 2 { 12.0 } else { 0.0 };
-                } else if card.rank == Rank::Ace || card.is_joker() {
-                    score = -175.0;
-                } else if card.rank == Rank::King {
-                    let ov = other_copy.map(keep_value).unwrap_or(52.0);
-                    score += (56.0 - ov) * 0.55 - 3.0;
-                    if other_copy.map(|c| c.is_pata_q()).unwrap_or(false) {
-                        score -= 95.0;
-                    }
-                } else if card.rank == Rank::Jack {
-                    score -= 9.0;
-                } else if card.rank == Rank::Queen {
-                    score -= 2.0;
-                } else {
-                    score += 6.0;
-                }
-            }
-            cands.push((score, AiMove::JokerCopy(idx, CopySpell::Ace, Some(target), None)));
-        }
-    }
-
-    fn add_pair_candidates(
-        &mut self,
-        pid: usize,
-        info: &PairInfo,
-        cands: &mut Vec<(f32, AiMove)>,
-    ) {
-        let hp = self.players[pid].hp;
-        let sum = info.pip_sum;
-        let cost = pip_sum_damage(sum);
-        match info.color {
-            PairColor::Red => {
-                for spell in RedSpell::ALL {
-                    if !self.red_spell_available(pid, spell) {
-                        continue;
-                    }
-                    let score = match spell {
-                        RedSpell::BubbleShield => 68.0 + if hp <= MAX_HP / 2 { 4.0 } else { 0.0 },
-                        RedSpell::HovinTurva => {
-                            45.0 + if self.alive_count() >= 3 { 4.0 } else { 0.0 }
-                        }
-                        RedSpell::Tulikilpi => 36.0 + if hp <= MAX_HP / 2 { 6.0 } else { 0.0 },
-                    };
-                    cands.push((score, AiMove::RedPair(info.indices, spell)));
-                }
-            }
-            PairColor::Black => {
-                let bm = self.valid_targets(pid, TargetKind::BlackMagic);
-
-                // Kirottu Fireball: pay 1 HP, throw a fireball at two others.
-                if bm.len() >= 2 && hp > 1 {
-                    for i in 0..bm.len() {
-                        for j in (i + 1)..bm.len() {
-                            let (t1, t2) = (bm[i], bm[j]);
-                            let mut score = 49.0 + (hp - 3) as f32 * 3.0;
-                            for t in [t1, t2] {
-                                let thp = self.players[t].hp;
-                                if thp <= 1 {
-                                    score += 20.0;
-                                } else if thp <= 2 {
-                                    score += 9.0;
-                                }
-                                match self.card_is_known(pid, t) {
-                                    Some(c) if c.rank == Rank::Ace || c.is_joker() => {
-                                        score -= 145.0;
-                                    }
-                                    Some(c) if c.is_pata_q() => {
-                                        score += 47.0 + if thp <= 2 { 10.0 } else { 0.0 };
-                                    }
-                                    Some(c) if c.rank == Rank::Jack => {
-                                        score -= 8.0;
-                                        if thp > 1 {
-                                            score -= 4.0;
-                                        }
-                                    }
-                                    Some(c) if c.rank == Rank::Queen => {
-                                        score -= 2.0;
-                                    }
-                                    Some(_) => {
-                                        score += 5.0;
-                                    }
-                                    None => {
-                                        // Unknown: be more careful when already wounded.
-                                        if hp <= 3 {
-                                            score -= 7.0;
-                                        }
-                                    }
-                                }
-                            }
-                            if hp <= 2 {
-                                score -= 14.0;
-                            }
-                            cands.push((
-                                score,
-                                AiMove::BlackPair(info.indices, BlackSpell::KirottuFireball, vec![t1, t2]),
-                            ));
-                        }
-                    }
-                }
-
-                // Pikkupaha: pay 1–3 HP (pit-sum bucket), force one target to discard and redraw.
-                for &t in &bm {
-                    if hp <= cost {
-                        // Would knock the caster out; only consider as a last resort.
-                        cands.push((
-                            -150.0,
-                            AiMove::BlackPair(info.indices, BlackSpell::Pikkupaha, vec![t]),
-                        ));
-                        continue;
-                    }
-                    let margin = (hp - cost) as f32;
-                    let mut score;
-                    if let Some(card) = self.card_is_known(pid, t) {
-                        if card.is_pata_q() {
-                            score = 112.0 + margin * 4.0;
-                        } else {
-                            score = 22.0 + (keep_value(card) - 45.0) * 0.9 - cost as f32 * 6.0;
-                            if card.is_joker() {
-                                score += 24.0;
-                            }
-                        }
-                    } else {
-                        score = 18.0 + self.threat_of(pid, t) * 0.22 - cost as f32 * 6.0;
-                    }
-                    if margin <= 1.0 {
-                        score -= 16.0;
-                    }
-                    cands.push((
-                        score,
-                        AiMove::BlackPair(info.indices, BlackSpell::Pikkupaha, vec![t]),
-                    ));
-                }
-
-                // Veijariheitto: pay 1–3 HP, swap two other hands. Situational.
-                if bm.len() >= 2 && hp > cost {
-                    for i in 0..bm.len() {
-                        for j in (i + 1)..bm.len() {
-                            let (t1, t2) = (bm[i], bm[j]);
-                            let margin = (hp - cost) as f32;
-                            let mut score = 7.0 - cost as f32 * 4.0 + margin * 0.8;
-                            if let (Some(c1), Some(c2)) =
-                                (self.card_is_known(pid, t1), self.card_is_known(pid, t2))
-                            {
-                                let spread = (keep_value(c1) - keep_value(c2)).abs();
-                                let threat_gap = (self.threat_of(pid, t1) - self.threat_of(pid, t2)).abs();
-                                if spread > 20.0 || threat_gap > 15.0 {
-                                    score += 14.0;
-                                } else {
-                                    score -= 4.0;
-                                }
-                            }
-                            if margin <= 1.0 {
-                                score -= 14.0;
-                            }
-                            cands.push((
-                                score,
-                                AiMove::BlackPair(info.indices, BlackSpell::VeijariHeitto, vec![t1, t2]),
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Public entry point called by the game when it is an AI's turn.
-    pub(crate) fn ai_play_best(&mut self, pid: usize) {
-        // Forced 9 overrides everything else.
-        if let Some(forced) = self.forced_nine_index(pid) {
-            let is_nine = self.players[pid]
-                .hand
-                .get(forced)
-                .map(|c| c.rank == Rank::Nine)
-                .unwrap_or(false);
-            if is_nine {
-                self.play_plain(pid, forced);
-                return;
-            }
-        }
-
         let hand = self.players[pid].hand.clone();
         let n = hand.len();
         if n == 0 {
             self.pass_turn(pid);
             return;
         }
-        let persona = self.players[pid].persona;
-        let hp = self.players[pid].hp;
-        let low_hp = hp <= MAX_HP / 2;
+        let low_hp = self.players[pid].hp <= MAX_HP / 2;
         let mut cands: Vec<(f32, AiMove)> = Vec::new();
 
-        if n == 2 {
-            if let Some(info) = self.pair_info(pid) {
-                self.add_pair_candidates(pid, &info, &mut cands);
+        // Pair rituals (one candidate per spell, best target(s) chosen).
+        for color in [PairColor::Black, PairColor::Red] {
+            let Some(info) = self.pair_info_for(pid, color) else {
+                continue;
+            };
+            let cost = pip_sum_damage(info.pip_sum);
+            match color {
+                PairColor::Black => {
+                    let bm = self.black_spell_targets(pid, BlackSpell::KirottuFireball);
+                    if bm.len() >= 2 {
+                        let mut best: Option<(f32, Vec<usize>)> = None;
+                        for i in 0..bm.len() {
+                            for j in (i + 1)..bm.len() {
+                                let ts = vec![bm[i], bm[j]];
+                                // Jitter each pair so equal-looking pairs are
+                                // broken symmetrically, never by seat order.
+                                let s = self.score_black_pair(
+                                    pid,
+                                    BlackSpell::KirottuFireball,
+                                    &ts,
+                                    cost,
+                                ) + self.rng.jitter(5.0);
+                                if best.as_ref().map(|(b, _)| s > *b).unwrap_or(true) {
+                                    best = Some((s, ts));
+                                }
+                            }
+                        }
+                        if let Some((s, ts)) = best {
+                            cands.push((s, AiMove::BlackPair(BlackSpell::KirottuFireball, ts)));
+                        }
+                    }
+                    for &t in &self.black_spell_targets(pid, BlackSpell::Pikkupaha) {
+                        let s = self.score_black_pair(pid, BlackSpell::Pikkupaha, &[t], cost);
+                        cands.push((s, AiMove::BlackPair(BlackSpell::Pikkupaha, vec![t])));
+                    }
+                    for &t in &self.black_spell_targets(pid, BlackSpell::Veijariheitto) {
+                        let s = self.score_black_pair(pid, BlackSpell::Veijariheitto, &[t], cost);
+                        cands.push((s, AiMove::BlackPair(BlackSpell::Veijariheitto, vec![t])));
+                    }
+                }
+                PairColor::Red => {
+                    for spell in RedSpell::ALL {
+                        if self.red_spell_available(pid, spell) {
+                            let s = self.score_red_pair(pid, spell);
+                            cands.push((s, AiMove::RedPair(spell)));
+                        }
+                    }
+                }
             }
         }
 
+        // Single-card plays.
         for idx in 0..n {
             let card = hand[idx];
-            let is_pair_hand = n == 2 && self.pair_info(pid).is_some();
-
             if card.is_pata_q() {
-                cands.push((-1000.0, AiMove::PataQ(idx)));
-                continue;
+                continue; // Can never be played.
             }
             if card.is_joker() {
-                if self.joker_can_copy_spell(pid, idx) {
-                    self.add_joker_candidates(pid, idx, &mut cands);
+                let avg = self.avg_unseen_keep(pid);
+                // Copy 3–7 Stoke (cycle the Joker) is almost never right.
+                cands.push((
+                    4.0 + (avg - keep_value(card)).max(-50.0) * 0.1,
+                    AiMove::JokerCopy(idx, CopySpell::Stoke, None, None),
+                ));
+                cands.push((
+                    self.score_eight(pid) + 3.0,
+                    AiMove::JokerCopy(idx, CopySpell::Eight, None, None),
+                ));
+                cands.push((
+                    self.score_nine(pid) + 3.0,
+                    AiMove::JokerCopy(idx, CopySpell::Nine, None, None),
+                ));
+                cands.push((
+                    self.score_ten(pid) + 3.0,
+                    AiMove::JokerCopy(idx, CopySpell::Ten, None, None),
+                ));
+                let two_targets = self.valid_targets(pid, TargetKind::Duel);
+                if n >= 2 {
+                    for t in two_targets {
+                        cands.push((
+                            self.duel_action_score(pid, t) + 3.0,
+                            AiMove::JokerCopy(idx, CopySpell::Two, Some(t), None),
+                        ));
+                    }
                 }
-                // If the Joker can neither copy nor pair, it is simply unplayable.
-                continue;
-            }
-            if is_pair_hand {
-                // Playing a single low card from a pair forgoes the spell.
-                cands.push((9.0, AiMove::Plain(idx)));
+                for t in self.valid_targets(pid, TargetKind::Jack) {
+                    let (g, ev) = self.ai_best_guess(pid, t);
+                    cands.push((
+                        ev + 11.0,
+                        AiMove::JokerCopy(idx, CopySpell::Jack, Some(t), Some(g)),
+                    ));
+                }
+                for t in self.valid_targets(pid, TargetKind::Queen) {
+                    cands.push((
+                        self.score_queen(pid, t) + 3.0,
+                        AiMove::JokerCopy(idx, CopySpell::Queen, Some(t), None),
+                    ));
+                }
+                let king_targets = self.valid_targets(pid, TargetKind::King);
+                if n >= 2 {
+                    for t in king_targets {
+                        cands.push((
+                            self.score_king(pid, t) + 3.0,
+                            AiMove::JokerCopy(idx, CopySpell::King, Some(t), None),
+                        ));
+                    }
+                }
+                for t in self.valid_targets(pid, TargetKind::Fireball) {
+                    let s = self.damage_payoff(pid, t, self.card_damage(FIREBALL_DAMAGE)) + 18.0;
+                    cands.push((
+                        s,
+                        AiMove::JokerCopy(idx, CopySpell::Ace, Some(t), None),
+                    ));
+                }
                 continue;
             }
             match card.rank {
-                Rank::Ace => self.add_ace_candidates(pid, idx, &mut cands),
+                Rank::Ace => {
+                    let dmg = self.card_damage(FIREBALL_DAMAGE);
+                    for t in self.valid_targets(pid, TargetKind::Fireball) {
+                        let s = self.damage_payoff(pid, t, dmg) + 16.0
+                            + self.threat_of(pid, t) * 0.12;
+                        cands.push((s, AiMove::Ace(idx, t)));
+                    }
+                }
                 Rank::Two => {
-                    for target in self.valid_targets(pid, TargetKind::Compare2) {
-                        let Some(other) = self.other_hand_card(pid, idx) else {
-                            continue;
-                        };
-                        let score = self.score_compare(pid, other, target);
-                        cands.push((score, AiMove::Two(idx, target)));
+                    if n >= 2 {
+                        for t in self.valid_targets(pid, TargetKind::Duel) {
+                            let s = self.duel_action_score(pid, t)
+                                + self.threat_of(pid, t) * 0.08;
+                            cands.push((s, AiMove::Two(idx, t)));
+                        }
                     }
                 }
                 Rank::Three | Rank::Four | Rank::Five | Rank::Six | Rank::Seven => {
-                    cands.push((8.0, AiMove::Plain(idx)));
+                    cands.push((self.score_stoke(pid, idx), AiMove::Stoke(idx)));
                 }
                 Rank::Eight => {
-                    let mut score = 33.0;
-                    if low_hp {
-                        score += 9.0;
-                    }
-                    if let Some(other) = self.other_hand_card(pid, idx) {
-                        if other.is_pata_q() {
-                            score += 19.0;
-                        } else if other.is_joker()
-                            && (n != 2
-                                || !self.joker_can_copy_spell(pid, if idx == 0 { 1 } else { 0 }))
-                        {
-                            // Shielding while stuck with an unplayable Joker is fine.
-                            score += 3.0;
-                        } else if keep_value(other) >= 60.0 {
-                            score += 4.0;
-                        }
-                    }
-                    cands.push((score, AiMove::Plain(idx)));
+                    cands.push((self.score_eight(pid), AiMove::Eight(idx)));
                 }
                 Rank::Nine => {
-                    cands.push((26.0, AiMove::Plain(idx)));
+                    cands.push((self.score_nine(pid), AiMove::Nine(idx)));
                 }
                 Rank::Ten => {
-                    cands.push((65.0, AiMove::Ten(idx)));
+                    cands.push((self.score_ten(pid), AiMove::Ten(idx)));
                 }
-                Rank::Jack => self.add_jack_candidates(pid, idx, &mut cands),
-                Rank::Queen => self.add_queen_candidates(pid, idx, &mut cands),
-                Rank::King => self.add_king_candidates(pid, idx, &mut cands),
+                Rank::Jack => {
+                    for t in self.valid_targets(pid, TargetKind::Jack) {
+                        let (g, ev) = self.ai_best_guess(pid, t);
+                        cands.push((
+                            ev + 9.0 + self.threat_of(pid, t) * 0.06,
+                            AiMove::Jack(idx, t, g),
+                        ));
+                    }
+                }
+                Rank::Queen => {
+                    for t in self.valid_targets(pid, TargetKind::Queen) {
+                        cands.push((self.score_queen(pid, t), AiMove::Queen(idx, t)));
+                    }
+                }
+                Rank::King => {
+                    if n >= 2 {
+                        for t in self.valid_targets(pid, TargetKind::King) {
+                            cands.push((self.score_king(pid, t), AiMove::King(idx, t)));
+                        }
+                    }
+                }
                 Rank::Joker => {}
             }
         }
 
-        // Moon likes shields and information; Ember likes damage.
-        if persona == AiPersona::Moon {
+        // Moon values shields and information, Ember loves damage, Veil is chaos.
+        if self.players[pid].persona == AiPersona::Moon {
             for (score, mv) in cands.iter_mut() {
-                match mv {
-                    AiMove::Plain(i) if hand.get(*i).map(|c| c.rank == Rank::Eight).unwrap_or(false) => {
-                        *score += 5.0;
-                    }
-                    AiMove::RedPair(_, RedSpell::BubbleShield) => *score += 4.0,
-                    AiMove::Queen(..) | AiMove::JokerCopy(_, CopySpell::Queen, ..) => *score += 2.0,
-                    _ => {}
+                if let AiMove::JokerCopy(_, CopySpell::Queen, ..) = mv {
+                    *score += 3.0;
+                }
+            }
+        }
+        if low_hp {
+            for (score, mv) in cands.iter_mut() {
+                if matches!(mv, AiMove::Queen(..)) {
+                    *score -= 4.0;
                 }
             }
         }
 
+        let persona = self.players[pid].persona;
+        let jitter_amt = match persona {
+            AiPersona::Veil => 5.5,
+            AiPersona::Ember => 4.5,
+            AiPersona::Moon => 3.5,
+            // The human seat is never AI-driven in play; these jitters only
+            // keep engine-level AI simulations fair and non-positional.
+            AiPersona::Human => 2.5,
+        };
         let mut best: Option<(f32, AiMove)> = None;
         for (score, mv) in cands {
-            let jitter_amt = match persona {
-                AiPersona::Veil => 8.0,
-                AiPersona::Ember => 3.0,
-                AiPersona::Moon => 2.0,
-                AiPersona::Human => 0.0,
-            };
-            let total = score + Self::persona_bias(persona, &mv) + self.rng.jitter(jitter_amt);
+            let total = score
+                + Self::persona_bias(persona, &mv)
+                + if jitter_amt > 0.0 {
+                    self.rng.jitter(jitter_amt)
+                } else {
+                    0.0
+                };
             if best.as_ref().map(|(s, _)| total > *s).unwrap_or(true) {
                 best = Some((total, mv));
             }
@@ -668,81 +1011,24 @@ impl Game {
             self.pass_turn(pid);
             return;
         };
-        if best_score < -500.0 {
-            // Only Pata Q (or worse) is available; pass rather than self-destruct.
+        if best_score < -200.0 {
             self.pass_turn(pid);
             return;
         }
 
         match mv {
-            AiMove::Plain(idx) => self.play_plain(pid, idx),
-            AiMove::Two(idx, target) => self.play_two(pid, idx, target),
+            AiMove::Stoke(idx) => self.play_stoke(pid, idx),
+            AiMove::Eight(idx) => self.play_eight(pid, idx),
+            AiMove::Nine(idx) => self.play_nine(pid, idx),
             AiMove::Ten(idx) => self.play_ten(pid, idx),
-            AiMove::Jack(idx, target, guess) => self.play_jack(pid, idx, target, guess),
-            AiMove::Queen(idx, target) => self.play_queen(pid, idx, target),
-            AiMove::King(idx, target) => self.play_king(pid, idx, target),
-            AiMove::Ace(idx, target) => self.play_ace(pid, idx, target),
-            AiMove::PataQ(idx) => self.play_pata_q(pid, idx),
-            AiMove::JokerCopy(idx, copy, target, guess) => {
-                self.play_joker_copy(pid, idx, copy, target, guess)
-            }
-            AiMove::BlackPair(indices, spell, targets) => {
-                self.play_black_pair(pid, indices, spell, &targets)
-            }
-            AiMove::RedPair(indices, spell) => self.play_red_pair(pid, indices, spell),
+            AiMove::Ace(idx, t) => self.play_ace(pid, idx, t),
+            AiMove::Two(idx, t) => self.play_two(pid, idx, t),
+            AiMove::Jack(idx, t, g) => self.play_jack(pid, idx, t, g),
+            AiMove::Queen(idx, t) => self.play_queen(pid, idx, t),
+            AiMove::King(idx, t) => self.play_king(pid, idx, t),
+            AiMove::JokerCopy(idx, copy, t, g) => self.play_joker_copy(pid, idx, copy, t, g),
+            AiMove::BlackPair(spell, targets) => self.play_black_pair(pid, spell, &targets),
+            AiMove::RedPair(spell) => self.play_red_pair(pid, spell),
         }
-    }
-
-    /// Pick a guess at `target`. Uses perfect memory when a card is known,
-    /// otherwise guesses the rank with the most unseen copies.
-    pub(crate) fn ai_choose_guess(&mut self, guesser: usize, target: usize) -> Option<Guess> {
-        if let Some(card) = self.card_is_known(guesser, target) {
-            return Guess::countering(card);
-        }
-        let mut best: Option<(f32, Guess)> = None;
-        for g in Guess::ALL {
-            let mut weight: f32 = match g {
-                Guess::PataQ => 0.35,
-                Guess::Joker => 2.0, // only two Jokers in the deck
-                Guess::Queen => 3.0,
-                _ => 4.0,
-            };
-            // Subtract literal copies visible in our own hand.
-            for card in &self.players[guesser].hand {
-                if !card.is_joker() && g.matches(*card) {
-                    weight -= 1.0;
-                }
-            }
-            // Subtract non-Ace cards already in the discard pile. (Aces can
-            // return to the deck via Wastapallo, so we do not subtract them.
-            // Jokers stay in the discard pile and are subtracted normally.)
-            for card in &self.discard {
-                if card.rank == Rank::Ace {
-                    continue;
-                }
-                if g.matches(*card) {
-                    weight -= 1.0;
-                }
-            }
-            let total = weight.max(0.05) + self.rng.jitter(0.55);
-            if best.as_ref().map(|(w, _)| total > *w).unwrap_or(true) {
-                best = Some((total, g));
-            }
-        }
-        best.map(|(_, g)| g)
-    }
-
-    /// Choose which cards to put on the bottom of the deck.
-    pub(crate) fn ai_choose_bottom(&self, pid: usize, count: usize) -> Vec<usize> {
-        let hand = &self.players[pid].hand;
-        let mut order: Vec<usize> = (0..hand.len()).collect();
-        order.sort_by(|&a, &b| {
-            keep_value(hand[a])
-                .partial_cmp(&keep_value(hand[b]))
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.cmp(&b))
-        });
-        order.truncate(count.min(hand.len().saturating_sub(1)));
-        order
     }
 }

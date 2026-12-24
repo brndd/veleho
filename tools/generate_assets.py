@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Procedural art generator for VELEHO 2.0.
+"""Procedural art generator for VELEHO 3.0.
 
 Everything in assets/generated/ is produced by this script: the board, card
 faces/back, and the four wizard portraits.  It only depends on Pillow + numpy.
@@ -1521,18 +1521,18 @@ def make_card(card_id, path):
             aura = (46, 48, 92) if suit_key in ("spades", "clubs") else (172, 40, 36)
         draw_pip_layout(c, rank_num, suit_key, aura=aura)
         if rank_num == 2:
-            draw_ribbon_label(c, "COMPARE", dark=dark, suit_key=suit_key)
+            draw_ribbon_label(c, "DUEL · 2", dark=dark, suit_key=suit_key)
         elif 3 <= rank_num <= 7:
             if suit_key in ("spades", "clubs"):
                 draw_ribbon_label(c, f"BLACK MAGIC · {rank_num}", dark=dark, suit_key=suit_key)
             else:
                 draw_ribbon_label(c, f"PROTECTION · {rank_num}", dark=dark, suit_key=suit_key)
         elif rank_num == 8:
-            draw_ribbon_label(c, "IMMUNITY · 8", dark=dark, suit_key=suit_key)
+            draw_ribbon_label(c, "WARD · 3", dark=dark, suit_key=suit_key)
         elif rank_num == 9:
-            draw_ribbon_label(c, "MANDATORY · 9", dark=dark, suit_key=suit_key)
+            draw_ribbon_label(c, "NINTH WAVE · 9", dark=dark, suit_key=suit_key)
         else:  # 10
-            draw_ribbon_label(c, "DRAW 2 · RETURN 2", dark=dark, suit_key=suit_key)
+            draw_ribbon_label(c, "DRAW 2 · BOTTOM 1", dark=dark, suit_key=suit_key)
     elif rank_idx == 10:  # Jack
         draw_jack(c, suit_key)
         # corner mini pips already top-left; ribbon
@@ -1540,12 +1540,12 @@ def make_card(card_id, path):
     elif rank_idx == 11:  # Queen
         draw_queen(c, suit_key, spade_queen=special_dark)
         if special_dark:
-            draw_ribbon_label(c, "PATA Q · HIGHEST", dark=True, suit_key=suit_key)
+            draw_ribbon_label(c, "PATA Q · CURSED", dark=True, suit_key=suit_key)
         else:
             draw_ribbon_label(c, "PEEK · Q", dark=dark, suit_key=suit_key)
     elif rank_idx == 12:  # King
         draw_king(c, suit_key)
-        draw_ribbon_label(c, "SWAP · K", dark=dark, suit_key=suit_key)
+        draw_ribbon_label(c, "GIFT · K", dark=dark, suit_key=suit_key)
     finish_card(c, W, H, path)
 
 

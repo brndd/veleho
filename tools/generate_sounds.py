@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Procedurally synthesise every sound effect used by VELEHO 2.0.
+"""Procedurally synthesise every sound effect used by VELEHO 3.0.
 
 No samples or external packs are used: every cue is built from sine/noise
 oscillators, envelopes and simple FFT filters, then written as 16-bit mono WAV

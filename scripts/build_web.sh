@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build VELEHO 2.0 as a self-contained static WebGL2 site in dist/.
+# Build VELEHO 3.0 as a self-contained static WebGL2 site in dist/.
 # Requirements:
 #   rustup target add wasm32-unknown-unknown
 #   cargo install wasm-bindgen-cli --version <matching your wasm-bindgen version>

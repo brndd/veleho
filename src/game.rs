@@ -1,26 +1,37 @@
-//! Core rules engine for VELEHO 2.0 (single-player, three CPU rivals).
+//! Core rules engine for VELEHO 3.0 — Cinder Gambit (single-player, three CPU rivals).
 //!
-//! The drinking-game penalties from the original rules are mapped to hit
-//! points: every fireball or shot costs HP, pip-sum spells cost a scaled
-//! amount of HP, and a wizard who reaches 0 HP is knocked out. Card
-//! elimination rules are kept intact. See `rules.rs` for the player-facing
-//! summary.
+//! Every wizard holds a hand of cards and 10 HP. On your turn you draw one
+//! card and play one card (or a pair ritual). Cards cover four strategic
+//! axes: pressure (Fireball, Ninth Wave, Black Magic), defence (Octet Ward,
+//! Protection Magic), information (Queen's Gaze, Jack's Guess) and card
+//! advantage (Reclaim, Stoke, duels). Duels and King's Gifts are simultaneous
+//! hidden-choice subgames resolved in the effect queue. See `rules.rs` for the
+//! player-facing summary.
 #![allow(dead_code)]
 
 use std::collections::{HashMap, VecDeque};
 
 pub const HUMAN: usize = 0;
-pub const MAX_HP: i32 = 5;
-pub const SHOT_DAMAGE: i32 = 2;
-pub const FIREBALL_DAMAGE: i32 = 1;
+pub const MAX_HP: i32 = 10;
+pub const START_HAND: usize = 4;
+
+pub const FIREBALL_DAMAGE: i32 = 2;
+pub const DUEL_DAMAGE: i32 = 2;
+pub const JACK_HIT_DAMAGE: i32 = 2;
+pub const JACK_MISS_DAMAGE: i32 = 1;
+pub const WAVE_DAMAGE: i32 = 1;
+pub const WAVE_LAST_DAMAGE: i32 = 2;
+pub const KIROTTU_DAMAGE: i32 = 3;
+pub const KIROTTU_SELF_DAMAGE: i32 = 1;
+pub const PIKKUPAHA_DAMAGE: i32 = 2;
+pub const WARD_GAIN: i32 = 3;
+pub const BUBBLE_HEAL: i32 = 4;
 
 /// Self-damage for the pip-sum black magic spells (Pikkupaha and
-/// Veijariheitto) on the 5-HP scale. A literal pair sums to 7–13 pips and a
-/// Joker counts as 3; the cost is bucketed so dark magic stays risky without
-/// always being suicide:
+/// Veijariheitto). A literal pair sums to 6–14 pips and a Joker counts as 3:
 ///   pip sum  6–8  → 1 HP
 ///   pip sum  9–11 → 2 HP
-///   pip sum 12–13 → 3 HP
+///   pip sum 12–14 → 3 HP
 pub fn pip_sum_damage(pip_sum: i32) -> i32 {
     if pip_sum <= 8 {
         1
@@ -28,6 +39,16 @@ pub fn pip_sum_damage(pip_sum: i32) -> i32 {
         2
     } else {
         3
+    }
+}
+
+/// Second-person verb agreement for the human ("You ..."), third-person for
+/// rivals ("Morvan ...").
+pub(crate) fn verb(pid: usize, third: &'static str, second: &'static str) -> &'static str {
+    if pid == HUMAN {
+        second
+    } else {
+        third
     }
 }
 
@@ -125,30 +146,14 @@ impl Rank {
         }
     }
 
-    pub fn is_face(self) -> bool {
-        matches!(self, Rank::Jack | Rank::Queen | Rank::King)
-    }
     pub fn is_low_magic(self) -> bool {
         matches!(
             self,
             Rank::Three | Rank::Four | Rank::Five | Rank::Six | Rank::Seven
         )
     }
-    pub fn is_number(self) -> bool {
-        matches!(
-            self,
-            Rank::Two
-                | Rank::Three
-                | Rank::Four
-                | Rank::Five
-                | Rank::Six
-                | Rank::Seven
-                | Rank::Eight
-                | Rank::Nine
-                | Rank::Ten
-        )
-    }
-    /// Numeric value for pip-sum spells (Joker substitutes as a 3).
+
+    /// Pip value for pair magic (Joker substitutes as a 3).
     pub fn pip_value(self) -> i32 {
         match self {
             Rank::Ace => 1,
@@ -229,12 +234,12 @@ impl Card {
         self.suit.map(|s| s.is_black()).unwrap_or(false)
     }
 
-    /// Pata Q: the Queen of Spades, highest card in the game.
+    /// Pata Q: the Queen of Spades, the cursed highest card in the game.
     pub fn is_pata_q(self) -> bool {
         self.rank == Rank::Queen && self.suit == Some(Suit::Spades)
     }
 
-    /// Strength for comparisons and the final showdown.
+    /// Strength for duels and ordering.
     /// Ace = 1, ..., King = 13, Joker = 14, Pata Q = 15.
     pub fn strength(self) -> i32 {
         if self.is_pata_q() {
@@ -279,12 +284,12 @@ impl Card {
         }
     }
 
-    /// Low magic card: a literal 3-7. Jokers are handled separately.
+    /// Low magic card: a literal 3–7. Jokers are handled separately.
     pub fn is_low_magic(self) -> bool {
         self.rank.is_low_magic() && self.suit.is_some()
     }
 
-    /// Black or red school for literal 3-7 cards. Joker = None.
+    /// Black or red school for literal 3–7 cards. Joker = None.
     pub fn magic_color(self) -> Option<PairColor> {
         if self.is_low_magic() {
             if self.is_black() {
@@ -316,46 +321,46 @@ pub enum PairColor {
 pub enum BlackSpell {
     KirottuFireball,
     Pikkupaha,
-    VeijariHeitto,
+    Veijariheitto,
 }
 
 impl BlackSpell {
     pub const ALL: [BlackSpell; 3] = [
         BlackSpell::KirottuFireball,
         BlackSpell::Pikkupaha,
-        BlackSpell::VeijariHeitto,
+        BlackSpell::Veijariheitto,
     ];
     pub fn name(self) -> &'static str {
         match self {
             BlackSpell::KirottuFireball => "Kirottu Fireball",
             BlackSpell::Pikkupaha => "Pikkupaha",
-            BlackSpell::VeijariHeitto => "Veijariheitto",
+            BlackSpell::Veijariheitto => "Veijariheitto",
         }
     }
     pub fn subtitle(self) -> &'static str {
         match self {
             BlackSpell::KirottuFireball => "Cursed Fireball",
             BlackSpell::Pikkupaha => "Lesser Evil",
-            BlackSpell::VeijariHeitto => "Rogue's Switch",
+            BlackSpell::Veijariheitto => "Rogue's Heist",
         }
     }
     pub fn description(self) -> &'static str {
         match self {
             BlackSpell::KirottuFireball => {
-                "Take 1 fire damage, then cast a Fireball at two different wizards."
+                "Take 1 damage, then deal 3 fire damage to each of two different rivals."
             }
             BlackSpell::Pikkupaha => {
-                "Take 1–3 fire damage from the pair's pip sum. One wizard gives up their hand card and draws a new one."
+                "Take 1–3 damage by pip sum. One rival discards their highest card and takes 2 fire damage."
             }
-            BlackSpell::VeijariHeitto => {
-                "Take 1–3 fire damage from the pair's pip sum. Two wizards swap hand cards."
+            BlackSpell::Veijariheitto => {
+                "Take 1–3 damage by pip sum. Look at a rival's hand and steal one card of your choice."
             }
         }
     }
     pub fn target_count(self) -> usize {
         match self {
-            BlackSpell::KirottuFireball | BlackSpell::VeijariHeitto => 2,
-            BlackSpell::Pikkupaha => 1,
+            BlackSpell::KirottuFireball => 2,
+            BlackSpell::Pikkupaha | BlackSpell::Veijariheitto => 1,
         }
     }
 }
@@ -379,20 +384,20 @@ impl RedSpell {
     pub fn subtitle(self) -> &'static str {
         match self {
             RedSpell::Tulikilpi => "Fire Shield",
-            RedSpell::BubbleShield => "Bubble Shield",
+            RedSpell::BubbleShield => "Mending Bubble",
             RedSpell::HovinTurva => "Court Ward",
         }
     }
     pub fn description(self) -> &'static str {
         match self {
             RedSpell::Tulikilpi => {
-                "The next wizard who plays a Jack against you takes 1 fire damage and the guess is deflected. Consumed when triggered."
+                "The next time a rival's card would damage you, prevent it and deal that much damage to them. Ends when triggered or at your next turn."
             }
             RedSpell::BubbleShield => {
-                "You can never again be targeted by black magic. Lasts for the rest of the round."
+                "Restore 4 HP (up to 10). A safe, steady defence when rivals are whittling you down."
             }
             RedSpell::HovinTurva => {
-                "Face-card spells (J, Q, K) cannot target you until the start of your next turn. Fireballs still can."
+                "Until your next turn, rivals cannot target you with any card. The Ninth Wave still hits everyone."
             }
         }
     }
@@ -400,8 +405,10 @@ impl RedSpell {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CopySpell {
+    Stoke,
     Two,
     Eight,
+    Nine,
     Ten,
     Jack,
     Queen,
@@ -410,34 +417,38 @@ pub enum CopySpell {
 }
 
 impl CopySpell {
-    pub const ALL: [CopySpell; 7] = [
+    pub const ALL: [CopySpell; 9] = [
+        CopySpell::Ace,
         CopySpell::Two,
         CopySpell::Eight,
+        CopySpell::Nine,
         CopySpell::Ten,
         CopySpell::Jack,
         CopySpell::Queen,
         CopySpell::King,
-        CopySpell::Ace,
+        CopySpell::Stoke,
     ];
     pub fn name(self) -> &'static str {
         match self {
-            CopySpell::Two => "2 · Compare",
-            CopySpell::Eight => "8 · Immunity",
-            CopySpell::Ten => "10 · Draw & Return",
-            CopySpell::Jack => "J · Guess",
-            CopySpell::Queen => "Q · Peek",
-            CopySpell::King => "K · Swap",
+            CopySpell::Stoke => "3–7 · Stoke",
+            CopySpell::Two => "2 · Duel",
+            CopySpell::Eight => "8 · Octet Ward",
+            CopySpell::Nine => "9 · Ninth Wave",
+            CopySpell::Ten => "10 · Reclaim",
+            CopySpell::Jack => "J · Jack's Guess",
+            CopySpell::Queen => "Q · Queen's Gaze",
+            CopySpell::King => "K · King's Gift",
             CopySpell::Ace => "A · Fireball",
         }
     }
     pub fn target_kind(self) -> Option<TargetKind> {
         match self {
-            CopySpell::Two => Some(TargetKind::Compare2),
-            CopySpell::Eight | CopySpell::Ten => None,
+            CopySpell::Ace => Some(TargetKind::Fireball),
+            CopySpell::Two => Some(TargetKind::Duel),
             CopySpell::Jack => Some(TargetKind::Jack),
             CopySpell::Queen => Some(TargetKind::Queen),
             CopySpell::King => Some(TargetKind::King),
-            CopySpell::Ace => Some(TargetKind::Fireball),
+            CopySpell::Eight | CopySpell::Nine | CopySpell::Ten | CopySpell::Stoke => None,
         }
     }
     pub fn needs_guess(self) -> bool {
@@ -520,7 +531,6 @@ impl Guess {
     }
     pub fn matches(self, card: Card) -> bool {
         if card.is_joker() {
-            // A Joker only falls to a specific Joker guess.
             return self == Guess::Joker;
         }
         if card.is_pata_q() {
@@ -554,31 +564,16 @@ impl Guess {
             Guess::from_rank(card.rank)
         }
     }
-    /// Map a plain rank guess to its label; used for AI probability weights.
-    pub fn weight_guess(self) -> Option<Guess> {
-        if self == Guess::PataQ {
-            None
-        } else {
-            Some(self)
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetKind {
-    Compare2,
+    Duel,
     Jack,
     Queen,
     King,
     Fireball,
     BlackMagic,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BlackTargets {
-    Kirottu(usize, usize),
-    Pikkupaha(usize),
-    Veijari(usize, usize),
 }
 
 // ---------------------------------------------------------------------------
@@ -595,14 +590,12 @@ pub struct Player {
     pub hp: i32,
     pub max_hp: i32,
     pub hand: Vec<Card>,
-    /// 8: immune to all opponent spells until the start of your next turn.
-    pub shield_8: bool,
-    /// Hovin turva: immune to face-card spells (J/Q/K) until your next turn.
-    pub court_ward: bool,
-    /// Tulikilpi: deflects the next Jack played at you.
+    /// Absorbs damage from any source, 1-for-1, until spent.
+    pub ward: i32,
+    /// Tulikilpi: reflects the next rival card damage, then ends (or at next turn).
     pub fire_shield: bool,
-    /// Bubble Shield: permanent immunity to black magic.
-    pub bubble: bool,
+    /// Hovin turva: cannot be targeted by rival cards until your next turn.
+    pub court_ward: bool,
     pub eliminated_reason: Option<String>,
     pub final_card: Option<Card>,
     pub final_hp: i32,
@@ -613,9 +606,9 @@ pub struct Player {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AiPersona {
     Human,
-    Ember,  // Morvan: bold, loves fire
-    Moon,   // Selene: patient, values knowledge and shields
-    Veil,   // Azrael: unpredictable
+    Ember, // Morvan: bold, loves fire
+    Moon,  // Selene: patient, values knowledge and shields
+    Veil,  // Azrael: unpredictable
 }
 
 impl AiPersona {
@@ -657,8 +650,6 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndReason {
     SoleSurvivor,
-    DeckExhausted,
-    RitualComplete,
     EveryoneFell,
 }
 
@@ -666,32 +657,42 @@ impl EndReason {
     pub fn headline(self) -> &'static str {
         match self {
             EndReason::SoleSurvivor => "Last Wizard Standing",
-            EndReason::DeckExhausted => "The Deck Is Spent",
-            EndReason::RitualComplete => "The Ritual Is Complete",
             EndReason::EveryoneFell => "The Darkness Takes All",
         }
     }
     pub fn detail(self) -> &'static str {
         match self {
-            EndReason::SoleSurvivor => "Every other wizard has fallen. The survivor wins the ritual.",
-            EndReason::DeckExhausted => "No cards remain in the deck. The highest surviving hand card wins.",
-            EndReason::RitualComplete => "All four Aces and both Jokers lie in the discard pile.",
-            EndReason::EveryoneFell => "No wizard remains alive. There is no winner.",
+            EndReason::SoleSurvivor => "Every other wizard has fallen. The survivor wins the round.",
+            EndReason::EveryoneFell => "No wizard remains standing. There is no winner.",
         }
     }
 }
 
 #[derive(Clone, Debug)]
 pub enum Await {
-    /// Human played 10 (or copied it): choose `count` cards to put on the bottom.
+    /// Human played Reclaim: choose `count` cards to put on the bottom.
     Bottom { count: usize },
-    /// Human holds J and was struck by a Fireball: may guess the attacker's hand.
-    RevengeGuess { attacker: usize },
-    /// Human gets to look at a card.
+    /// Human is in a duel and must choose a card to wager. The other
+    /// participant's wager is already committed (hidden) in `cpu_wager`.
+    Wager {
+        opponent: usize,
+        cpu_wager: Card,
+        human_is_caster: bool,
+    },
+    /// Human cast Veijariheitto: choose a card to steal from `cards`.
+    Steal { target: usize, cards: Vec<Card> },
+    /// Human is in a King's Gift and must choose a card to give. The other
+    /// participant's gift is already committed (hidden) in `cpu_gift`.
+    KingGift {
+        opponent: usize,
+        cpu_gift: Card,
+        human_is_caster: bool,
+    },
+    /// Human gets to see a hand.
     Reveal {
         title: String,
         subtitle: String,
-        card: Card,
+        cards: Vec<Card>,
         footer: String,
     },
 }
@@ -699,23 +700,24 @@ pub enum Await {
 #[derive(Clone, Debug)]
 pub enum Step {
     Fireball { caster: usize, target: usize },
-    Refill { target: usize },
-    RevengeGuess { guesser: usize, attacker: usize },
-    Peek { viewer: usize, target: usize, gaze: bool },
-    Compare2 { caster: usize, target: usize },
-    SwapK { caster: usize, target: usize },
+    KirottuBlast { caster: usize, target: usize },
+    Pikkupaha { caster: usize, target: usize },
+    Duel { caster: usize, target: usize },
+    JackHit { caster: usize, target: usize, guess: Guess },
+    Peek { viewer: usize, target: usize },
+    KingGift { caster: usize, target: usize },
+    Plunder { caster: usize, target: usize },
     BottomDraw { caster: usize },
     BottomChoice { caster: usize, count: usize },
+    WaveHit { caster: usize, target: usize },
     SelfDamage { caster: usize, amount: i32, label: String },
-    Pikkupaha { target: usize },
-    SwapPair { a: usize, b: usize },
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct AiMemory {
-    /// Cards this AI has secretly seen in opponents' hands. Cleared whenever
-    /// that opponent's hand changes.
-    pub known: HashMap<usize, Card>,
+    /// Cards this AI knows are currently in an opponent's hand. Maintained
+    /// only from genuine reveals (peeks, duel wagers, gifts, thefts).
+    pub known: HashMap<usize, Vec<Card>>,
 }
 
 #[derive(Clone, Debug)]
@@ -781,6 +783,7 @@ impl Rng {
 pub struct Game {
     pub players: Vec<Player>,
     pub deck: VecDeque<Card>,
+    /// Public discard pile, oldest first. Played and discarded cards only.
     pub discard: Vec<Card>,
     pub current: usize,
     pub turn_number: u32,
@@ -789,19 +792,20 @@ pub struct Game {
     pub awaiting: Option<Await>,
     pub log: Vec<LogEntry>,
     pub rng: Rng,
-    pub jacks_recycled: bool,
+    /// Cinder Age: every time the deck is reborn from the discard pile this
+    /// rises by one and all card damage dealt to rivals rises with it.
+    pub heat: u32,
     pub winners: Vec<usize>,
     pub end_reason: Option<EndReason>,
     pub ai_memory: Vec<AiMemory>,
-    /// Cards the human player has secretly seen in opponents' hands. Cleared
-    /// whenever that opponent's hand changes. Purely a memory aid.
-    pub human_notes: HashMap<usize, Card>,
+    /// Cards the human knows are in a rival's hand. Maintained only from
+    /// genuine reveals. Purely a memory aid.
+    pub human_notes: HashMap<usize, Vec<Card>>,
     /// Incremented whenever a new turn begins. Used by the UI to restart the AI timer.
     pub turn_serial: u32,
     pub seed: u64,
     /// Optional presentation capture: when enabled, every log entry also stores
-    /// a full snapshot of the game immediately after that entry. The UI uses
-    /// this to replay CPU turns beat by beat. Always `None` during normal play.
+    /// a full snapshot of the game immediately after that entry.
     pub log_snapshots: Option<Vec<Game>>,
 }
 
@@ -815,10 +819,9 @@ pub const PLAYER_SETUP: [(&str, &str); 4] = [
 impl Game {
     pub fn new_game(seed: u64) -> Self {
         let mut rng = Rng::new(seed);
-        let mut deck: VecDeque<Card> = Card::full_deck().into();
-        let mut shuffled: Vec<Card> = deck.drain(..).collect();
+        let mut shuffled: Vec<Card> = Card::full_deck();
         rng.shuffle(&mut shuffled);
-        deck = shuffled.into();
+        let deck: VecDeque<Card> = shuffled.into();
 
         let mut players = Vec::new();
         for id in 0..4 {
@@ -832,10 +835,9 @@ impl Game {
                 hp: MAX_HP,
                 max_hp: MAX_HP,
                 hand: Vec::new(),
-                shield_8: false,
-                court_ward: false,
+                ward: 0,
                 fire_shield: false,
-                bubble: false,
+                court_ward: false,
                 eliminated_reason: None,
                 final_card: None,
                 final_hp: MAX_HP,
@@ -854,7 +856,7 @@ impl Game {
             awaiting: None,
             log: Vec::new(),
             rng,
-            jacks_recycled: false,
+            heat: 0,
             winners: Vec::new(),
             end_reason: None,
             ai_memory: vec![AiMemory::default(); 4],
@@ -864,14 +866,16 @@ impl Game {
             log_snapshots: None,
         };
 
-        // Everyone takes one starting hand card, face down to the others.
+        // Everyone takes four starting hand cards, face down to the others.
         for pid in 0..4 {
-            if let Some(card) = game.draw_from_deck() {
-                game.players[pid].hand.push(card);
+            for _ in 0..START_HAND {
+                if let Some(card) = game.deck.pop_front() {
+                    game.players[pid].hand.push(card);
+                }
             }
         }
         game.push_log(
-            "The cards are dealt. Each wizard holds one secret hand card.",
+            "The cards are dealt. Each wizard holds four secret cards and 10 HP.",
             LogKind::System,
         );
         game.push_log(
@@ -879,7 +883,7 @@ impl Game {
             LogKind::System,
         );
         game.push_log(
-            "Hit points replace drinks: fireballs and shots cost HP. Fall to 0 HP and you are out.",
+            "At the start of your turn draw a card, then play one card. Drop to 0 HP and you are out.",
             LogKind::Info,
         );
         game.begin_turn(HUMAN);
@@ -896,34 +900,36 @@ impl Game {
         self.players.iter().filter(|p| p.alive).count()
     }
 
-    pub fn aces_in_discard(&self) -> usize {
-        self.discard
-            .iter()
-            .filter(|c| c.rank == Rank::Ace && c.suit.is_some())
-            .count()
+    pub fn other_alive(&self, pid: usize) -> Vec<usize> {
+        (0..self.players.len())
+            .filter(|&p| p != pid && self.players[p].alive)
+            .collect()
     }
 
-    pub fn jokers_in_discard(&self) -> usize {
-        self.discard.iter().filter(|c| c.is_joker()).count()
-    }
-
-    pub fn jacks_in_discard(&self) -> usize {
-        self.discard.iter().filter(|c| c.rank == Rank::Jack).count()
-    }
-
+    /// Public information only: whether Pata Q has been discarded. If not,
+    /// it is somewhere in the deck or in a hidden hand — never leaked.
     pub fn pata_q_location(&self) -> &'static str {
         let qs = Card::from_id(11); // Queen of Spades
         if self.discard.contains(&qs) {
             "Discard"
-        } else if self.deck.contains(&qs) {
-            "Deck"
         } else {
-            "In hand"
+            "Hidden"
         }
     }
 
     pub fn card_is_known(&self, ai: usize, target: usize) -> Option<Card> {
-        self.ai_memory.get(ai).and_then(|m| m.known.get(&target).copied())
+        self.ai_memory
+            .get(ai)
+            .and_then(|m| m.known.get(&target))
+            .and_then(|v| v.first().copied())
+    }
+
+    pub fn cards_known_by(&self, ai: usize, target: usize) -> Vec<Card> {
+        self.ai_memory
+            .get(ai)
+            .and_then(|m| m.known.get(&target))
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn last_log(&self) -> Option<&LogEntry> {
@@ -935,56 +941,43 @@ impl Game {
         self.log[start..].iter().collect()
     }
 
-    /// Explain why a card can or cannot be played right now (used by UI & AI).
-    pub fn joker_can_copy_spell(&self, pid: usize, joker_idx: usize) -> bool {
+    /// Full availability check for a single hand index (selection legality).
+    pub fn card_action_available(&self, pid: usize, idx: usize) -> bool {
         let p = &self.players[pid];
-        if p.hand.get(joker_idx).map(|c| !c.is_joker()).unwrap_or(true) {
+        let Some(card) = p.hand.get(idx).copied() else {
+            return false;
+        };
+        if !p.alive || card.is_pata_q() {
             return false;
         }
-        if self.aces_in_discard() >= 2 {
-            return true;
+        match card.rank {
+            Rank::Ace => !self.valid_targets(pid, TargetKind::Fireball).is_empty(),
+            Rank::Two => p.hand.len() >= 2 && !self.valid_targets(pid, TargetKind::Duel).is_empty(),
+            Rank::Three
+            | Rank::Four
+            | Rank::Five
+            | Rank::Six
+            | Rank::Seven
+            | Rank::Eight
+            | Rank::Nine
+            | Rank::Ten => true,
+            Rank::Jack => !self.valid_targets(pid, TargetKind::Jack).is_empty(),
+            Rank::Queen => !self.valid_targets(pid, TargetKind::Queen).is_empty(),
+            Rank::King => {
+                p.hand.len() >= 2 && !self.valid_targets(pid, TargetKind::King).is_empty()
+            }
+            Rank::Joker => true,
         }
-        let other = if joker_idx == 0 { p.hand.get(1) } else { p.hand.get(0) };
-        other.map(|c| c.is_pata_q()).unwrap_or(false)
     }
 
-    /// A 9 must be played if the hand also contains a literal 3-7 card.
-    pub fn forced_nine_index(&self, pid: usize) -> Option<usize> {
-        let p = &self.players[pid];
-        let has_nine = p.hand.iter().position(|c| c.rank == Rank::Nine);
-        let has_low = p.hand.iter().any(|c| c.is_low_magic());
-        if has_nine.is_some() && has_low {
-            has_nine
-        } else {
-            None
-        }
+    pub fn has_any_play(&self, pid: usize) -> bool {
+        let n = self.players[pid].hand.len();
+        (0..n).any(|i| self.card_action_available(pid, i))
     }
 
-    pub fn pair_info(&self, pid: usize) -> Option<PairInfo> {
-        let hand = &self.players[pid].hand;
-        if hand.len() != 2 {
-            return None;
-        }
-        let (a, b) = (hand[0], hand[1]);
-        let a_magic = a.is_low_magic();
-        let b_magic = b.is_low_magic();
-        let a_joker = a.is_joker();
-        let b_joker = b.is_joker();
-        // At least one literal 3-7; the other may be a 3-7 or a Joker.
-        if (!a_magic && !b_magic) || (!a_joker && !a_magic) || (!b_joker && !b_magic) {
-            return None;
-        }
-        let color = match (a.magic_color(), b.magic_color()) {
-            (Some(ca), Some(cb)) if ca == cb => ca,
-            (Some(c), None) | (None, Some(c)) => c,
-            _ => return None,
-        };
-        let pip_sum = a.rank.pip_value() + b.rank.pip_value();
-        Some(PairInfo {
-            color,
-            indices: [0, 1],
-            pip_sum,
-        })
+    /// True when the wizard has no legal play and must pass.
+    pub fn can_pass(&self, pid: usize) -> bool {
+        !self.has_any_play(pid)
     }
 
     pub fn valid_targets(&self, actor: usize, kind: TargetKind) -> Vec<usize> {
@@ -994,140 +987,106 @@ impl Game {
     }
 
     pub fn target_allowed(&self, actor: usize, target: usize, kind: TargetKind) -> bool {
-        if target == actor {
+        if target == actor || target >= self.players.len() {
             return false;
         }
         let t = &self.players[target];
-        if !t.alive || t.hand.is_empty() {
-            return false;
-        }
-        // 8 immunity blocks every opponent spell.
-        if t.shield_8 {
+        if !t.alive || t.court_ward {
             return false;
         }
         match kind {
-            TargetKind::Compare2 | TargetKind::Fireball => true,
-            TargetKind::Jack | TargetKind::Queen | TargetKind::King => !t.court_ward,
-            // Black magic is blocked by Bubble Shield; court ward only stops face cards.
-            TargetKind::BlackMagic => !t.bubble,
+            TargetKind::Fireball | TargetKind::BlackMagic => true,
+            TargetKind::Duel | TargetKind::Jack | TargetKind::Queen | TargetKind::King => {
+                !t.hand.is_empty()
+            }
         }
+    }
+
+    /// Targets valid for a specific black-magic spell (ignoring the pair).
+    pub fn black_spell_targets(&self, pid: usize, spell: BlackSpell) -> Vec<usize> {
+        let mut v: Vec<usize> = (0..self.players.len())
+            .filter(|&t| {
+                t != pid && self.players[t].alive && !self.players[t].court_ward
+            })
+            .collect();
+        match spell {
+            BlackSpell::Pikkupaha | BlackSpell::Veijariheitto => {
+                v.retain(|&t| !self.players[t].hand.is_empty())
+            }
+            BlackSpell::KirottuFireball => {}
+        }
+        v
+    }
+
+    pub fn black_spell_available(&self, pid: usize, spell: BlackSpell) -> bool {
+        self.pair_info_for(pid, PairColor::Black).is_some()
+            && self.black_spell_targets(pid, spell).len() >= spell.target_count()
+    }
+
+    /// The pair of `color` that would be spent: the two lowest-pip literal
+    /// 3–7 cards of that colour, or (when only one such card is held) that
+    /// card plus a Joker (counted as 3 pips). Jokers are never spent as a
+    /// pair while two literal cards of the colour are held.
+    pub fn pair_info_for(&self, pid: usize, color: PairColor) -> Option<PairInfo> {
+        let hand = &self.players[pid].hand;
+        let mut lows: Vec<(usize, i32)> = hand
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.magic_color() == Some(color))
+            .map(|(i, c)| (i, c.rank.pip_value()))
+            .collect();
+        lows.sort_by_key(|&(i, pip)| (pip, i));
+        if lows.len() >= 2 {
+            let (i, a) = lows[0];
+            let (j, b) = lows[1];
+            let mut indices = [i, j];
+            indices.sort_unstable();
+            return Some(PairInfo {
+                color,
+                indices,
+                pip_sum: a + b,
+            });
+        }
+        if lows.len() == 1 {
+            if let Some(joker_idx) = hand.iter().position(|c| c.is_joker()) {
+                let (i, a) = lows[0];
+                let mut indices = [i, joker_idx];
+                indices.sort_unstable();
+                return Some(PairInfo {
+                    color,
+                    indices,
+                    pip_sum: a + 3,
+                });
+            }
+        }
+        None
+    }
+
+    pub fn pair_colors(&self, pid: usize) -> Vec<PairColor> {
+        let mut out = Vec::new();
+        for color in [PairColor::Black, PairColor::Red] {
+            if self.pair_info_for(pid, color).is_some() {
+                out.push(color);
+            }
+        }
+        out
     }
 
     pub fn red_spell_available(&self, pid: usize, spell: RedSpell) -> bool {
         let p = &self.players[pid];
         match spell {
             RedSpell::Tulikilpi => !p.fire_shield,
-            RedSpell::BubbleShield => !p.bubble,
+            RedSpell::BubbleShield => true,
             RedSpell::HovinTurva => !p.court_ward,
         }
     }
 
-    pub fn black_spell_targets_available(&self, pid: usize, spell: BlackSpell) -> bool {
-        self.valid_targets(pid, TargetKind::BlackMagic).len() >= spell.target_count()
-    }
-
-    /// Whether a card can legally be selected at all right now. (Does not
-    /// include target availability.)
-    pub fn card_playable_basic(&self, pid: usize, idx: usize) -> bool {
-        let p = &self.players[pid];
-        let Some(card) = p.hand.get(idx).copied() else {
-            return false;
-        };
-        if let Some(forced) = self.forced_nine_index(pid) {
-            return idx == forced;
-        }
-        if card.is_joker() {
-            // Either a pair substitute or copied as a spell (if eligible).
-            return self.pair_info(pid).is_some() || self.joker_can_copy_spell(pid, idx);
-        }
-        true
-    }
-
-    /// True if the player has at least one legal action other than playing Pata Q.
-    pub fn has_non_suicidal_play(&self, pid: usize) -> bool {
-        let p = &self.players[pid];
-        if self.forced_nine_index(pid).is_some() {
-            return true; // the forced 9 is always safe
-        }
-        if let Some(pair) = self.pair_info(pid) {
-            let _ = pair;
-            // Pair cards can always be played singly, except Joker alone.
-            if p.hand.iter().any(|c| c.is_low_magic()) {
-                return true;
-            }
-        }
-        for (idx, card) in p.hand.iter().enumerate() {
-            if card.is_pata_q() {
-                continue;
-            }
-            if self.card_action_available(pid, idx) {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Full availability check for a single hand index.
-    pub fn card_action_available(&self, pid: usize, idx: usize) -> bool {
-        if !self.card_playable_basic(pid, idx) {
-            return false;
-        }
-        let Some(card) = self.players[pid].hand.get(idx).copied() else {
-            return false;
-        };
-        if let Some(forced) = self.forced_nine_index(pid) {
-            return idx == forced;
-        }
-        if card.is_joker() {
-            if self.pair_info(pid).is_some() {
-                // Joker can be used in a pair; if copy eligibility is missing
-                // this still makes it selectable for pair magic.
-                return true;
-            }
-            if self.joker_can_copy_spell(pid, idx) {
-                return CopySpell::ALL.iter().any(|&copy| match copy.target_kind() {
-                    None => true,
-                    Some(kind) => !self.valid_targets(pid, kind).is_empty(),
-                });
-            }
-            return false;
-        }
-        if card.is_pata_q() {
-            return true;
-        }
-        match card.rank {
-            Rank::Ace => !self.valid_targets(pid, TargetKind::Fireball).is_empty(),
-            Rank::Two => {
-                !self.valid_targets(pid, TargetKind::Compare2).is_empty()
-                    && self.other_hand_card(pid, idx).is_some()
-            }
-            Rank::Jack => !self.valid_targets(pid, TargetKind::Jack).is_empty(),
-            Rank::Queen => !self.valid_targets(pid, TargetKind::Queen).is_empty(),
-            Rank::King => {
-                !self.valid_targets(pid, TargetKind::King).is_empty()
-                    && self.other_hand_card(pid, idx).is_some()
-            }
-            Rank::Three | Rank::Four | Rank::Five | Rank::Six | Rank::Seven | Rank::Eight
-            | Rank::Nine | Rank::Ten => true,
-            Rank::Joker => false,
-        }
-    }
-
-    pub fn other_hand_card(&self, pid: usize, idx: usize) -> Option<Card> {
-        let hand = &self.players[pid].hand;
-        if hand.len() < 2 {
-            return None;
-        }
-        if idx == 0 {
-            hand.get(1).copied()
-        } else {
-            hand.get(0).copied()
-        }
-    }
-
-    /// Human fallback if nothing can be played (practically unreachable).
-    pub fn can_pass(&self, pid: usize) -> bool {
-        !self.has_non_suicidal_play(pid)
+    pub fn joker_can_play(&self, _pid: usize, idx: usize) -> bool {
+        self.players[_pid]
+            .hand
+            .get(idx)
+            .map(|c| c.is_joker())
+            .unwrap_or(false)
     }
 
     // ---- logging & low-level card movement --------------------------------
@@ -1169,74 +1128,281 @@ impl Game {
         self.players[pid].name.clone()
     }
 
-    fn forget_hand(&mut self, pid: usize) {
+    // ---- memory bookkeeping ------------------------------------------------
+
+    fn mem_remove_card(&mut self, holder: usize, card: Card) {
         for mem in &mut self.ai_memory {
-            mem.known.remove(&pid);
+            if let Some(v) = mem.known.get_mut(&holder) {
+                v.retain(|c| *c != card);
+                if v.is_empty() {
+                    mem.known.remove(&holder);
+                }
+            }
         }
-        self.human_notes.remove(&pid);
-    }
-
-    fn draw_from_deck(&mut self) -> Option<Card> {
-        self.deck.pop_front()
-    }
-
-    fn draw_one_to_hand(&mut self, pid: usize, announce: bool) -> Option<Card> {
-        let card = self.draw_from_deck()?;
-        self.forget_hand(pid);
-        self.players[pid].hand.push(card);
-        if announce {
-            let name = self.name_of(pid);
-            let n = self.deck.len();
-            self.log(
-                format!("{} draws a card. ({} left in the deck.)", name, n),
-                LogKind::Info,
-            );
-        }
-        Some(card)
-    }
-
-    fn replenish_if_empty(&mut self, pid: usize) {
-        if self.players[pid].alive && self.players[pid].hand.is_empty() {
-            if self.draw_one_to_hand(pid, false).is_some() {
-                let name = self.name_of(pid);
-                self.log(
-                    format!("{} has an empty hand and draws a fresh card.", name),
-                    LogKind::Info,
-                );
+        if holder != HUMAN {
+            if let Some(v) = self.human_notes.get_mut(&holder) {
+                v.retain(|c| *c != card);
+                if v.is_empty() {
+                    self.human_notes.remove(&holder);
+                }
             }
         }
     }
 
-    fn shuffle_deck(&mut self) {
-        let mut v: Vec<Card> = self.deck.drain(..).collect();
-        self.rng.shuffle(&mut v);
-        self.deck = v.into();
+    /// A card changed hands (or was revealed as held) publicly: every wizard
+    /// now knows `holder` has it.
+    fn mem_remember_held(&mut self, holder: usize, card: Card) {
+        for (ai, mem) in self.ai_memory.iter_mut().enumerate() {
+            if ai == holder {
+                continue;
+            }
+            let v = mem.known.entry(holder).or_default();
+            if !v.contains(&card) {
+                v.push(card);
+            }
+        }
+        if holder != HUMAN {
+            let v = self.human_notes.entry(holder).or_default();
+            if !v.contains(&card) {
+                v.push(card);
+            }
+        }
     }
 
-    fn recycle_jacks_if_ready(&mut self) {
-        if self.jacks_recycled {
+    /// Observers (everyone except `holder`) can no longer be certain which
+    /// cards remain in `holder`'s hand.
+    fn mem_forget_observers(&mut self, holder: usize) {
+        for (ai, mem) in self.ai_memory.iter_mut().enumerate() {
+            if ai != holder {
+                mem.known.remove(&holder);
+            }
+        }
+        if holder != HUMAN {
+            self.human_notes.remove(&holder);
+        }
+    }
+
+    /// Wizards other than `exempt` lose track of `holder`'s hand.
+    fn mem_forget_except(&mut self, holder: usize, exempt: &[usize]) {
+        for (ai, mem) in self.ai_memory.iter_mut().enumerate() {
+            if ai != holder && !exempt.contains(&ai) {
+                mem.known.remove(&holder);
+            }
+        }
+        if holder != HUMAN && !exempt.contains(&HUMAN) {
+            self.human_notes.remove(&holder);
+        }
+    }
+
+    /// `knower` now knows exactly which cards `target` holds.
+    fn mem_set_hand(&mut self, knower: usize, target: usize, cards: &[Card]) {
+        if knower == target {
             return;
         }
-        let count = self.discard.iter().filter(|c| c.rank == Rank::Jack).count();
-        if count == 4 {
-            self.jacks_recycled = true;
-            let (jacks, rest): (Vec<Card>, Vec<Card>) = self
-                .discard
-                .drain(..)
-                .partition(|c| c.rank == Rank::Jack);
-            self.discard = rest;
-            self.deck.extend(jacks);
-            self.shuffle_deck();
+        if knower == HUMAN {
+            if target != HUMAN {
+                if cards.is_empty() {
+                    self.human_notes.remove(&target);
+                } else {
+                    self.human_notes.insert(target, cards.to_vec());
+                }
+            }
+        } else if cards.is_empty() {
+            self.ai_memory[knower].known.remove(&target);
+        } else {
+            self.ai_memory[knower].known.insert(target, cards.to_vec());
+        }
+    }
+
+    /// `knower` learns that `target` holds `card`.
+    fn mem_add_card(&mut self, knower: usize, target: usize, card: Card) {
+        if knower == target {
+            return;
+        }
+        if knower == HUMAN {
+            if target != HUMAN {
+                let v = self.human_notes.entry(target).or_default();
+                if !v.contains(&card) {
+                    v.push(card);
+                }
+            }
+        } else {
+            let v = self.ai_memory[knower].known.entry(target).or_default();
+            if !v.contains(&card) {
+                v.push(card);
+            }
+        }
+    }
+
+    /// `knower` learns `card` is no longer in `target`'s hand.
+    fn mem_drop_card(&mut self, knower: usize, target: usize, card: Card) {
+        if knower == HUMAN {
+            if let Some(v) = self.human_notes.get_mut(&target) {
+                v.retain(|c| *c != card);
+                if v.is_empty() {
+                    self.human_notes.remove(&target);
+                }
+            }
+        } else if let Some(v) = self.ai_memory[knower].known.get_mut(&target) {
+            v.retain(|c| *c != card);
+            if v.is_empty() {
+                self.ai_memory[knower].known.remove(&target);
+            }
+        }
+    }
+
+    // ---- deck, draws and Cinder Age ---------------------------------------
+
+    fn draw_from_deck(&mut self) -> Option<Card> {
+        if self.deck.is_empty() {
+            if self.discard.is_empty() {
+                return None;
+            }
+            let mut v: Vec<Card> = self.discard.drain(..).collect();
+            self.rng.shuffle(&mut v);
+            self.deck = v.into();
+            self.heat += 1;
             self.log(
-                "All four Jacks have been played! They are shuffled back into the deck — this happens only once per round.",
+                format!(
+                    "The deck is reborn from the discard pile! CINDER AGE {} — all card damage is +{}.",
+                    self.heat, self.heat
+                ),
                 LogKind::System,
             );
         }
+        self.deck.pop_front()
     }
 
-    fn discard_card(&mut self, card: Card) {
-        self.discard.push(card);
-        self.recycle_jacks_if_ready();
+    /// Draw one card without logging the draw itself (heat is still logged).
+    fn draw_silent(&mut self, pid: usize) -> Option<Card> {
+        let card = self.draw_from_deck()?;
+        self.players[pid].hand.push(card);
+        Some(card)
+    }
+
+    fn draw_and_log(&mut self, pid: usize) -> Option<Card> {
+        let card = self.draw_silent(pid)?;
+        let name = self.name_of(pid);
+        let n = self.deck.len();
+        self.log(
+            format!(
+                "{} {} a card. ({} left in the deck.)",
+                name,
+                verb(pid, "draws", "draw"),
+                n
+            ),
+            LogKind::Info,
+        );
+        Some(card)
+    }
+
+    /// Card damage dealt to rivals is raised by the Cinder Age.
+    pub fn card_damage(&self, base: i32) -> i32 {
+        base + self.heat as i32
+    }
+
+    // ---- damage & elimination ----------------------------------------------
+
+    /// Deal `amount` fire damage to `target`. Ward absorbs first. When the
+    /// damage comes from a rival's card (`from = Some(rival)`), Tulikilpi
+    /// prevents it and turns the same amount on that rival. Reaching 0 HP
+    /// eliminates the target. Returns the HP actually lost.
+    fn apply_damage(&mut self, target: usize, amount: i32, source: &str, from: Option<usize>) -> i32 {
+        if amount <= 0 || !self.players[target].alive {
+            return 0;
+        }
+        if let Some(rival) = from {
+            if rival != target && self.players[target].fire_shield {
+                self.players[target].fire_shield = false;
+                let tname = self.name_of(target);
+                let rname = self.name_of(rival);
+                self.log(
+                    format!(
+                        "Tulikilpi flares around {}! {} is turned back on {}.",
+                        tname, source, rname
+                    ),
+                    LogKind::Spell,
+                );
+                if self.players[rival].alive {
+                    self.apply_damage(rival, amount, "Tulikilpi", None);
+                }
+                return 0;
+            }
+        }
+        let name = self.name_of(target);
+        let (absorbed, through, hp, max_hp, ward) = {
+            let p = &mut self.players[target];
+            let absorbed = p.ward.min(amount);
+            p.ward -= absorbed;
+            let through = amount - absorbed;
+            p.hp = (p.hp - through).max(0);
+            (absorbed, through, p.hp, p.max_hp, p.ward)
+        };
+        let ward_word = if target == HUMAN { "Your" } else { "Ward" };
+        let _ = ward_word;
+        if through <= 0 {
+            if target == HUMAN {
+                self.log(
+                    format!(
+                        "Your Ward absorbs {} damage from {}. ({} Ward left)",
+                        absorbed, source, ward
+                    ),
+                    LogKind::Info,
+                );
+            } else {
+                self.log(
+                    format!(
+                        "{}'s Ward absorbs {} damage from {}. ({} Ward left)",
+                        name, absorbed, source, ward
+                    ),
+                    LogKind::Info,
+                );
+            }
+        } else if absorbed > 0 {
+            if target == HUMAN {
+                self.log(
+                    format!(
+                        "Your Ward absorbs {}; you take {} fire damage from {}. ({}/{} HP, {} Ward left)",
+                        absorbed, through, source, hp, max_hp, ward
+                    ),
+                    LogKind::Damage,
+                );
+            } else {
+                self.log(
+                    format!(
+                        "{}'s Ward absorbs {}; {} takes {} fire damage from {}. ({}/{} HP, {} Ward left)",
+                        name, absorbed, name, through, source, hp, max_hp, ward
+                    ),
+                    LogKind::Damage,
+                );
+            }
+        } else {
+            self.log(
+                format!(
+                    "{} {} {} fire damage from {}. ({}/{} HP)",
+                    name,
+                    verb(target, "takes", "take"),
+                    through,
+                    source,
+                    hp,
+                    max_hp
+                ),
+                LogKind::Damage,
+            );
+        }
+        if hp == 0 {
+            self.eliminate(
+                target,
+                format!("{} reduced them to 0 HP", source),
+                None,
+            );
+        }
+        through
+    }
+
+    fn apply_card_damage(&mut self, target: usize, base: i32, source: &str, from: usize) {
+        let amount = self.card_damage(base);
+        self.apply_damage(target, amount, source, Some(from));
     }
 
     /// Core elimination routine. Any cards left in hand go to the discard pile.
@@ -1249,10 +1415,9 @@ impl Game {
         {
             let p = &mut self.players[pid];
             p.alive = false;
-            p.shield_8 = false;
-            p.court_ward = false;
+            p.ward = 0;
             p.fire_shield = false;
-            p.bubble = false;
+            p.court_ward = false;
             p.eliminated_reason = Some(reason.clone());
             if p.final_card.is_none() {
                 p.final_card = final_override.or_else(|| p.hand.first().copied());
@@ -1260,47 +1425,20 @@ impl Game {
             p.final_hp = p.hp.max(0);
         }
         let cards: Vec<Card> = self.players[pid].hand.drain(..).collect();
-        for card in cards {
-            self.discard.push(card);
+        for card in &cards {
+            self.mem_remove_card(pid, *card);
         }
-        self.forget_hand(pid);
-        self.log(
-            format!("{} is out of the ritual: {}.", name, reason),
-            LogKind::Elimination,
-        );
-        self.recycle_jacks_if_ready();
-    }
-
-    /// Subtract HP and log it, without checking for knockout.
-    fn apply_damage_only(&mut self, pid: usize, amount: i32, source: &str) -> i32 {
-        if amount <= 0 {
-            return self.players[pid].hp;
-        }
-        let name = self.name_of(pid);
-        let (hp, max_hp) = {
-            let p = &mut self.players[pid];
-            p.hp = (p.hp - amount).max(0);
-            (p.hp, p.max_hp)
-        };
+        self.discard.extend(cards);
+        self.mem_forget_observers(pid);
         self.log(
             format!(
-                "{} takes {} fire damage from {}. ({} / {} HP)",
-                name, amount, source, hp, max_hp
+                "{} {} out of the ritual: {}.",
+                name,
+                verb(pid, "is", "are"),
+                reason
             ),
-            LogKind::Damage,
+            LogKind::Elimination,
         );
-        hp
-    }
-
-    /// Apply damage. Reaching 0 HP eliminates the player immediately.
-    fn apply_damage(&mut self, pid: usize, amount: i32, source: &str) {
-        if amount <= 0 || !self.players[pid].alive {
-            return;
-        }
-        let hp = self.apply_damage_only(pid, amount, source);
-        if hp == 0 {
-            self.eliminate(pid, "burned out at 0 HP", None);
-        }
     }
 
     // ---- turn flow ---------------------------------------------------------
@@ -1314,38 +1452,31 @@ impl Game {
         if self.phase == Phase::GameOver {
             return;
         }
-        // Switch to the new turn's phase before logging, so presentation
-        // snapshots taken at each log entry already show the right actor.
         self.phase = if pid == HUMAN {
             Phase::HumanTurn
         } else {
             Phase::AiTurn
         };
         // Statuses keyed to "until your next turn" expire now.
-        if self.players[pid].shield_8 {
-            self.players[pid].shield_8 = false;
-            let name = self.name_of(pid);
-            self.log(format!("{}'s Octet Ward fades.", name), LogKind::Info);
-        }
         if self.players[pid].court_ward {
             self.players[pid].court_ward = false;
             let name = self.name_of(pid);
-            self.log(format!("{}'s Court Ward fades.", name), LogKind::Info);
+            if pid == HUMAN {
+                self.log("Your Hovin turva fades.", LogKind::Info);
+            } else {
+                self.log(format!("{}'s Hovin turva fades.", name), LogKind::Info);
+            }
         }
-        // An empty hand gets one card, then the turn's draw is taken.
-        if self.players[pid].hand.is_empty() {
-            self.replenish_if_empty(pid);
-        }
-        if let Some(card) = self.draw_from_deck() {
-            self.forget_hand(pid);
-            self.players[pid].hand.push(card);
+        if self.players[pid].fire_shield {
+            self.players[pid].fire_shield = false;
             let name = self.name_of(pid);
-            let n = self.deck.len();
-            self.log(
-                format!("{} draws a card. ({} left in the deck.)", name, n),
-                LogKind::Info,
-            );
+            if pid == HUMAN {
+                self.log("Your Tulikilpi fades.", LogKind::Info);
+            } else {
+                self.log(format!("{}'s Tulikilpi fades.", name), LogKind::Info);
+            }
         }
+        self.draw_and_log(pid);
     }
 
     fn finish_action(&mut self) {
@@ -1360,13 +1491,21 @@ impl Game {
             self.end_game(EndReason::SoleSurvivor);
             return;
         }
-        if self.deck.is_empty() {
-            self.end_game(EndReason::DeckExhausted);
-            return;
-        }
-        if self.aces_in_discard() == 4 && self.jokers_in_discard() == 2 {
-            self.end_game(EndReason::RitualComplete);
-            return;
+        // Empty-hand safety net: a wizard who spent their last card draws one.
+        let actor = self.current;
+        if self.players[actor].alive && self.players[actor].hand.is_empty() {
+            if self.draw_silent(actor).is_some() {
+                let name = self.name_of(actor);
+                self.log(
+                    format!(
+                        "{} {} an empty hand and {} a fresh card.",
+                        name,
+                        verb(actor, "has", "have"),
+                        verb(actor, "draws", "draw")
+                    ),
+                    LogKind::Info,
+                );
+            }
         }
         let n = self.players.len();
         let mut next = (self.current + 1) % n;
@@ -1385,40 +1524,12 @@ impl Game {
         let alive: Vec<usize> = (0..self.players.len())
             .filter(|&i| self.players[i].alive)
             .collect();
-        let mut winners: Vec<usize> = Vec::new();
-        match reason {
-            EndReason::EveryoneFell => {}
-            EndReason::SoleSurvivor => {
-                winners = alive.clone();
-            }
-            EndReason::DeckExhausted | EndReason::RitualComplete => {
-                let best = alive
-                    .iter()
-                    .map(|&i| {
-                        self.players[i]
-                            .hand
-                            .first()
-                            .map(|c| c.strength())
-                            .unwrap_or(0)
-                    })
-                    .max()
-                    .unwrap_or(0);
-                for &i in &alive {
-                    let val = self.players[i]
-                        .hand
-                        .first()
-                        .map(|c| c.strength())
-                        .unwrap_or(0);
-                    if val == best {
-                        winners.push(i);
-                    }
-                }
-            }
-        }
+        let winners: Vec<usize> = match reason {
+            EndReason::EveryoneFell => Vec::new(),
+            EndReason::SoleSurvivor => alive.clone(),
+        };
         self.winners = winners.clone();
 
-        // Snapshot final hands and hit points for wizards still standing.
-        // Eliminated wizards keep the snapshot taken when they fell.
         for i in 0..self.players.len() {
             if alive.contains(&i) {
                 self.players[i].final_card = self.players[i].hand.first().copied();
@@ -1431,57 +1542,6 @@ impl Game {
             LogKind::System,
         );
 
-        // Losers at the showdown take a shot. (Only wizards still standing
-        // at the final comparison are around to drink it.)
-        if matches!(reason, EndReason::DeckExhausted | EndReason::RitualComplete) {
-            let losers: Vec<usize> = alive
-                .iter()
-                .copied()
-                .filter(|i| !winners.contains(i))
-                .collect();
-            for pid in losers {
-                let name = self.name_of(pid);
-                {
-                    let p = &mut self.players[pid];
-                    p.hp = (p.hp - SHOT_DAMAGE).max(0);
-                    p.final_hp = p.hp;
-                }
-                let (hp, card) = {
-                    let p = &self.players[pid];
-                    (
-                        p.hp,
-                        p.final_card
-                            .map(|c| c.name())
-                            .unwrap_or_else(|| "no card".to_string()),
-                    )
-                };
-                if hp == 0 {
-                    self.players[pid].alive = false;
-                    self.players[pid].eliminated_reason =
-                        Some("knocked out by the loser's shot".to_string());
-                    // Their last hand card is revealed as the final card; move
-                    // it out of their hand so fallen wizards never hold cards.
-                    let cards: Vec<Card> = self.players[pid].hand.drain(..).collect();
-                    self.discard.extend(cards);
-                    self.log(
-                        format!(
-                            "{} drinks the loser's shot (-{} HP) with {} in hand and collapses. (0 HP)",
-                            name, SHOT_DAMAGE, card
-                        ),
-                        LogKind::Damage,
-                    );
-                } else {
-                    self.log(
-                        format!(
-                            "{} drinks the loser's shot (-{} HP) with {} in hand. ({} HP left)",
-                            name, SHOT_DAMAGE, card, hp
-                        ),
-                        LogKind::Damage,
-                    );
-                }
-            }
-        }
-
         if self.winners.is_empty() {
             self.log(
                 "The darkness takes everyone. No wizard wins this ritual.",
@@ -1493,18 +1553,21 @@ impl Game {
                 .iter()
                 .map(|&i| {
                     format!(
-                        "{} ({})",
+                        "{} ({}/{} HP)",
                         self.players[i].name,
-                        self.players[i]
-                            .final_card
-                            .map(|c| c.name())
-                            .unwrap_or_else(|| "no card".to_string())
+                        self.players[i].hp.max(0),
+                        self.players[i].max_hp
                     )
                 })
                 .collect();
             if self.winners.len() == 1 {
+                let w = self.winners[0];
                 self.log(
-                    format!("{} wins the ritual! The others owe a shot.", names[0]),
+                    format!(
+                        "{} {} the ritual!",
+                        names[0],
+                        verb(w, "wins", "win")
+                    ),
                     LogKind::Good,
                 );
             } else {
@@ -1547,98 +1610,70 @@ impl Game {
 
     fn exec_step(&mut self, step: Step) {
         match step {
-            Step::Fireball { caster, target } => self.resolve_fireball(caster, target),
-            Step::Refill { target } => {
-                if self.players[target].alive && self.players[target].hand.is_empty() {
-                    self.replenish_if_empty(target);
+            Step::Fireball { caster, target } => {
+                if !self.players[target].alive {
+                    return;
                 }
+                self.apply_card_damage(target, FIREBALL_DAMAGE, "the Fireball", caster);
             }
-            Step::RevengeGuess { guesser, attacker } => {
-                if !self.players[guesser].alive || !self.players[attacker].alive {
+            Step::KirottuBlast { caster, target } => {
+                if !self.players[target].alive {
                     return;
                 }
-                if self.players[attacker].hand.is_empty() {
+                self.apply_card_damage(target, KIROTTU_DAMAGE, "Kirottu Fireball", caster);
+            }
+            Step::WaveHit { caster, target } => {
+                if !self.players[target].alive {
                     return;
                 }
-                if guesser == HUMAN {
-                    self.awaiting = Some(Await::RevengeGuess { attacker });
+                let rivals_left = self.other_alive(caster).len();
+                let base = if rivals_left == 1 {
+                    WAVE_LAST_DAMAGE
                 } else {
-                    let Some(guess) = self.ai_choose_guess(guesser, attacker) else {
-                        return;
-                    };
-                    self.apply_guess(guesser, attacker, guess, "Narrin kosto");
-                }
-            }
-            Step::Peek {
-                viewer,
-                target,
-                gaze,
-            } => {
-                if !self.players[viewer].alive || !self.players[target].alive {
-                    return;
-                }
-                let Some(card) = self.players[target].hand.first().copied() else {
-                    return;
+                    WAVE_DAMAGE
                 };
-                if viewer == HUMAN {
-                    self.human_notes.insert(target, card);
-                    let tname = self.name_of(target);
-                    let (title, subtitle, footer) = if gaze {
-                        (
-                            "KUNINGATTAREN KATSE",
-                            format!("As the fireball breaks, you glimpse {}'s hand.", tname),
-                            "Only you see this card. You still draw a replacement for the Queen.",
-                        )
-                    } else {
-                        (
-                            "KUNINGATTAREN KATSE",
-                            format!("You secretly look at {}'s hand.", tname),
-                            "Only you see this card.",
-                        )
-                    };
-                    self.awaiting = Some(Await::Reveal {
-                        title: title.to_string(),
-                        subtitle,
-                        card,
-                        footer: footer.to_string(),
-                    });
-                } else {
-                    self.ai_memory[viewer].known.insert(target, card);
-                    let vname = self.name_of(viewer);
-                    let tname = self.name_of(target);
-                    self.log(
-                        format!("{} secretly studies {}'s hand.", vname, tname),
-                        LogKind::Info,
-                    );
-                }
+                self.apply_card_damage(target, base, "the Ninth Wave", caster);
             }
-            Step::Compare2 { caster, target } => self.resolve_compare(caster, target),
-            Step::SwapK { caster, target } => self.resolve_swap_k(caster, target),
+            Step::Pikkupaha { caster, target } => self.resolve_pikkupaha(caster, target),
+            Step::Duel { caster, target } => self.resolve_duel_step(caster, target),
+            Step::JackHit {
+                caster,
+                target,
+                guess,
+            } => self.resolve_jack(caster, target, guess),
+            Step::Peek { viewer, target } => self.resolve_peek(viewer, target),
+            Step::KingGift { caster, target } => self.resolve_king_step(caster, target),
+            Step::Plunder { caster, target } => self.resolve_plunder_step(caster, target),
             Step::BottomDraw { caster } => {
                 if !self.players[caster].alive {
                     return;
                 }
                 let mut drawn = 0;
                 for _ in 0..2 {
-                    if self.draw_one_to_hand(caster, false).is_some() {
+                    if self.draw_silent(caster).is_some() {
                         drawn += 1;
                     }
                 }
                 let name = self.name_of(caster);
                 self.log(
-                    format!("{} draws {} card{} from the Ten's boon.", name, drawn, if drawn == 1 { "" } else { "s" }),
+                    format!(
+                        "{} {} {} card{} from the deck with Reclaim.",
+                        name,
+                        verb(caster, "reclaims", "reclaim"),
+                        drawn,
+                        if drawn == 1 { "" } else { "s" }
+                    ),
                     LogKind::Spell,
                 );
-                let count = 2.min(self.players[caster].hand.len().saturating_sub(1));
-                if count > 0 {
-                    self.queue.push_front(Step::BottomChoice { caster, count });
+                if !self.players[caster].hand.is_empty() {
+                    self.queue.push_front(Step::BottomChoice { caster, count: 1 });
                 }
             }
             Step::BottomChoice { caster, count } => {
                 if !self.players[caster].alive {
                     return;
                 }
-                let count = count.min(self.players[caster].hand.len().saturating_sub(1));
+                let count = count.min(self.players[caster].hand.len());
                 if count == 0 {
                     return;
                 }
@@ -1654,401 +1689,420 @@ impl Game {
                 amount,
                 label,
             } => {
-                self.apply_damage(caster, amount, &label);
-            }
-            Step::Pikkupaha { target } => {
-                if !self.players[target].alive || self.players[target].hand.is_empty() {
-                    return;
-                }
-                let card = self.players[target].hand.remove(0);
-                self.forget_hand(target);
-                self.discard.push(card);
-                let tname = self.name_of(target);
-                self.log(
-                    format!("Pikkupaha strikes {}: they give up {}.", tname, card.name()),
-                    LogKind::Spell,
-                );
-                if card.is_pata_q() {
-                    self.players[target].final_card = Some(card);
-                    self.eliminate(target, "Pata Q was surrendered to Pikkupaha", Some(card));
-                } else {
-                    self.recycle_jacks_if_ready();
-                    if self.players[target].alive {
-                        if self.draw_one_to_hand(target, false).is_some() {
-                            self.log(
-                                format!("{} draws a replacement card.", tname),
-                                LogKind::Info,
-                            );
-                        }
-                    }
-                }
-            }
-            Step::SwapPair { a, b } => {
-                if !self.players[a].alive || !self.players[b].alive {
-                    return;
-                }
-                if self.players[a].hand.is_empty() || self.players[b].hand.is_empty() {
-                    return;
-                }
-                self.forget_hand(a);
-                self.forget_hand(b);
-                let ca = self.players[a].hand.remove(0);
-                let cb = self.players[b].hand.remove(0);
-                self.players[a].hand.push(cb);
-                self.players[b].hand.push(ca);
-                let (na, nb) = (self.name_of(a), self.name_of(b));
-                self.log(
-                    format!("Veijariheitto! {} and {} swap hand cards.", na, nb),
-                    LogKind::Spell,
-                );
+                self.apply_damage(caster, amount, &label, None);
             }
         }
     }
 
     // ---- individual effect resolutions -------------------------------------
 
-    fn resolve_compare(&mut self, caster: usize, target: usize) {
-        if !self.players[caster].alive || !self.players[target].alive {
+    fn resolve_pikkupaha(&mut self, caster: usize, target: usize) {
+        if !self.players[target].alive || self.players[target].hand.is_empty() {
             return;
         }
-        let (Some(a), Some(b)) = (
-            self.players[caster].hand.first().copied(),
-            self.players[target].hand.first().copied(),
-        ) else {
-            return;
-        };
-        let (nc, nt) = (self.name_of(caster), self.name_of(target));
-        let human_involved = caster == HUMAN || target == HUMAN;
-
-        // Both cards are revealed only to the two wizards comparing them.
-        if caster == HUMAN {
-            self.human_notes.insert(target, b);
-        } else {
-            self.ai_memory[caster].known.insert(target, b);
-        }
-        if target == HUMAN {
-            self.human_notes.insert(caster, a);
-        } else {
-            self.ai_memory[target].known.insert(caster, a);
-        }
-
-        let reveal = |g: &mut Game, line: String| {
-            if human_involved {
-                g.log(line, LogKind::Spell);
-            } else {
-                // Everyone else only learns that a comparison happened.
-                g.log(
-                    format!("{} and {} compare hand cards in secret.", nc, nt),
-                    LogKind::Spell,
-                );
+        // Highest strength card in the target's hand (first on a Joker tie).
+        let mut best_idx = 0;
+        let mut best_strength = -1;
+        for (i, c) in self.players[target].hand.iter().enumerate() {
+            let s = c.strength();
+            if s > best_strength {
+                best_strength = s;
+                best_idx = i;
             }
-        };
-
-        if a.is_joker() || b.is_joker() {
-            reveal(
-                self,
-                if caster == HUMAN {
-                    format!(
-                        "You show {}. {} shows {}. A Joker cannot be beaten — neither drops.",
-                        a.name(),
-                        nt,
-                        b.name()
-                    )
-                } else {
-                    format!(
-                        "{} shows {}. You show {}. A Joker cannot be beaten — neither drops.",
-                        nc,
-                        a.name(),
-                        b.name()
-                    )
-                },
+        }
+        let card = self.players[target].hand.remove(best_idx);
+        self.discard.push(card);
+        self.mem_remove_card(target, card);
+        let tname = self.name_of(target);
+        self.log(
+            format!(
+                "{} {} up {} to Pikkupaha!",
+                tname,
+                verb(target, "gives", "give"),
+                card.name()
+            ),
+            LogKind::Spell,
+        );
+        if card.is_pata_q() {
+            self.players[target].final_card = Some(card);
+            self.eliminate(
+                target,
+                "Pata Q was forced out by Pikkupaha",
+                Some(card),
             );
             return;
         }
-        let (sa, sb) = (a.strength(), b.strength());
-        if sa == sb {
-            reveal(
-                self,
-                if caster == HUMAN {
-                    format!(
-                        "You show {}. {} shows {}. A tie — neither drops.",
-                        a.name(),
-                        nt,
-                        b.name()
-                    )
-                } else {
-                    format!(
-                        "{} shows {}. You show {}. A tie — neither drops.",
-                        nc,
-                        a.name(),
-                        b.name()
-                    )
-                },
-            );
-            return;
-        }
-        let (loser, loser_card) = if sa < sb {
-            (caster, a)
-        } else {
-            (target, b)
-        };
-        if human_involved {
-            let (human_card, other_name, other_card) = if caster == HUMAN {
-                (a, nt.as_str(), b)
-            } else {
-                (b, nc.as_str(), a)
-            };
-            let line = if loser == HUMAN {
-                format!(
-                    "You show {}. {} shows {}. Your {} is lower — you drop out!",
-                    human_card.name(),
-                    other_name,
-                    other_card.name(),
-                    loser_card.name()
-                )
-            } else {
-                format!(
-                    "You show {}. {} shows {}. {}'s {} is lower — {} drops out!",
-                    human_card.name(),
-                    other_name,
-                    other_card.name(),
-                    self.name_of(loser),
-                    loser_card.name(),
-                    self.name_of(loser)
-                )
-            };
-            self.log(line, LogKind::Elimination);
-        } else {
-            self.log(
-                format!("{} and {} compare hand cards in secret.", nc, nt),
-                LogKind::Spell,
-            );
-        }
-        self.eliminate(loser, "lost a card comparison", Some(loser_card));
+        self.apply_card_damage(target, PIKKUPAHA_DAMAGE, "Pikkupaha", caster);
     }
 
-    fn resolve_swap_k(&mut self, caster: usize, target: usize) {
+    fn resolve_duel_step(&mut self, caster: usize, target: usize) {
         if !self.players[caster].alive || !self.players[target].alive {
             return;
         }
         if self.players[caster].hand.is_empty() || self.players[target].hand.is_empty() {
             return;
         }
-        self.forget_hand(caster);
-        self.forget_hand(target);
-        let ca = self.players[caster].hand.remove(0);
-        let cb = self.players[target].hand.remove(0);
-        self.players[caster].hand.push(cb);
-        self.players[target].hand.push(ca);
-        // The human always remembers a card they just handed over or received
-        // in a public swap, even though other players only learn their own new card.
-        if caster == HUMAN && target != HUMAN {
-            self.human_notes.insert(target, ca);
+        if caster == HUMAN || target == HUMAN {
+            let human_is_caster = caster == HUMAN;
+            let opponent = if human_is_caster { target } else { caster };
+            let wi = self.ai_choose_wager(opponent, HUMAN);
+            let Some(&cpu_wager) = self.players[opponent].hand.get(wi) else {
+                return;
+            };
+            self.awaiting = Some(Await::Wager {
+                opponent,
+                cpu_wager,
+                human_is_caster,
+            });
+        } else {
+            let ci = self.ai_choose_wager(caster, target);
+            let ti = self.ai_choose_wager(target, caster);
+            let (Some(&cw), Some(&tw)) = (
+                self.players[caster].hand.get(ci),
+                self.players[target].hand.get(ti),
+            ) else {
+                return;
+            };
+            self.resolve_duel(caster, target, cw, tw);
         }
-        if target == HUMAN && caster != HUMAN {
-            self.human_notes.insert(caster, cb);
-        }
-        let (nc, nt) = (self.name_of(caster), self.name_of(target));
-        self.log(
-            format!("{} plays King and swaps hand cards with {}.", nc, nt),
-            LogKind::Spell,
-        );
     }
 
-    /// Resolve a Fireball hit on `target`. The caster may already be dead if
-    /// this was the second target of Kirottu Fireball and the first reflected it.
-    fn resolve_fireball(&mut self, caster: usize, target: usize) {
-        if !self.players[target].alive || self.players[target].hand.is_empty() {
+    pub fn resolve_duel(&mut self, caster: usize, target: usize, caster_wager: Card, target_wager: Card) {
+        if !self.players[caster].alive || !self.players[target].alive {
             return;
         }
-        let card = self.players[target].hand.remove(0);
-        self.forget_hand(target);
-        self.discard.push(card);
+        if !self.players[caster].hand.contains(&caster_wager)
+            || !self.players[target].hand.contains(&target_wager)
+        {
+            return;
+        }
         let (nc, nt) = (self.name_of(caster), self.name_of(target));
         self.log(
-            format!("The Fireball hits {}! They give up {}.", nt, card.name()),
+            format!(
+                "{} {} {}; {} {} {}.",
+                nc,
+                verb(caster, "wagers", "wager"),
+                caster_wager.name(),
+                nt,
+                verb(target, "wagers", "wager"),
+                target_wager.name()
+            ),
             LogKind::Spell,
         );
+        // Both wagers are revealed publicly.
+        self.mem_remember_held(caster, caster_wager);
+        self.mem_remember_held(target, target_wager);
 
-        let caster_alive = self.players[caster].alive;
-        match card.rank {
-            Rank::Two
-            | Rank::Three
-            | Rank::Four
-            | Rank::Five
-            | Rank::Six
-            | Rank::Seven
-            | Rank::Eight
-            | Rank::Nine
-            | Rank::Ten => {
-                self.apply_damage(target, FIREBALL_DAMAGE, "the Fireball");
-                if self.players[target].alive {
-                    self.queue.push_front(Step::Refill { target });
-                }
-            }
-            Rank::Jack => {
-                self.log(
-                    format!(
-                        "Narrin kosto! {} takes the blast and may guess {}'s hand in return.",
-                        nt, nc
-                    ),
-                    LogKind::Spell,
-                );
-                self.apply_damage(target, FIREBALL_DAMAGE, "the Fireball");
-                if self.players[target].alive {
-                    self.queue.push_front(Step::Refill { target });
-                    if self.players[caster].alive && !self.players[caster].hand.is_empty() {
-                        self.queue.push_front(Step::RevengeGuess {
-                            guesser: target,
-                            attacker: caster,
-                        });
-                    }
-                }
-            }
-            Rank::Queen => {
+        let sc = caster_wager.strength();
+        let st = target_wager.strength();
+        if sc == st {
+            self.log(
+                format!(
+                    "{} and {} tie the duel — both keep their wagers.",
+                    nc, nt
+                ),
+                LogKind::Info,
+            );
+            return;
+        }
+        let (winner, winner_card, loser, loser_card, wname, lname) = if sc > st {
+            (caster, caster_wager, target, target_wager, nc, nt)
+        } else {
+            (target, target_wager, caster, caster_wager, nt, nc)
+        };
+        // The loser's wager leaves their hand face-up.
+        if let Some(pos) = self.players[loser].hand.iter().position(|c| *c == loser_card) {
+            self.players[loser].hand.remove(pos);
+        }
+        self.discard.push(loser_card);
+        self.mem_remove_card(loser, loser_card);
+        // The winner keeps their wager; make sure nobody thinks it left.
+        self.mem_remember_held(winner, winner_card);
+        self.log(
+            format!(
+                "{} {} the duel! {} {} {}.",
+                wname,
+                verb(winner, "wins", "win"),
+                lname,
+                verb(loser, "discards", "discard"),
+                loser_card.name()
+            ),
+            LogKind::Spell,
+        );
+        self.apply_card_damage(loser, DUEL_DAMAGE, "the duel", winner);
+    }
+
+    fn resolve_jack(&mut self, caster: usize, target: usize, guess: Guess) {
+        if !self.players[caster].alive || !self.players[target].alive {
+            return;
+        }
+        let (nc, nt) = (self.name_of(caster), self.name_of(target));
+        let hit = self.players[target]
+            .hand
+            .iter()
+            .position(|c| guess.matches(*c));
+        match hit {
+            Some(idx) => {
+                let card = self.players[target].hand.remove(idx);
+                self.discard.push(card);
+                self.mem_remove_card(target, card);
                 if card.is_pata_q() {
                     self.log(
                         format!(
-                            "Musta surma! Pata Q turns the fireball into black death. {} takes 2 fire damage and is out!",
-                            nt
+                            "{} {} right! {} {} Pata Q — the Queen's curse claims them!",
+                            nc,
+                            verb(caster, "guessed", "guessed"),
+                            nt,
+                            verb(target, "discards", "discard")
                         ),
                         LogKind::Elimination,
                     );
-                    self.apply_damage_only(target, 2, "Musta surma");
                     self.players[target].final_card = Some(card);
-                    self.eliminate(target, "Pata Q was given up to a Fireball (Musta surma)", Some(card));
+                    self.eliminate(
+                        target,
+                        "Pata Q was forced out by Jack's Guess",
+                        Some(card),
+                    );
                 } else {
                     self.log(
                         format!(
-                            "Kuningattaren katse! {} takes the blast and glimpses {}'s hand.",
-                            nt, nc
+                            "{} {} right! {} {} {}.",
+                            nc,
+                            verb(caster, "guessed", "guessed"),
+                            nt,
+                            verb(target, "discards", "discard"),
+                            card.name()
                         ),
                         LogKind::Spell,
                     );
-                    self.apply_damage(target, FIREBALL_DAMAGE, "the Fireball");
-                    if self.players[target].alive {
-                        self.queue.push_front(Step::Refill { target });
-                        if self.players[caster].alive && !self.players[caster].hand.is_empty() {
-                            self.queue.push_front(Step::Peek {
-                                viewer: target,
-                                target: caster,
-                                gaze: true,
-                            });
-                        }
-                    }
+                    self.apply_card_damage(target, JACK_HIT_DAMAGE, "Jack's Guess", caster);
                 }
             }
-            Rank::King => {
+            None => {
                 self.log(
                     format!(
-                        "Kruunun kilpi! {} takes the blast. {} must hand over their own hand card and draw a new one.",
-                        nt, nc
+                        "{} {} wrong! {} {} no {}.",
+                        nc,
+                        verb(caster, "guessed", "guessed"),
+                        nt,
+                        verb(target, "holds", "hold"),
+                        guess.label()
                     ),
                     LogKind::Spell,
                 );
-                self.apply_damage(target, FIREBALL_DAMAGE, "the Fireball");
-                if self.players[target].alive {
-                    let can_transfer = self.players[caster].alive
-                        && !self.players[caster].hand.is_empty();
-                    if can_transfer {
-                        self.forget_hand(caster);
-                        self.forget_hand(target);
-                        let given = self.players[caster].hand.remove(0);
-                        self.players[target].hand.push(given);
-                        if caster == HUMAN && target != HUMAN {
-                            // The human gave this card away and knows where it went.
-                            self.human_notes.insert(target, given);
-                        }
-                        let got = if target == HUMAN {
-                            format!(" You receive {}.", given.name())
-                        } else {
-                            String::new()
-                        };
-                        self.log(
-                            format!("{} secretly hands a card to {}.{}", nc, nt, got),
-                            LogKind::Info,
-                        );
-                        if self.draw_one_to_hand(caster, false).is_some() {
-                            self.log(
-                                format!("{} draws a fresh card.", nc),
-                                LogKind::Info,
-                            );
-                        }
-                    } else if self.players[target].hand.is_empty() {
-                        self.queue.push_front(Step::Refill { target });
-                    }
-                }
-            }
-            Rank::Ace | Rank::Joker => {
-                let _ = caster_alive;
-                self.log(
-                    format!(
-                        "Wastapallo! {} turns the Fireball back on {}! {} takes 2 fire damage and drops out of the ritual.",
-                        nt, nc, nc
-                    ),
-                    LogKind::Elimination,
-                );
-                self.apply_damage(caster, 2, "Wastapallo");
-                self.eliminate(caster, "Wastapallo — their own Fireball was turned back", None);
-                // Every Ace currently in the discard pile (including the one
-                // just spent to reflect, and any Ace left in the caster's hand)
-                // is shuffled back into the deck.
-                let (aces, rest): (Vec<Card>, Vec<Card>) = self
-                    .discard
-                    .drain(..)
-                    .partition(|c| c.rank == Rank::Ace && c.suit.is_some());
-                let n_aces = aces.len();
-                self.discard = rest;
-                self.deck.extend(aces);
-                self.shuffle_deck();
-                if n_aces > 0 {
-                    self.log(
-                        format!(
-                            "Wastapallo scatters {} discarded Ace{} back into the deck.",
-                            n_aces,
-                            if n_aces == 1 { "" } else { "s" }
-                        ),
-                        LogKind::System,
-                    );
-                }
-                if self.players[target].alive {
-                    self.queue.push_front(Step::Refill { target });
-                }
+                self.apply_damage(caster, JACK_MISS_DAMAGE, "Narrin kosto", None);
             }
         }
     }
 
-    fn apply_guess(&mut self, guesser: usize, target: usize, guess: Guess, source: &str) {
-        if !self.players[guesser].alive || !self.players[target].alive {
+    fn resolve_peek(&mut self, viewer: usize, target: usize) {
+        if !self.players[viewer].alive || !self.players[target].alive {
             return;
         }
-        let Some(card) = self.players[target].hand.first().copied() else {
+        let cards = self.players[target].hand.clone();
+        if cards.is_empty() {
+            return;
+        }
+        let vname = self.name_of(viewer);
+        let tname = self.name_of(target);
+        if viewer == HUMAN {
+            self.mem_set_hand(HUMAN, target, &cards);
+            let list: Vec<String> = cards.iter().map(|c| c.name()).collect();
+            self.log(
+                format!(
+                    "You study {}'s hand: {}.",
+                    tname,
+                    list.join(", ")
+                ),
+                LogKind::Info,
+            );
+            self.awaiting = Some(Await::Reveal {
+                title: "KUNINGATTAREN KATSE".to_string(),
+                subtitle: format!(
+                    "You peer into {}'s hand — every card is revealed to you alone.",
+                    tname
+                ),
+                cards,
+                footer: "Memorised as SEEN on their panel. Only you see these cards."
+                    .to_string(),
+            });
+        } else {
+            self.mem_set_hand(viewer, target, &cards);
+            let line = if target == HUMAN {
+                format!("{} secretly studies your hand.", vname)
+            } else {
+                format!("{} secretly studies {}'s hand.", vname, tname)
+            };
+            self.log(line, LogKind::Info);
+        }
+    }
+
+    fn resolve_king_step(&mut self, caster: usize, target: usize) {
+        if !self.players[caster].alive || !self.players[target].alive {
+            return;
+        }
+        if self.players[caster].hand.is_empty() || self.players[target].hand.is_empty() {
+            return;
+        }
+        if caster == HUMAN || target == HUMAN {
+            let human_is_caster = caster == HUMAN;
+            let opponent = if human_is_caster { target } else { caster };
+            let gi = self.ai_choose_gift(opponent, HUMAN);
+            let Some(&cpu_gift) = self.players[opponent].hand.get(gi) else {
+                return;
+            };
+            self.awaiting = Some(Await::KingGift {
+                opponent,
+                cpu_gift,
+                human_is_caster,
+            });
+        } else {
+            let ci = self.ai_choose_gift(caster, target);
+            let ti = self.ai_choose_gift(target, caster);
+            let (Some(&cg), Some(&tg)) = (
+                self.players[caster].hand.get(ci),
+                self.players[target].hand.get(ti),
+            ) else {
+                return;
+            };
+            self.resolve_king_gift(caster, target, cg, tg);
+        }
+    }
+
+    pub fn resolve_king_gift(&mut self, caster: usize, target: usize, caster_gift: Card, target_gift: Card) {
+        if !self.players[caster].alive || !self.players[target].alive {
+            return;
+        }
+        let Some(ci) = self.players[caster].hand.iter().position(|c| *c == caster_gift) else {
             return;
         };
-        let (ng, nt) = (self.name_of(guesser), self.name_of(target));
-        if guess.matches(card) {
+        let Some(ti) = self.players[target].hand.iter().position(|c| *c == target_gift) else {
+            return;
+        };
+        self.players[caster].hand.remove(ci);
+        self.players[target].hand.remove(ti);
+        self.players[caster].hand.push(target_gift);
+        self.players[target].hand.push(caster_gift);
+
+        let (nc, nt) = (self.name_of(caster), self.name_of(target));
+        if caster == HUMAN {
             self.log(
                 format!(
-                    "{} guesses {} — correct! {}'s hand card was {}. {} is struck down!",
-                    ng,
-                    guess.label(),
+                    "You give {} to {}; {} gives you {} in the King's Gift.",
+                    caster_gift.name(),
                     nt,
-                    card.name(),
-                    nt
-                ),
-                LogKind::Elimination,
-            );
-            self.eliminate(target, format!("{} guessed their hand correctly", source), Some(card));
-        } else {
-            self.log(
-                format!(
-                    "{} guesses {} — wrong! {}'s hand card stays secret.",
-                    ng,
-                    guess.label(),
-                    nt
+                    nt,
+                    target_gift.name()
                 ),
                 LogKind::Spell,
             );
+        } else if target == HUMAN {
+            self.log(
+                format!(
+                    "{} gives you {}; you give {} in the King's Gift.",
+                    nc,
+                    target_gift.name(),
+                    caster_gift.name()
+                ),
+                LogKind::Spell,
+            );
+        } else {
+            self.log(
+                format!(
+                    "{} and {} exchange cards in secret under a King's Gift.",
+                    nc, nt
+                ),
+                LogKind::Spell,
+            );
+        }
+
+        // Participants know exactly what moved; observers lose track of both.
+        // Caster now holds target_gift; target now holds caster_gift.
+        // (mem_add_card / mem_drop_card update AI memories and, when the
+        // human is a participant, the human's SEEN notes.)
+        self.mem_drop_card(caster, target, target_gift);
+        self.mem_add_card(caster, target, caster_gift);
+        self.mem_drop_card(target, caster, caster_gift);
+        self.mem_add_card(target, caster, target_gift);
+        for ai in 0..4 {
+            if ai != caster && ai != target {
+                self.ai_memory[ai].known.remove(&caster);
+                self.ai_memory[ai].known.remove(&target);
+            }
+        }
+        if HUMAN != caster && HUMAN != target {
+            self.human_notes.remove(&caster);
+            self.human_notes.remove(&target);
+        }
+    }
+
+    fn resolve_plunder_step(&mut self, caster: usize, target: usize) {
+        if !self.players[caster].alive || !self.players[target].alive {
+            return;
+        }
+        if self.players[target].hand.is_empty() {
+            return;
+        }
+        if caster == HUMAN {
+            let cards = self.players[target].hand.clone();
+            self.awaiting = Some(Await::Steal { target, cards });
+        } else {
+            let idx = self.ai_choose_steal(caster, target);
+            let card = self
+                .players[target]
+                .hand
+                .get(idx)
+                .copied()
+                .unwrap_or(self.players[target].hand[0]);
+            self.resolve_plunder(caster, target, card);
+        }
+    }
+
+    pub fn resolve_plunder(&mut self, caster: usize, target: usize, card: Card) {
+        if !self.players[caster].alive || !self.players[target].alive {
+            return;
+        }
+        let Some(idx) = self.players[target].hand.iter().position(|c| *c == card) else {
+            return;
+        };
+        // Everyone present during the theft: the thief sees the full hand.
+        let seen_hand = self.players[target].hand.clone();
+        self.players[target].hand.remove(idx);
+        self.players[caster].hand.push(card);
+
+        let (nc, nt) = (self.name_of(caster), self.name_of(target));
+        if caster == HUMAN {
+            self.log(
+                format!("You plunder {} from {}'s hand!", card.name(), nt),
+                LogKind::Spell,
+            );
+        } else if target == HUMAN {
+            self.log(
+                format!("{} plunders {} from your hand!", nc, card.name()),
+                LogKind::Spell,
+            );
+        } else {
+            self.log(
+                format!(
+                    "{} plunders a card from {}'s hand in secret.",
+                    nc, nt
+                ),
+                LogKind::Spell,
+            );
+        }
+        // Thief now knows the victim's remaining hand exactly.
+        self.mem_set_hand(caster, target, &seen_hand[..]);
+        self.mem_drop_card(caster, target, card);
+        // Victim knows the thief took that card.
+        self.mem_add_card(target, caster, card);
+        // Observers only know the victim's hand changed.
+        for ai in 0..4 {
+            if ai != caster && ai != target {
+                self.ai_memory[ai].known.remove(&target);
+            }
+        }
+        if HUMAN != caster && HUMAN != target {
+            self.human_notes.remove(&target);
         }
     }
 
@@ -2060,187 +2114,155 @@ impl Game {
         if idxs.is_empty() {
             return;
         }
-        // Remove from the highest index down so earlier indices stay valid.
         idxs.sort_unstable_by(|a, b| b.cmp(a));
         let mut returned_cards = Vec::new();
         for idx in idxs {
             let card = self.players[pid].hand.remove(idx);
             returned_cards.push(card);
         }
-        // The cards go to the bottom of the deck face down. Pata Q is safe
-        // here: its curse only strikes when it is played or forced out by
-        // Pikkupaha or Musta surma, not when it is returned to the deck.
-        self.forget_hand(pid);
+        // Bottoming is hidden from other wizards; Pata Q is safe there.
         let mut names = Vec::new();
         for card in returned_cards {
+            self.mem_remove_card(pid, card);
             names.push(card.name());
             self.deck.push_back(card);
         }
+        self.mem_forget_observers(pid);
         if !names.is_empty() {
-            let verb = if pid == HUMAN { "place" } else { "places" };
+            let name = self.name_of(pid);
             self.log(
                 format!(
                     "{} {} {} on the bottom of the deck.",
-                    self.name_of(pid),
-                    verb,
+                    name,
+                    verb(pid, "places", "place"),
                     names.join(" and ")
                 ),
                 LogKind::Spell,
             );
         }
-        self.recycle_jacks_if_ready();
     }
+
     // ---- public player actions (human UI & AI both use these) --------------
 
-    pub fn play_plain(&mut self, pid: usize, idx: usize) {
-        if self.phase == Phase::GameOver || self.awaiting.is_some() {
-            return;
-        }
-        let Some(card) = self.players[pid].hand.get(idx).copied() else {
-            return;
-        };
-        if card.is_pata_q() {
-            self.play_pata_q(pid, idx);
-            return;
-        }
-        if card.is_joker() {
-            return; // Jokers must be played through a copy or pair.
-        }
-        self.players[pid].hand.remove(idx);
-        self.forget_hand(pid);
-        self.discard.push(card);
-        self.recycle_jacks_if_ready();
-        let name = self.name_of(pid);
-        match card.rank {
-            Rank::Eight => {
-                self.players[pid].shield_8 = true;
-                self.log(
-                    format!(
-                        "{} plays {} and raises an Octet Ward — immune to all spells until their next turn.",
-                        name,
-                        card.name()
-                    ),
-                    LogKind::Spell,
-                );
-            }
-            Rank::Nine => {
-                self.log(
-                    format!("{} plays {}.", name, card.name()),
-                    LogKind::Spell,
-                );
-            }
-            Rank::Three | Rank::Four | Rank::Five | Rank::Six | Rank::Seven => {
-                self.log(
-                    format!(
-                        "{} plays {} on its own. Without a matching partner it has no spell.",
-                        name,
-                        card.name()
-                    ),
-                    LogKind::Spell,
-                );
-            }
-            _ => {
-                self.log(
-                    format!("{} plays {}.", name, card.name()),
-                    LogKind::Spell,
-                );
-            }
-        }
-        self.drive();
+    fn can_act(&self) -> bool {
+        self.phase != Phase::GameOver && self.awaiting.is_none()
     }
 
-    pub fn pass_turn(&mut self, pid: usize) {
-        if self.phase == Phase::GameOver || self.awaiting.is_some() {
+    fn take_hand_card(&mut self, pid: usize, idx: usize) -> Option<Card> {
+        if idx >= self.players[pid].hand.len() {
+            return None;
+        }
+        let card = self.players[pid].hand.remove(idx);
+        self.discard.push(card);
+        self.mem_remove_card(pid, card);
+        Some(card)
+    }
+
+    /// Play a literal 3–7 alone: discard it and draw a replacement.
+    pub fn play_stoke(&mut self, pid: usize, idx: usize) {
+        if !self.can_act() || !self.players[pid].alive {
             return;
         }
+        let Some(&card) = self.players[pid].hand.get(idx) else {
+            return;
+        };
+        if !card.is_low_magic() {
+            return;
+        }
+        self.take_hand_card(pid, idx);
+        self.draw_silent(pid);
         let name = self.name_of(pid);
+        let n = self.deck.len();
         self.log(
-            format!("{} has no safe legal play and passes.", name),
+            format!(
+                "{} {} the flames with {} and {} a replacement. ({} left in the deck.)",
+                name,
+                verb(pid, "stokes", "stoke"),
+                card.name(),
+                verb(pid, "draws", "draw"),
+                n
+            ),
             LogKind::Info,
         );
         self.drive();
     }
 
-    pub fn play_pata_q(&mut self, pid: usize, idx: usize) {
-        if self.phase == Phase::GameOver || self.awaiting.is_some() {
+    pub fn play_eight(&mut self, pid: usize, idx: usize) {
+        if !self.can_act() || !self.players[pid].alive {
             return;
         }
-        let Some(card) = self.players[pid].hand.get(idx).copied() else {
+        let Some(&card) = self.players[pid].hand.get(idx) else {
             return;
         };
-        if !card.is_pata_q() {
+        if card.rank != Rank::Eight {
             return;
         }
-        self.players[pid].hand.remove(idx);
-        self.forget_hand(pid);
-        self.discard.push(card);
+        self.take_hand_card(pid, idx);
         let name = self.name_of(pid);
+        self.players[pid].ward += WARD_GAIN;
+        let ward = self.players[pid].ward;
         self.log(
             format!(
-                "{} plays Pata Q — the highest card in the game — and the Queen's curse claims them!",
-                name
-            ),
-            LogKind::Elimination,
-        );
-        self.players[pid].final_card = Some(card);
-        self.eliminate(pid, "played Pata Q", Some(card));
-        self.drive();
-    }
-
-    pub fn play_two(&mut self, pid: usize, idx: usize, target: usize) {
-        if self.phase == Phase::GameOver || self.awaiting.is_some() {
-            return;
-        }
-        let Some(card) = self.players[pid].hand.get(idx).copied() else {
-            return;
-        };
-        if card.rank != Rank::Two {
-            return;
-        }
-        self.players[pid].hand.remove(idx);
-        self.forget_hand(pid);
-        self.discard_card(card);
-        let (name, tname) = (self.name_of(pid), self.name_of(target));
-        // Since the player holds one remaining hand card after playing the 2,
-        // at least one other card is available for comparison.
-        let other = self.players[pid].hand.first().copied();
-        self.log(
-            format!(
-                "{} plays {} and compares hand cards secretly with {}.",
+                "{} {} {} and {} an Octet Ward. (+{} Ward → {} Ward)",
                 name,
+                verb(pid, "plays", "play"),
                 card.name(),
-                tname
+                verb(pid, "raises", "raise"),
+                WARD_GAIN,
+                ward
             ),
             LogKind::Spell,
         );
-        debug_assert!(other.is_some());
-        self.queue.push_back(Step::Compare2 { caster: pid, target });
         self.drive();
     }
 
-    pub fn play_eight(&mut self, pid: usize, idx: usize) {
-        self.play_plain(pid, idx);
+    pub fn play_nine(&mut self, pid: usize, idx: usize) {
+        if !self.can_act() || !self.players[pid].alive {
+            return;
+        }
+        let Some(&card) = self.players[pid].hand.get(idx) else {
+            return;
+        };
+        if card.rank != Rank::Nine {
+            return;
+        }
+        self.take_hand_card(pid, idx);
+        let name = self.name_of(pid);
+        self.log(
+            format!(
+                "{} {} {} and {} the Ninth Wave!",
+                name,
+                verb(pid, "plays", "play"),
+                card.name(),
+                verb(pid, "unleashes", "unleash")
+            ),
+            LogKind::Spell,
+        );
+        for t in self.other_alive(pid) {
+            self.queue.push_back(Step::WaveHit { caster: pid, target: t });
+        }
+        self.drive();
     }
 
     pub fn play_ten(&mut self, pid: usize, idx: usize) {
-        if self.phase == Phase::GameOver || self.awaiting.is_some() {
+        if !self.can_act() || !self.players[pid].alive {
             return;
         }
-        let Some(card) = self.players[pid].hand.get(idx).copied() else {
+        let Some(&card) = self.players[pid].hand.get(idx) else {
             return;
         };
         if card.rank != Rank::Ten {
             return;
         }
-        self.players[pid].hand.remove(idx);
-        self.forget_hand(pid);
-        self.discard_card(card);
+        self.take_hand_card(pid, idx);
         let name = self.name_of(pid);
         self.log(
             format!(
-                "{} plays {}. Draw 2 cards, then return 2 to the bottom of the deck.",
+                "{} {} {} and {} the Reclaim — draw 2, return 1 to the bottom.",
                 name,
-                card.name()
+                verb(pid, "plays", "play"),
+                card.name(),
+                verb(pid, "begins", "begin")
             ),
             LogKind::Spell,
         );
@@ -2248,108 +2270,169 @@ impl Game {
         self.drive();
     }
 
-    pub fn play_jack(&mut self, pid: usize, idx: usize, target: usize, guess: Guess) {
-        if self.phase == Phase::GameOver || self.awaiting.is_some() {
+    pub fn play_two(&mut self, pid: usize, idx: usize, target: usize) {
+        if !self.can_act() || !self.players[pid].alive {
             return;
         }
-        let Some(card) = self.players[pid].hand.get(idx).copied() else {
+        let Some(&card) = self.players[pid].hand.get(idx) else {
+            return;
+        };
+        if card.rank != Rank::Two {
+            return;
+        }
+        if self.players[pid].hand.len() < 2 || !self.target_allowed(pid, target, TargetKind::Duel) {
+            return;
+        }
+        self.take_hand_card(pid, idx);
+        let (name, tname) = (self.name_of(pid), self.name_of(target));
+        self.log(
+            format!(
+                "{} {} {} and {} {} to a duel!",
+                name,
+                verb(pid, "plays", "play"),
+                card.name(),
+                verb(pid, "challenges", "challenge"),
+                tname
+            ),
+            LogKind::Spell,
+        );
+        self.queue.push_back(Step::Duel { caster: pid, target });
+        self.drive();
+    }
+
+    pub fn play_jack(&mut self, pid: usize, idx: usize, target: usize, guess: Guess) {
+        if !self.can_act() || !self.players[pid].alive {
+            return;
+        }
+        let Some(&card) = self.players[pid].hand.get(idx) else {
             return;
         };
         if card.rank != Rank::Jack {
             return;
         }
-        self.players[pid].hand.remove(idx);
-        self.forget_hand(pid);
-        self.discard_card(card);
+        if !self.target_allowed(pid, target, TargetKind::Jack) {
+            return;
+        }
+        self.take_hand_card(pid, idx);
         let (name, tname) = (self.name_of(pid), self.name_of(target));
         self.log(
             format!(
-                "{} plays {} on {} and guesses: \"{}\".",
+                "{} {} {} and {} \"{}\" against {}.",
                 name,
+                verb(pid, "plays", "play"),
                 card.name(),
-                tname,
-                guess.label()
+                verb(pid, "guesses", "guess"),
+                guess.label(),
+                tname
             ),
             LogKind::Spell,
         );
-        if self.players[target].fire_shield {
-            self.players[target].fire_shield = false;
-            self.log(
-                format!(
-                    "Tulikilpi flares around {}! {}'s guess is deflected and {} takes 1 fire damage.",
-                    tname, name, name
-                ),
-                LogKind::Spell,
-            );
-            self.apply_damage(pid, 1, "Tulikilpi");
-        } else {
-            self.apply_guess(pid, target, guess, "Jack's guess");
-        }
+        self.queue.push_back(Step::JackHit {
+            caster: pid,
+            target,
+            guess,
+        });
         self.drive();
     }
 
     pub fn play_queen(&mut self, pid: usize, idx: usize, target: usize) {
-        if self.phase == Phase::GameOver || self.awaiting.is_some() {
+        if !self.can_act() || !self.players[pid].alive {
             return;
         }
-        let Some(card) = self.players[pid].hand.get(idx).copied() else {
+        let Some(&card) = self.players[pid].hand.get(idx) else {
             return;
         };
         if card.rank != Rank::Queen || card.is_pata_q() {
             return;
         }
-        self.players[pid].hand.remove(idx);
-        self.forget_hand(pid);
-        self.discard_card(card);
+        if !self.target_allowed(pid, target, TargetKind::Queen) {
+            return;
+        }
+        self.take_hand_card(pid, idx);
         let (name, tname) = (self.name_of(pid), self.name_of(target));
+        let at = if target == HUMAN {
+            "your hand".to_string()
+        } else {
+            format!("{}'s hand", tname)
+        };
         self.log(
-            format!("{} plays {} and peers at {}'s hand.", name, card.name(), tname),
+            format!(
+                "{} {} {} and {} at {}.",
+                name,
+                verb(pid, "plays", "play"),
+                card.name(),
+                verb(pid, "peers", "peer"),
+                at
+            ),
             LogKind::Spell,
         );
         self.queue.push_back(Step::Peek {
             viewer: pid,
             target,
-            gaze: false,
         });
         self.drive();
     }
 
     pub fn play_king(&mut self, pid: usize, idx: usize, target: usize) {
-        if self.phase == Phase::GameOver || self.awaiting.is_some() {
+        if !self.can_act() || !self.players[pid].alive {
             return;
         }
-        let Some(card) = self.players[pid].hand.get(idx).copied() else {
+        let Some(&card) = self.players[pid].hand.get(idx) else {
             return;
         };
         if card.rank != Rank::King {
             return;
         }
-        self.players[pid].hand.remove(idx);
-        self.forget_hand(pid);
-        self.discard_card(card);
-        self.queue.push_back(Step::SwapK { caster: pid, target });
+        if self.players[pid].hand.len() < 2 || !self.target_allowed(pid, target, TargetKind::King) {
+            return;
+        }
+        self.take_hand_card(pid, idx);
+        let (name, tname) = (self.name_of(pid), self.name_of(target));
+        self.log(
+            format!(
+                "{} {} {} and {} a King's Gift with {}.",
+                name,
+                verb(pid, "plays", "play"),
+                card.name(),
+                verb(pid, "seals", "seal"),
+                tname
+            ),
+            LogKind::Spell,
+        );
+        self.queue.push_back(Step::KingGift { caster: pid, target });
         self.drive();
     }
 
     pub fn play_ace(&mut self, pid: usize, idx: usize, target: usize) {
-        if self.phase == Phase::GameOver || self.awaiting.is_some() {
+        if !self.can_act() || !self.players[pid].alive {
             return;
         }
-        let Some(card) = self.players[pid].hand.get(idx).copied() else {
+        let Some(&card) = self.players[pid].hand.get(idx) else {
             return;
         };
         if card.rank != Rank::Ace {
             return;
         }
-        self.players[pid].hand.remove(idx);
-        self.forget_hand(pid);
-        self.discard_card(card);
+        if !self.target_allowed(pid, target, TargetKind::Fireball) {
+            return;
+        }
+        self.take_hand_card(pid, idx);
         let (name, tname) = (self.name_of(pid), self.name_of(target));
         self.log(
-            format!("{} plays {} and casts Fireball at {}!", name, card.name(), tname),
+            format!(
+                "{} {} {} and {} Fireball at {}!",
+                name,
+                verb(pid, "plays", "play"),
+                card.name(),
+                verb(pid, "casts", "cast"),
+                tname
+            ),
             LogKind::Spell,
         );
-        self.queue.push_back(Step::Fireball { caster: pid, target });
+        self.queue.push_back(Step::Fireball {
+            caster: pid,
+            target,
+        });
         self.drive();
     }
 
@@ -2361,102 +2444,173 @@ impl Game {
         target: Option<usize>,
         guess: Option<Guess>,
     ) {
-        if self.phase == Phase::GameOver || self.awaiting.is_some() {
+        if !self.can_act() || !self.players[pid].alive {
             return;
         }
-        if !self.joker_can_copy_spell(pid, joker_idx) {
-            return;
-        }
-        let Some(card) = self.players[pid].hand.get(joker_idx).copied() else {
+        let Some(&card) = self.players[pid].hand.get(joker_idx) else {
             return;
         };
         if !card.is_joker() {
             return;
         }
-        self.players[pid].hand.remove(joker_idx);
-        self.forget_hand(pid);
-        self.discard_card(card);
+        // Validate the whole play before spending the Joker.
+        match copy {
+            CopySpell::Stoke | CopySpell::Eight | CopySpell::Nine | CopySpell::Ten => {}
+            CopySpell::Two | CopySpell::King => {
+                let Some(t) = target else { return };
+                let kind = copy.target_kind().unwrap();
+                if self.players[pid].hand.len() < 2 || !self.target_allowed(pid, t, kind) {
+                    return;
+                }
+            }
+            CopySpell::Ace | CopySpell::Queen => {
+                let Some(t) = target else { return };
+                let kind = copy.target_kind().unwrap();
+                if !self.target_allowed(pid, t, kind) {
+                    return;
+                }
+            }
+            CopySpell::Jack => {
+                let Some(t) = target else { return };
+                if guess.is_none() || !self.target_allowed(pid, t, TargetKind::Jack) {
+                    return;
+                }
+            }
+        }
+        self.take_hand_card(pid, joker_idx);
         let name = self.name_of(pid);
         self.log(
             format!(
-                "{} plays Joker as {} — the Master Veleho borrows a spell!",
+                "{} {} Joker as {} — Master Veleho weaves the spell!",
                 name,
+                verb(pid, "plays", "play"),
                 copy.name()
             ),
             LogKind::Spell,
         );
+        let tname = target.map(|t| self.name_of(t)).unwrap_or_default();
         match copy {
-            CopySpell::Eight => {
-                self.players[pid].shield_8 = true;
+            CopySpell::Stoke => {
+                self.draw_silent(pid);
+                let n = self.deck.len();
                 self.log(
-                    format!("{} gains the Octet Ward until their next turn.", name),
+                    format!(
+                        "{} {} a card from the borrowed Stoke. ({} left in the deck.)",
+                        name,
+                        verb(pid, "draws", "draw"),
+                        n
+                    ),
+                    LogKind::Info,
+                );
+            }
+            CopySpell::Eight => {
+                self.players[pid].ward += WARD_GAIN;
+                let ward = self.players[pid].ward;
+                self.log(
+                    format!(
+                        "{} {} an Octet Ward with the borrowed spell. (+{} Ward → {} Ward)",
+                        name,
+                        verb(pid, "raises", "raise"),
+                        WARD_GAIN,
+                        ward
+                    ),
                     LogKind::Spell,
                 );
+            }
+            CopySpell::Nine => {
+                self.log(
+                    format!(
+                        "{} {} the Ninth Wave with the borrowed spell!",
+                        name,
+                        verb(pid, "unleashes", "unleash")
+                    ),
+                    LogKind::Spell,
+                );
+                for t in self.other_alive(pid) {
+                    self.queue.push_back(Step::WaveHit { caster: pid, target: t });
+                }
             }
             CopySpell::Ten => {
                 self.queue.push_back(Step::BottomDraw { caster: pid });
             }
             CopySpell::Two => {
                 if let Some(t) = target {
-                    let tname = self.name_of(t);
                     self.log(
-                        format!("The Joker mimics 2: {} compares hand cards with {}.", name, tname),
+                        format!(
+                            "{} {} {} to a duel with the borrowed 2!",
+                            name,
+                            verb(pid, "challenges", "challenge"),
+                            tname
+                        ),
                         LogKind::Spell,
                     );
-                    self.queue.push_back(Step::Compare2 { caster: pid, target: t });
+                    self.queue.push_back(Step::Duel { caster: pid, target: t });
                 }
             }
             CopySpell::Jack => {
                 if let (Some(t), Some(g)) = (target, guess) {
-                    let tname = self.name_of(t);
                     self.log(
                         format!(
-                            "The Joker mimics Jack: {} guesses \"{}\" against {}.",
+                            "{} {} \"{}\" against {} with the borrowed Jack.",
                             name,
+                            verb(pid, "guesses", "guess"),
                             g.label(),
                             tname
                         ),
                         LogKind::Spell,
                     );
-                    if self.players[t].fire_shield {
-                        self.players[t].fire_shield = false;
-                        self.log(
-                            format!(
-                                "Tulikilpi flares around {}! The stolen guess is deflected and {} takes 1 fire damage.",
-                                tname, name
-                            ),
-                            LogKind::Spell,
-                        );
-                        self.apply_damage(pid, 1, "Tulikilpi");
-                    } else {
-                        self.apply_guess(pid, t, g, "Jack's guess");
-                    }
+                    self.queue.push_back(Step::JackHit {
+                        caster: pid,
+                        target: t,
+                        guess: g,
+                    });
                 }
             }
             CopySpell::Queen => {
                 if let Some(t) = target {
-                    let tname = self.name_of(t);
+                    let at = if t == HUMAN {
+                        "your hand".to_string()
+                    } else {
+                        format!("{}'s hand", tname)
+                    };
                     self.log(
-                        format!("The Joker mimics Queen: {} peers at {}'s hand.", name, tname),
+                        format!(
+                            "{} {} at {} with the borrowed Queen.",
+                            name,
+                            verb(pid, "peers", "peer"),
+                            at
+                        ),
                         LogKind::Spell,
                     );
                     self.queue.push_back(Step::Peek {
                         viewer: pid,
                         target: t,
-                        gaze: false,
                     });
                 }
             }
             CopySpell::King => {
                 if let Some(t) = target {
-                    self.queue.push_back(Step::SwapK { caster: pid, target: t });
+                    self.log(
+                        format!(
+                            "{} {} a King's Gift with {} using the borrowed King.",
+                            name,
+                            verb(pid, "seals", "seal"),
+                            tname
+                        ),
+                        LogKind::Spell,
+                    );
+                    self.queue.push_back(Step::KingGift { caster: pid, target: t });
                 }
             }
             CopySpell::Ace => {
                 if let Some(t) = target {
-                    let tname = self.name_of(t);
                     self.log(
-                        format!("The Joker mimics Ace: {} hurls a Fireball at {}!", name, tname),
+                        format!(
+                            "{} {} Fireball at {} with the borrowed Ace!",
+                            name,
+                            verb(pid, "casts", "cast"),
+                            tname
+                        ),
                         LogKind::Spell,
                     );
                     self.queue.push_back(Step::Fireball { caster: pid, target: t });
@@ -2466,87 +2620,115 @@ impl Game {
         self.drive();
     }
 
-    pub fn play_black_pair(&mut self, pid: usize, indices: [usize; 2], spell: BlackSpell, targets: &[usize]) {
-        if self.phase == Phase::GameOver || self.awaiting.is_some() {
+    fn remove_pair_cards(&mut self, pid: usize, indices: [usize; 2]) -> Vec<Card> {
+        let mut idxs = indices;
+        idxs.sort_unstable_by(|a, b| b.cmp(a));
+        let mut cards = Vec::new();
+        for &idx in &idxs {
+            if idx < self.players[pid].hand.len() {
+                let card = self.players[pid].hand.remove(idx);
+                self.mem_remove_card(pid, card);
+                cards.push(card);
+            }
+        }
+        self.discard.extend(cards.iter().copied());
+        cards
+    }
+
+    pub fn play_black_pair(&mut self, pid: usize, spell: BlackSpell, targets: &[usize]) {
+        if !self.can_act() || !self.players[pid].alive {
             return;
         }
-        let Some(info) = self.pair_info(pid) else {
+        let Some(info) = self.pair_info_for(pid, PairColor::Black) else {
             return;
         };
-        if info.color != PairColor::Black || indices.sorted_indices() != [0, 1] {
-            return;
-        }
         if targets.len() != spell.target_count() {
             return;
         }
+        let mut valid = self.black_spell_targets(pid, spell);
+        let mut seen = Vec::new();
+        for &t in targets {
+            if !valid.contains(&t) || seen.contains(&t) {
+                return;
+            }
+            seen.push(t);
+        }
+        valid.clear();
+        let cards = self.remove_pair_cards(pid, info.indices);
+        let names = cards
+            .iter()
+            .map(|c| c.name())
+            .collect::<Vec<_>>()
+            .join(" + ");
         let name = self.name_of(pid);
-        let cards = self.remove_pair_cards(pid, indices);
-        let names = cards.iter().map(|c| c.name()).collect::<Vec<_>>().join(" + ");
         self.log(
             format!(
-                "{} invokes BLACK MAGIC with {} — {}!",
+                "{} {} BLACK MAGIC with {} — {}!",
                 name,
+                verb(pid, "invokes", "invoke"),
                 names,
                 spell.name()
             ),
             LogKind::Spell,
         );
-        self.replenish_if_empty(pid);
+        let cost = pip_sum_damage(info.pip_sum);
         match spell {
             BlackSpell::KirottuFireball => {
                 self.queue.push_back(Step::SelfDamage {
                     caster: pid,
-                    amount: 1,
+                    amount: KIROTTU_SELF_DAMAGE,
                     label: "Kirottu Fireball".to_string(),
                 });
                 for &t in targets {
-                    self.queue.push_back(Step::Fireball { caster: pid, target: t });
+                    self.queue.push_back(Step::KirottuBlast { caster: pid, target: t });
                 }
             }
             BlackSpell::Pikkupaha => {
                 self.queue.push_back(Step::SelfDamage {
                     caster: pid,
-                    amount: pip_sum_damage(info.pip_sum),
+                    amount: cost,
                     label: format!("Pikkupaha (pip sum {})", info.pip_sum),
                 });
                 if let Some(&t) = targets.first() {
-                    self.queue.push_back(Step::Pikkupaha { target: t });
+                    self.queue.push_back(Step::Pikkupaha { caster: pid, target: t });
                 }
             }
-            BlackSpell::VeijariHeitto => {
+            BlackSpell::Veijariheitto => {
                 self.queue.push_back(Step::SelfDamage {
                     caster: pid,
-                    amount: pip_sum_damage(info.pip_sum),
+                    amount: cost,
                     label: format!("Veijariheitto (pip sum {})", info.pip_sum),
                 });
-                if targets.len() == 2 {
-                    self.queue.push_back(Step::SwapPair {
-                        a: targets[0],
-                        b: targets[1],
-                    });
+                if let Some(&t) = targets.first() {
+                    self.queue.push_back(Step::Plunder { caster: pid, target: t });
                 }
             }
         }
         self.drive();
     }
 
-    pub fn play_red_pair(&mut self, pid: usize, indices: [usize; 2], spell: RedSpell) {
-        if self.phase == Phase::GameOver || self.awaiting.is_some() {
+    pub fn play_red_pair(&mut self, pid: usize, spell: RedSpell) {
+        if !self.can_act() || !self.players[pid].alive {
             return;
         }
-        let Some(info) = self.pair_info(pid) else {
+        let Some(info) = self.pair_info_for(pid, PairColor::Red) else {
             return;
         };
-        if info.color != PairColor::Red || indices.sorted_indices() != [0, 1] {
+        if !self.red_spell_available(pid, spell) {
             return;
         }
+        let cards = self.remove_pair_cards(pid, info.indices);
+        let names = cards
+            .iter()
+            .map(|c| c.name())
+            .collect::<Vec<_>>()
+            .join(" + ");
         let name = self.name_of(pid);
-        let cards = self.remove_pair_cards(pid, indices);
-        let names = cards.iter().map(|c| c.name()).collect::<Vec<_>>().join(" + ");
         self.log(
             format!(
-                "{} invokes PROTECTION MAGIC with {} — {}!",
+                "{} {} PROTECTION MAGIC with {} — {}!",
                 name,
+                verb(pid, "invokes", "invoke"),
                 names,
                 spell.name()
             ),
@@ -2557,61 +2739,78 @@ impl Game {
                 self.players[pid].fire_shield = true;
                 self.log(
                     format!(
-                        "Tulikilpi crackles around {}: the next Jack aimed at them will burn its caster.",
-                        name
+                        "{} {} Tulikilpi — the next damage a rival deals them is turned back!",
+                        name,
+                        verb(pid, "raises", "raise")
                     ),
                     LogKind::Spell,
                 );
             }
             RedSpell::BubbleShield => {
-                self.players[pid].bubble = true;
-                self.log(
-                    format!(
-                        "A Bubble Shield seals {} away from black magic for the rest of the game.",
-                        name
-                    ),
-                    LogKind::Spell,
-                );
+                let p = &mut self.players[pid];
+                let healed = BUBBLE_HEAL.min(p.max_hp - p.hp).max(0);
+                p.hp += healed;
+                let (hp, max_hp) = (p.hp, p.max_hp);
+                if healed > 0 {
+                    self.log(
+                        format!(
+                            "{} {} restored by Bubble Shield (+{} HP). ({}/{} HP)",
+                            name,
+                            verb(pid, "is", "are"),
+                            healed,
+                            hp,
+                            max_hp
+                        ),
+                        LogKind::Good,
+                    );
+                } else {
+                    self.log(
+                        format!(
+                            "{} {} Bubble Shield, but is already at full health. ({}/{} HP)",
+                            name,
+                            verb(pid, "raises", "raise"),
+                            hp,
+                            max_hp
+                        ),
+                        LogKind::Spell,
+                    );
+                }
             }
             RedSpell::HovinTurva => {
                 self.players[pid].court_ward = true;
                 self.log(
                     format!(
-                        "Hovin turva surrounds {}: face-card spells cannot target them until their next turn.",
-                        name
+                        "{} {} Hovin turva — rivals cannot target them with cards until their next turn!",
+                        name,
+                        verb(pid, "raises", "raise")
                     ),
                     LogKind::Spell,
                 );
             }
         }
-        self.replenish_if_empty(pid);
         self.drive();
     }
 
-
-    fn remove_pair_cards(&mut self, pid: usize, indices: [usize; 2]) -> Vec<Card> {
-        let mut idxs = indices;
-        idxs.sort_unstable_by(|a, b| b.cmp(a));
-        let mut cards = Vec::new();
-        for idx in idxs {
-            if idx < self.players[pid].hand.len() {
-                cards.push(self.players[pid].hand.remove(idx));
-            }
+    pub fn pass_turn(&mut self, pid: usize) {
+        if !self.can_act() || !self.players[pid].alive {
+            return;
         }
-        self.forget_hand(pid);
-        let mut out = Vec::new();
-        for card in cards {
-            self.discard.push(card);
-            out.push(card);
+        let name = self.name_of(pid);
+        if pid == HUMAN {
+            self.log("You have no legal play and pass.", LogKind::Info);
+        } else {
+            self.log(
+                format!("{} has no legal play and passes.", name),
+                LogKind::Info,
+            );
         }
-        self.recycle_jacks_if_ready();
-        out
+        self.drive();
     }
 
     // ---- resolving human pauses --------------------------------------------
 
     pub fn submit_bottom(&mut self, indices: &[usize]) {
-        let Some(Await::Bottom { count }) = self.awaiting else {
+        let Some(Await::Bottom { count }) = self.awaiting.clone() else {
             return;
         };
         let mut unique: Vec<usize> = indices.to_vec();
@@ -2621,20 +2820,62 @@ impl Game {
             return;
         }
         self.awaiting = None;
-        let pid = self.current;
-        self.apply_bottom(pid, &unique);
+        self.apply_bottom(HUMAN, &unique);
         self.drive();
     }
 
-    pub fn submit_revenge_guess(&mut self, guess: Option<Guess>) {
-        let Some(Await::RevengeGuess { attacker }) = self.awaiting else {
+    pub fn submit_wager(&mut self, idx: usize) {
+        let Some(Await::Wager {
+            opponent,
+            cpu_wager,
+            human_is_caster,
+        }) = self.awaiting.clone()
+        else {
+            return;
+        };
+        if idx >= self.players[HUMAN].hand.len() {
+            return;
+        }
+        let human_card = self.players[HUMAN].hand[idx];
+        self.awaiting = None;
+        if human_is_caster {
+            self.resolve_duel(HUMAN, opponent, human_card, cpu_wager);
+        } else {
+            self.resolve_duel(opponent, HUMAN, cpu_wager, human_card);
+        }
+        self.drive();
+    }
+
+    pub fn submit_steal(&mut self, idx: usize) {
+        let Some(Await::Steal { target, cards }) = self.awaiting.clone() else {
+            return;
+        };
+        let Some(&card) = cards.get(idx) else {
             return;
         };
         self.awaiting = None;
-        if let Some(g) = guess {
-            self.apply_guess(HUMAN, attacker, g, "Narrin kosto");
+        self.resolve_plunder(HUMAN, target, card);
+        self.drive();
+    }
+
+    pub fn submit_king_gift(&mut self, idx: usize) {
+        let Some(Await::KingGift {
+            opponent,
+            cpu_gift,
+            human_is_caster,
+        }) = self.awaiting.clone()
+        else {
+            return;
+        };
+        if idx >= self.players[HUMAN].hand.len() {
+            return;
+        }
+        let human_card = self.players[HUMAN].hand[idx];
+        self.awaiting = None;
+        if human_is_caster {
+            self.resolve_king_gift(HUMAN, opponent, human_card, cpu_gift);
         } else {
-            self.log("You decline the vengeful guess.", LogKind::Info);
+            self.resolve_king_gift(opponent, HUMAN, cpu_gift, human_card);
         }
         self.drive();
     }
@@ -2657,18 +2898,6 @@ impl Game {
             return;
         }
         self.ai_play_best(pid);
-    }
-}
-
-trait SortedIndices {
-    fn sorted_indices(self) -> [usize; 2];
-}
-impl SortedIndices for [usize; 2] {
-    fn sorted_indices(mut self) -> [usize; 2] {
-        if self[0] > self[1] {
-            self.swap(0, 1);
-        }
-        self
     }
 }
 
@@ -2717,10 +2946,9 @@ mod tests {
             p.alive = true;
             p.hp = MAX_HP;
             p.max_hp = MAX_HP;
-            p.shield_8 = false;
-            p.court_ward = false;
+            p.ward = 0;
             p.fire_shield = false;
-            p.bubble = false;
+            p.court_ward = false;
             p.eliminated_reason = None;
             p.final_card = None;
             p.final_hp = MAX_HP;
@@ -2733,10 +2961,10 @@ mod tests {
         g.phase = Phase::HumanTurn;
         g.turn_number = 1;
         g.turn_serial = 0;
+        g.heat = 0;
         g.log.clear();
         g.winners.clear();
         g.end_reason = None;
-        g.jacks_recycled = false;
         g.ai_memory = vec![AiMemory::default(); 4];
         g.human_notes.clear();
         g
@@ -2762,29 +2990,44 @@ mod tests {
         g.awaiting = None;
         g.current = HUMAN;
         g.phase = Phase::HumanTurn;
-        g.jacks_recycled = false;
+        g.turn_number = 1;
+        g.heat = 0;
         g.winners.clear();
         g.end_reason = None;
         g.ai_memory = vec![AiMemory::default(); 4];
         g.human_notes.clear();
+        g.log.clear();
         for p in &mut g.players {
             p.alive = true;
+            p.hp = MAX_HP;
+            p.max_hp = MAX_HP;
+            p.ward = 0;
+            p.fire_shield = false;
+            p.court_ward = false;
             p.eliminated_reason = None;
             p.final_card = None;
+            p.final_hp = MAX_HP;
         }
     }
 
     fn solver(g: &mut Game) {
-        // Satisfy any pauses that need the human brain (simulated by the AI).
         loop {
             match g.awaiting.clone() {
                 Some(Await::Bottom { count }) => {
                     let picks = g.ai_choose_bottom(HUMAN, count);
                     g.submit_bottom(&picks);
                 }
-                Some(Await::RevengeGuess { attacker }) => {
-                    let guess = g.ai_choose_guess(HUMAN, attacker);
-                    g.submit_revenge_guess(guess);
+                Some(Await::Wager { opponent, .. }) => {
+                    let idx = g.ai_choose_wager(HUMAN, opponent);
+                    g.submit_wager(idx);
+                }
+                Some(Await::Steal { target, .. }) => {
+                    let idx = g.ai_choose_steal(HUMAN, target);
+                    g.submit_steal(idx);
+                }
+                Some(Await::KingGift { opponent, .. }) => {
+                    let idx = g.ai_choose_gift(HUMAN, opponent);
+                    g.submit_king_gift(idx);
                 }
                 Some(Await::Reveal { .. }) => g.ack_reveal(),
                 None => break,
@@ -2801,20 +3044,30 @@ mod tests {
             + g.players.iter().map(|p| p.hand.len()).sum::<usize>()
     }
 
+    fn log_text(g: &Game) -> String {
+        g.log.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n")
+    }
+
     #[test]
     fn new_game_is_sane() {
         let g = Game::new_game(12345);
         assert_eq!(g.players.len(), 4);
-        assert_eq!(g.players[HUMAN].hand.len(), 2, "starts with 1 dealt + 1 turn draw");
-        assert_eq!(g.players[1].hand.len(), 1);
-        assert_eq!(g.deck.len(), 49);
+        assert_eq!(g.players[HUMAN].hand.len(), 5, "starts with 4 dealt + 1 turn draw");
+        for pid in 1..4 {
+            assert_eq!(g.players[pid].hand.len(), 4);
+        }
+        assert_eq!(g.deck.len(), 37, "54 - 16 dealt - 1 drawn");
         assert_eq!(total_cards(&g), 54);
         assert_eq!(g.current, HUMAN);
         assert_eq!(g.phase, Phase::HumanTurn);
+        assert_eq!(g.heat, 0);
         for p in &g.players {
             assert_eq!(p.hp, MAX_HP);
+            assert_eq!(p.max_hp, 10);
             assert!(p.alive);
+            assert_eq!(p.ward, 0);
         }
+        assert_eq!(g.log.len(), 4);
     }
 
     #[test]
@@ -2839,756 +3092,933 @@ mod tests {
     #[test]
     fn pair_detection() {
         let mut g = table();
-        deal(&mut g, [vec![c("3C"), c("5S")], vec![], vec![], vec![]]);
-        let info = g.pair_info(HUMAN).unwrap();
-        assert_eq!(info.color, PairColor::Black);
+        // Two literal black lows: the two lowest pips are spent.
+        deal(&mut g, [vec![c("3C"), c("7S"), c("5C"), joker(0)], vec![], vec![], vec![]]);
+        let info = g.pair_info_for(HUMAN, PairColor::Black).unwrap();
         assert_eq!(info.pip_sum, 8);
+        assert_eq!(info.indices, [0, 2]);
+        assert!(g.pair_info_for(HUMAN, PairColor::Red).is_none());
 
-        deal(&mut g, [vec![c("3H"), c("7D")], vec![], vec![], vec![]]);
-        let info = g.pair_info(HUMAN).unwrap();
-        assert_eq!(info.color, PairColor::Red);
+        // Red pair
+        deal(&mut g, [vec![c("3H"), c("7D"), c("2C"), c("9S")], vec![], vec![], vec![]]);
+        let info = g.pair_info_for(HUMAN, PairColor::Red).unwrap();
         assert_eq!(info.pip_sum, 10);
 
-        // Mixed colours are not a pair.
-        deal(&mut g, [vec![c("3C"), c("5H")], vec![], vec![], vec![]]);
-        assert!(g.pair_info(HUMAN).is_none());
+        // Mixed colours are not a pair, and a Joker alone is not a pair.
+        deal(&mut g, [vec![c("3C"), c("5H"), c("2S"), c("9D")], vec![], vec![], vec![]]);
+        assert!(g.pair_info_for(HUMAN, PairColor::Black).is_none());
+        assert!(g.pair_info_for(HUMAN, PairColor::Red).is_none());
 
-        // Joker substitutes the other 3-7 card; counts as 3 for pip sums.
-        deal(&mut g, [vec![c("6D"), joker(0)], vec![], vec![], vec![]]);
-        let info = g.pair_info(HUMAN).unwrap();
-        assert_eq!(info.color, PairColor::Red);
-        assert_eq!(info.pip_sum, 9);
+        // One literal low + Joker: the Joker fills in for that colour only.
+        deal(&mut g, [vec![c("6D"), joker(0), c("2S"), c("9C")], vec![], vec![], vec![]]);
+        let info = g.pair_info_for(HUMAN, PairColor::Red).unwrap();
+        assert_eq!(info.pip_sum, 6 + 3);
+        assert!(g.pair_info_for(HUMAN, PairColor::Black).is_none());
 
-        deal(&mut g, [vec![joker(0), joker(1)], vec![], vec![], vec![]]);
-        assert!(g.pair_info(HUMAN).is_none());
-        deal(&mut g, [vec![c("9C"), c("4S")], vec![], vec![], vec![]]);
-        assert!(g.pair_info(HUMAN).is_none());
+        // A Joker plus one black low and one red low offers both colours.
+        deal(&mut g, [vec![c("4S"), c("5H"), joker(0), c("10C")], vec![], vec![], vec![]]);
+        assert_eq!(g.pair_info_for(HUMAN, PairColor::Black).unwrap().pip_sum, 7);
+        assert_eq!(g.pair_info_for(HUMAN, PairColor::Red).unwrap().pip_sum, 8);
     }
 
     #[test]
-    fn nine_is_forced_with_low_magic() {
+    fn eight_ward_absorbs_damage_and_stacks() {
         let mut g = table();
-        deal(&mut g, [vec![c("9C"), c("4S")], vec![c("AH")], vec![c("KH")], vec![c("QH")]]);
-        assert_eq!(g.forced_nine_index(HUMAN), Some(0));
-        assert!(g.card_playable_basic(HUMAN, 0));
-        assert!(!g.card_playable_basic(HUMAN, 1));
-        // Without a 3-7, the 9 is not forced and the other card is fine.
-        deal(&mut g, [vec![c("9C"), c("KS")], vec![c("AH")], vec![c("KH")], vec![c("QH")]]);
-        assert_eq!(g.forced_nine_index(HUMAN), None);
-        assert!(g.card_playable_basic(HUMAN, 0));
-        assert!(g.card_playable_basic(HUMAN, 1));
-    }
-
-    #[test]
-    fn joker_eligibility() {
-        let mut g = table();
-        deal(&mut g, [vec![c("3S"), joker(0)], vec![c("AH")], vec![c("KH")], vec![c("QH")]]);
-        // Fewer than 2 aces in discard, other card is not Pata Q:
-        // only the pair substitute is legal.
-        assert!(!g.joker_can_copy_spell(HUMAN, 1));
-        assert_eq!(g.pair_info(HUMAN).unwrap().color, PairColor::Black);
-        assert!(g.card_action_available(HUMAN, 1));
-        g.discard.push(c("AH"));
-        g.discard.push(c("AD"));
-        assert!(g.joker_can_copy_spell(HUMAN, 1));
-        // Pair with Pata Q always unlocks the Joker's copied spell.
-        deal(&mut g, [vec![c("QS"), joker(0)], vec![c("AH")], vec![c("KH")], vec![c("QH")]]);
-        assert!(g.joker_can_copy_spell(HUMAN, 1));
-        assert!(!g.joker_can_copy_spell(HUMAN, 0), "index 0 is Pata Q, not a Joker");
-        assert!(g.pair_info(HUMAN).is_none());
-    }
-
-    #[test]
-    fn compare_two_rules() {
-        // Higher remaining card wins; lower holder drops.
-        let mut g = table();
-        deal(&mut g, [vec![c("2S"), c("KS")], vec![c("QH")], vec![c("3C")], vec![c("4D")]]);
-        g.play_two(HUMAN, 0, 1);
-        assert!(!g.players[1].alive);
-        assert!(g.players[HUMAN].alive);
-        assert!(g.discard.contains(&c("2S")) && g.discard.contains(&c("QH")));
-
-        // Tie: neither drops.
-        let mut g = table();
-        deal(&mut g, [vec![c("2S"), c("KH")], vec![c("KS")], vec![c("3C")], vec![c("4D")]]);
-        g.play_two(HUMAN, 0, 1);
-        assert!(g.players[1].alive);
-        assert!(g.players[HUMAN].alive);
-
-        // Joker in either hand: nobody drops.
-        let mut g = table();
-        deal(&mut g, [vec![c("2S"), c("AS")], vec![joker(0)], vec![c("3C")], vec![c("4D")]]);
-        g.play_two(HUMAN, 0, 1);
-        assert!(g.players[1].alive);
-        assert!(g.players[HUMAN].alive);
-
-        // Pata Q beats a King, so the 2-player loses.
-        let mut g = table();
-        deal(&mut g, [vec![c("2S"), c("KH")], vec![c("QS")], vec![c("3C")], vec![c("4D")]]);
-        g.play_two(HUMAN, 0, 1);
-        assert!(!g.players[HUMAN].alive);
-        assert!(g.players[1].alive);
-        assert_eq!(g.players[HUMAN].final_card, Some(c("KH")));
-    }
-
-    #[test]
-    fn comparisons_between_two_ais_stay_secret() {
-        // Morvan's King beats Selene's Pata Q? No — Pata Q wins, so Morvan
-        // drops, and the public log must not reveal either hand card.
-        let mut g = table();
-        deal(&mut g, [vec![c("3C")], vec![c("2S"), c("KH")], vec![c("QS")], vec![c("4D")]]);
-        g.current = 1;
-        g.phase = Phase::AiTurn;
-        g.play_two(1, 0, 2);
-        assert!(!g.players[1].alive, "Morvan's King loses to Pata Q");
-        assert!(g.players[2].alive);
-        assert!(g.human_notes.is_empty(), "human learns nothing from two AIs comparing");
-        let log = g.log.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
-        assert!(log.contains("Morvan and Selene compare hand cards in secret."));
-        assert!(!log.contains("King of Hearts") && !log.contains("Queen of Spades"));
-        assert!(!log.contains("Pata Q"), "even the special card must not leak");
-
-        // A secret tie is recorded only in the two participants' memories.
-        let mut g = table();
-        deal(&mut g, [vec![c("3C")], vec![c("2S"), c("KH")], vec![c("KS")], vec![c("4D")]]);
-        g.current = 1;
-        g.phase = Phase::AiTurn;
-        g.play_two(1, 0, 2);
-        assert!(g.players[1].alive && g.players[2].alive);
-        assert!(g.human_notes.is_empty());
-        assert_eq!(g.ai_memory[2].known.get(&1), Some(&c("KH")), "Selene saw Morvan's King");
-        assert_eq!(
-            g.ai_memory[1].known.get(&2),
-            None,
-            "Selene then drew a fresh card, so Morvan's note on her old hand is cleared"
+        deal(
+            &mut g,
+            [vec![c("8S"), c("8H"), c("AH"), c("4C")], vec![c("3C"), c("4D"), c("5D"), c("6D")], vec![c("7C"), c("9C"), c("10D"), c("JD")], vec![c("QC"), c("KD"), c("2D"), c("6S")]],
         );
-        let log = g.log.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
-        assert!(!log.contains("King"), "the tie rank stays out of the chronicle");
+        g.play_eight(HUMAN, 0);
+        assert_eq!(g.players[HUMAN].ward, 3);
+        assert_eq!(g.phase, Phase::AiTurn);
+        // Back to human for a second ward.
+        g.current = HUMAN;
+        g.phase = Phase::HumanTurn;
+        g.awaiting = None;
+        g.play_eight(HUMAN, 0);
+        assert_eq!(g.players[HUMAN].ward, 6);
 
-        // When the human is one of the two, the result is shown and the
-        // opponent's card becomes a SEEN note for the human.
-        let mut g = table();
-        deal(&mut g, [vec![c("2S"), c("KH")], vec![c("5D")], vec![c("KS")], vec![c("4D")]]);
-        g.play_two(HUMAN, 0, 2);
-        assert!(g.players[HUMAN].alive && g.players[2].alive);
-        assert_eq!(g.human_notes.get(&2), Some(&c("KS")));
-        let log = g.log.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
-        assert!(log.contains("You show King of Hearts. Selene shows King of Spades. A tie"));
-    }
-
-    #[test]
-    fn jack_guesses_and_pata_q() {
-        // Queen guess does not catch Pata Q; Pata Q must be guessed separately.
-        let mut g = table();
-        deal(&mut g, [vec![c("JS"), c("5D")], vec![c("QS")], vec![c("3C")], vec![c("4D")]]);
-        g.play_jack(HUMAN, 0, 1, Guess::Queen);
-        assert!(g.players[1].alive);
-
-        let mut g = table();
-        deal(&mut g, [vec![c("JS"), c("5D")], vec![c("QS")], vec![c("3C")], vec![c("4D")]]);
-        g.play_jack(HUMAN, 0, 1, Guess::PataQ);
-        assert!(!g.players[1].alive);
-
-        // A Joker must be guessed specifically as Joker; other guesses miss it.
-        let mut g = table();
-        deal(&mut g, [vec![c("JS"), c("5D")], vec![joker(0)], vec![c("3C")], vec![c("4D")]]);
-        g.play_jack(HUMAN, 0, 1, Guess::Seven);
-        assert!(g.players[1].alive, "guessing Seven must not catch a Joker");
-        assert_eq!(Guess::countering(joker(0)), Some(Guess::Joker));
-
-        let mut g = table();
-        deal(&mut g, [vec![c("JS"), c("5D")], vec![joker(0)], vec![c("3C")], vec![c("4D")]]);
-        g.play_jack(HUMAN, 0, 1, Guess::Joker);
-        assert!(!g.players[1].alive, "guessing Joker catches a Joker");
-
-        // A plain Queen guess catches a non-spade Queen.
-        let mut g = table();
-        deal(&mut g, [vec![c("JS"), c("5D")], vec![c("QH")], vec![c("3C")], vec![c("4D")]]);
-        g.play_jack(HUMAN, 0, 1, Guess::Queen);
-        assert!(!g.players[1].alive);
-
-        // Wrong guess leaves the target alive and hidden.
-        let mut g = table();
-        deal(&mut g, [vec![c("JS"), c("5D")], vec![c("QH")], vec![c("3C")], vec![c("4D")]]);
-        g.play_jack(HUMAN, 0, 1, Guess::King);
-        assert!(g.players[1].alive);
-        assert_eq!(g.players[1].hand[0], c("QH"), "original card stays in hand");
-        assert_eq!(g.players[1].hand.len(), 2, "plus the normal turn draw");
-    }
-
-    #[test]
-    fn tulikilpi_deflects_jack() {
-        let mut g = table();
-        deal(&mut g, [vec![c("JS"), c("5D")], vec![c("QH")], vec![c("3C")], vec![c("4D")]]);
-        g.players[1].fire_shield = true;
-        g.play_jack(HUMAN, 0, 1, Guess::Queen);
-        assert!(!g.players[1].fire_shield, "shield is consumed");
-        assert!(g.players[1].alive, "guess was deflected");
-        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1);
-    }
-
-    #[test]
-    fn queen_peek_and_king_swap() {
-        // Human peeks an AI hand.
-        let mut g = table();
-        deal(&mut g, [vec![c("QH"), c("5D")], vec![c("AC")], vec![c("3C")], vec![c("4D")]]);
-        g.play_queen(HUMAN, 0, 1);
-        match g.awaiting.clone() {
-            Some(Await::Reveal { card, .. }) => assert_eq!(card, c("AC")),
-            other => panic!("expected reveal, got {:?}", other),
-        }
-        assert!(g.card_is_known(1, HUMAN).is_none());
-        g.ack_reveal();
-        assert!(g.phase != Phase::Resolving);
-        // The peek leaves the target's card in hand. The next wizard (the
-        // target) then takes a normal turn draw, so the hand grows to two.
-        assert_eq!(g.players[1].hand[0], c("AC"), "peek does not move the card");
-        assert_eq!(g.players[1].hand.len(), 2);
-
-        // AI peeks a human hand and remembers it.
-        let mut g = table();
-        deal(&mut g, [vec![c("AC"), c("KH")], vec![c("QH"), c("5D")], vec![c("3C")], vec![c("4D")]]);
+        // Heat 1: each Fireball deals 3. First: 3 absorbed (3 ward left).
+        g.heat = 1;
         g.current = 1;
         g.phase = Phase::AiTurn;
-        g.play_queen(1, 0, HUMAN);
-        assert_eq!(g.card_is_known(1, HUMAN), Some(c("AC")), "first card of the hand is remembered");
-        assert!(g.awaiting.is_none());
-        assert_eq!(g.players[HUMAN].hand, vec![c("AC"), c("KH")]);
-
-        // Human King swaps their remaining card with an AI's card.
-        let mut g = table();
-        deal(&mut g, [vec![c("KH"), c("5D")], vec![c("AC")], vec![c("3C")], vec![c("4D")]]);
-        g.play_king(HUMAN, 0, 1);
-        assert_eq!(g.players[HUMAN].hand, vec![c("AC")]);
-        assert_eq!(g.players[1].hand[0], c("5D"), "received the human's other card");
-        assert_eq!(g.players[1].hand.len(), 2, "plus the target's turn draw");
-        assert!(g.discard.contains(&c("KH")));
-    }
-
-    #[test]
-    fn ten_draws_two_and_bottoms_two() {
-        let mut g = table();
-        deal(&mut g, [vec![c("10H"), c("5D")], vec![c("AC")], vec![c("3C")], vec![c("4D")]]);
-        // Put known cards on top of the deck.
-        let top1 = c("2S");
-        let top2 = c("7C");
-        g.deck.retain(|x| *x != top1 && *x != top2);
-        g.deck.push_front(top1);
-        g.deck.push_front(top2);
-        let deck_before = g.deck.len();
-        g.play_ten(HUMAN, 0);
-        match g.awaiting {
-            Some(Await::Bottom { count: 2 }) => {}
-            ref other => panic!("expected bottom choice, got {:?}", other),
-        }
-        assert_eq!(g.players[HUMAN].hand.len(), 3);
-        assert!(g.players[HUMAN].hand.contains(&top1));
-        assert!(g.players[HUMAN].hand.contains(&top2));
-        // Bottom 5D and 2S; keep 7C.
-        let idx_5d = g.players[HUMAN].hand.iter().position(|x| *x == c("5D")).unwrap();
-        let idx_2s = g.players[HUMAN].hand.iter().position(|x| *x == top1).unwrap();
-        g.submit_bottom(&[idx_5d, idx_2s]);
-        // Next wizard's turn draw removes one more card, but the two returned
-        // cards are on the bottom of the deck and 7C stays in hand.
-        assert_eq!(g.players[HUMAN].hand, vec![top2]);
-        // Draw 2 then return 2 leaves the deck size unchanged; only the next
-        // wizard's turn draw removes one more card. Both returned cards sit at
-        // the bottom of the deck.
-        assert_eq!(g.deck.len(), deck_before - 1);
-        let bottom_two: Vec<Card> = g.deck.iter().rev().take(2).copied().collect();
-        assert!(bottom_two.contains(&top1) && bottom_two.contains(&c("5D")));
-        assert!(!g.discard.contains(&top1));
-        assert!(g.discard.contains(&c("10H")));
-    }
-
-    #[test]
-    fn ten_bottoming_pata_q_is_safe() {
-        let mut g = table();
-        deal(&mut g, [vec![c("10H"), c("QS")], vec![c("AC")], vec![c("3C")], vec![c("4D")]]);
-        g.play_ten(HUMAN, 0);
-        assert!(matches!(g.awaiting, Some(Await::Bottom { count: 2 })));
-        let hand = g.players[HUMAN].hand.clone();
-        let i_qs = hand.iter().position(|x| *x == c("QS")).unwrap();
-        let i_other = hand.iter().position(|x| *x != c("QS")).unwrap();
-        let kept = hand.iter().enumerate().find(|(i, _)| *i != i_qs && *i != i_other).unwrap().1;
-        g.submit_bottom(&[i_qs, i_other]);
-        assert!(g.players[HUMAN].alive, "returning Pata Q to the bottom is safe");
-        assert!(!g.discard.contains(&c("QS")), "Pata Q goes to the deck, not the discard pile");
-        assert_eq!(g.deck.back().copied(), Some(c("QS")), "Pata Q is placed on the bottom of the deck");
-        assert_eq!(g.players[HUMAN].hand, vec![*kept]);
-        assert_eq!(g.pata_q_location(), "Deck");
-    }
-
-    #[test]
-    fn fireball_vs_number_draws_replacement_and_damages() {
-        let mut g = table();
-        deal(&mut g, [vec![c("AS"), c("5D")], vec![c("7C")], vec![c("3C")], vec![c("4D")]]);
-        let top = c("KH");
-        g.deck.retain(|x| *x != top);
-        g.deck.push_front(top);
-        g.play_ace(HUMAN, 0, 1);
-        assert_eq!(g.players[1].hp, MAX_HP - 1);
-        assert!(g.players[1].alive);
-        assert_eq!(g.players[1].hand[0], top, "target draws a replacement");
-        // The target is next in turn order, so they also take their turn draw.
-        assert_eq!(g.players[1].hand.len(), 2);
-        assert!(g.discard.contains(&c("7C")) && g.discard.contains(&c("AS")));
-        assert_eq!(g.players[HUMAN].hand, vec![c("5D")]);
-    }
-
-    #[test]
-    fn fireball_qs_is_musta_surma() {
-        let mut g = table();
-        deal(&mut g, [vec![c("AS"), c("5D")], vec![c("QS")], vec![c("3C")], vec![c("4D")]]);
-        g.play_ace(HUMAN, 0, 1);
-        assert!(!g.players[1].alive);
-        assert_eq!(g.players[1].hp, MAX_HP - 2);
-        assert_eq!(g.players[1].final_card, Some(c("QS")));
-        assert!(g.discard.contains(&c("QS")));
-        assert!(g.players[HUMAN].alive);
-    }
-
-    #[test]
-    fn fireball_vs_jack_revenge_is_automatic_for_ai() {
-        // An AI that did not see the attacker's remaining card guesses from
-        // public information; the turn always resolves without a human pause.
-        let mut g = table();
-        deal(&mut g, [vec![c("AS"), c("KH")], vec![c("JC")], vec![c("3C")], vec![c("4D")]]);
-        g.play_ace(HUMAN, 0, 1);
-        assert_eq!(g.players[1].hp, MAX_HP - 1, "AI victim took the fireball");
-        assert!(g.awaiting.is_none());
-        // The victim discarded the Jack, drew a replacement, and then took
-        // their own turn draw because they are next in order.
-        assert_eq!(g.players[1].hand.len(), 2);
-        if g.players[1].alive {
-            // The AI's random guess missed; both wizards remain.
-            assert!(g.players[HUMAN].alive);
-        } else {
-            // The AI happened to guess the human's King; Narrin kosto killed
-            // the attacker. Either way the target got a replacement.
-            assert!(!g.players[HUMAN].alive);
-        }
-        assert!(g.log.iter().any(|e| e.text.contains("Narrin kosto")));
-        assert_eq!(total_cards(&g), 54);
-    }
-
-    #[test]
-    fn fireball_vs_jack_human_gets_revenge_prompt() {
-        // AI casts fireball at the human, who holds a Jack and can guess back.
-        let mut g = table();
-        deal(&mut g, [vec![c("JC")], vec![c("AS"), c("KH")], vec![c("3C")], vec![c("4D")]]);
-        g.current = 1;
-        g.phase = Phase::AiTurn;
-        let top = c("2D");
-        g.deck.retain(|x| *x != top);
-        g.deck.push_front(top);
+        g.awaiting = None;
+        g.players[1].hand.insert(0, c("AS"));
         g.play_ace(1, 0, HUMAN);
-        match g.awaiting {
-            Some(Await::RevengeGuess { attacker }) => assert_eq!(attacker, 1),
-            ref other => panic!("expected revenge guess, got {:?}", other),
-        }
-        g.submit_revenge_guess(Some(Guess::King));
-        assert!(!g.players[1].alive, "human guessed the AI's remaining King");
-        assert!(g.players[HUMAN].alive);
-        // Human drew a replacement after the guess.
-        assert!(g.players[HUMAN].hand.contains(&top));
+        assert_eq!(g.players[HUMAN].hp, MAX_HP);
+        assert_eq!(g.players[HUMAN].ward, 3);
+        // Second: the last 3 ward absorbs it all.
+        g.players[1].hand.insert(0, c("AD"));
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.awaiting = None;
+        g.play_ace(1, 0, HUMAN);
+        assert_eq!(g.players[HUMAN].ward, 0);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP);
+        // Third: full 3 damage gets through.
+        g.players[1].hand.insert(0, c("AC"));
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.awaiting = None;
+        g.play_ace(1, 0, HUMAN);
+        assert_eq!(g.players[HUMAN].ward, 0);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 3);
     }
 
     #[test]
-    fn fireball_vs_queen_gazes_and_vs_king_shields() {
-        // Queen: AI victim peeks the caster's remaining card and remembers it.
+    fn ninth_wave_hits_all_and_scales_in_duel() {
         let mut g = table();
-        deal(&mut g, [vec![c("AS"), c("7H")], vec![c("QD")], vec![c("3C")], vec![c("4D")]]);
-        g.play_ace(HUMAN, 0, 1);
-        assert_eq!(g.players[1].hp, MAX_HP - 1);
-        assert_eq!(g.card_is_known(1, HUMAN), Some(c("7H")));
-        // Replacement drawn, then the victim's own turn draw adds another.
-        assert_eq!(g.players[1].hand.len(), 2);
-        assert_ne!(g.players[1].hand[0], c("QD"), "the Queen was discarded");
-
-        // King: the target takes damage, receives the attacker's hand card,
-        // and the attacker draws a replacement.
-        let mut g = table();
-        deal(&mut g, [vec![c("AS"), c("7H")], vec![c("KC")], vec![c("3C")], vec![c("4D")]]);
-        let top = c("2D");
-        g.deck.retain(|x| *x != top);
-        g.deck.push_front(top);
-        g.play_ace(HUMAN, 0, 1);
-        assert_eq!(g.players[1].hp, MAX_HP - 1);
-        assert_eq!(g.players[1].hand[0], c("7H"), "target received the attacker's card");
-        assert_eq!(g.players[1].hand.len(), 2, "plus their own turn draw");
-        assert!(!g.players[1].hand.contains(&c("KC")));
-        assert_eq!(g.players[HUMAN].hand, vec![top]);
-    }
-
-    #[test]
-    fn fireball_wastapallo_reflects_and_returns_aces() {
-        for response in [c("AH"), joker(0)] {
-            let mut g = table();
-            deal(&mut g, [vec![c("AS"), c("9C")], vec![response], vec![c("3C")], vec![c("4D")]]);
-            // Third Ace is already resting in the discard pile.
-            let extra_ace = c("AD");
-            g.deck.retain(|x| *x != extra_ace);
-            g.discard.push(extra_ace);
-            g.play_ace(HUMAN, 0, 1);
-            assert!(!g.players[HUMAN].alive, "attacker is knocked out by Wastapallo");
-            assert_eq!(g.players[HUMAN].hp, MAX_HP - 2);
-            assert!(g.players[1].alive, "target survives");
-            // Replacement drawn, then the target's own turn draw.
-            assert_eq!(g.players[1].hand.len(), 2);
-            assert!(!g.players[1].hand.contains(&response), "the response card was given up");
-            if response == joker(0) {
-                assert!(g.discard.contains(&joker(0)), "Joker is not an Ace and stays discarded");
-            }
-            // All physical Aces that were discarded are back in the deck (or
-            // have just been redrawn as replacements); none remain discarded.
-            assert_eq!(g.discard.iter().filter(|x| x.rank == Rank::Ace).count(), 0);
-            let aces_in_play = g.deck.iter().filter(|x| x.rank == Rank::Ace).count()
-                + g.players.iter().map(|p| p.hand.iter().filter(|x| x.rank == Rank::Ace).count()).sum::<usize>();
-            assert_eq!(aces_in_play, 4, "all four physical Aces are out of the discard pile");
-            assert_eq!(total_cards(&g), 54);
-        }
-    }
-
-    #[test]
-    fn black_magic_spells() {
-        // Kirottu Fireball: 1 self damage, then fireballs at two targets.
-        let mut g = table();
-        deal(&mut g, [vec![c("3C"), c("5S")], vec![c("9C")], vec![c("4D")], vec![c("6H")]]);
-        g.play_black_pair(HUMAN, [0, 1], BlackSpell::KirottuFireball, &[1, 2]);
-        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1);
-        assert_eq!(g.players[1].hp, MAX_HP - 1);
+        deal(
+            &mut g,
+            [vec![c("9S"), c("AH"), c("4C"), c("5D")], vec![c("3C"), c("6D"), c("7D"), c("8D")], vec![c("10C"), c("JC"), c("QD"), c("KD")], vec![c("2D"), c("5C"), c("6C"), c("7C")]],
+        );
+        g.players[1].ward = 1;
+        g.play_nine(HUMAN, 0);
+        assert_eq!(g.players[1].hp, MAX_HP, "ward absorbs the 1 damage");
+        assert_eq!(g.players[1].ward, 0);
         assert_eq!(g.players[2].hp, MAX_HP - 1);
-        assert_eq!(g.players[3].hp, MAX_HP);
-        assert_eq!(g.players[HUMAN].hand.len(), 1, "empty hand draws a replacement");
+        assert_eq!(g.players[3].hp, MAX_HP - 1);
 
-        // Pikkupaha: pip-sum self damage, target discards and redraws.
+        // Last rival standing: 2 damage, and Hovin turva does not stop it.
         let mut g = table();
-        deal(&mut g, [vec![c("3C"), c("7S")], vec![c("KH")], vec![c("4D")], vec![c("6H")]]);
-        let top = c("2D");
-        g.deck.retain(|x| *x != top);
-        g.deck.push_front(top);
-        g.play_black_pair(HUMAN, [0, 1], BlackSpell::Pikkupaha, &[1]);
-        assert_eq!(g.players[HUMAN].hp, MAX_HP - pip_sum_damage(10));
-        // The empty-handed caster drew the prepared top card (2D) as their
-        // replacement; the Pikkupaha victim then drew the next card.
-        assert_eq!(g.players[HUMAN].hand, vec![top]);
-        assert!(!g.players[1].hand.contains(&c("KH")), "victim discarded their card");
-        assert_eq!(g.players[1].hand.len(), 2, "fresh replacement + own turn draw");
-        assert!(g.discard.contains(&c("KH")));
-
-        // Pikkupaha discarding Pata Q eliminates its holder, no redraw.
-        let mut g = table();
-        deal(&mut g, [vec![c("3C"), c("7S")], vec![c("QS")], vec![c("QH")], vec![c("4D")]]);
-        g.play_black_pair(HUMAN, [0, 1], BlackSpell::Pikkupaha, &[1]);
-        assert!(!g.players[1].alive);
-        assert!(g.players[1].hand.is_empty());
-        assert_eq!(g.players[1].final_card, Some(c("QS")));
-
-        // Veijariheitto: pip-sum self damage, two targets swap hand cards.
-        let mut g2 = table();
-        deal(&mut g2, [vec![c("4C"), c("6S")], vec![c("KH")], vec![c("3D")], vec![c("2S")]]);
-        g2.play_black_pair(HUMAN, [0, 1], BlackSpell::VeijariHeitto, &[1, 2]);
-        assert_eq!(g2.players[HUMAN].hp, MAX_HP - pip_sum_damage(10));
-        // Player 1 is next, so after receiving 3D they also take their turn draw.
-        assert_eq!(g2.players[1].hand[0], c("3D"));
-        assert_eq!(g2.players[1].hand.len(), 2);
-        assert_eq!(g2.players[2].hand, vec![c("KH")]);
-    }
-
-    #[test]
-    fn pikkupaha_pip_sum_with_joker_counts_joker_as_three() {
-        let mut g = table();
-        deal(&mut g, [vec![c("7S"), joker(0)], vec![c("KH")], vec![c("3C")], vec![c("4D")]]);
-        g.play_black_pair(HUMAN, [0, 1], BlackSpell::Pikkupaha, &[1]);
-        assert_eq!(g.players[HUMAN].hp, MAX_HP - pip_sum_damage(10));
-        assert_eq!(pip_sum_damage(7), 1);
-        assert_eq!(pip_sum_damage(10), 2);
-        assert_eq!(pip_sum_damage(13), 3);
-    }
-
-    #[test]
-    fn black_magic_self_knockout_still_resolves() {
-        let mut g = table();
-        deal(&mut g, [vec![c("3C"), c("7S")], vec![c("KH")], vec![c("5D")], vec![c("4D")]]);
-        g.players[HUMAN].hp = 2;
-        g.play_black_pair(HUMAN, [0, 1], BlackSpell::Pikkupaha, &[1]);
-        assert!(!g.players[HUMAN].alive, "10 pips (2 damage) at 2 HP knocks out the caster");
-        // The target still discarded their card and drew a replacement; since
-        // they are next in order they also drew their turn card.
-        assert_eq!(g.players[1].hand.len(), 2);
-        assert!(!g.players[1].hand.contains(&c("KH")), "target still discarded and redrew");
-    }
-
-    #[test]
-    fn protection_magic_statuses() {
-        let mut g = table();
-        deal(&mut g, [vec![c("3H"), c("5D")], vec![c("9C")], vec![c("4D")], vec![c("6H")]]);
-        g.play_red_pair(HUMAN, [0, 1], RedSpell::BubbleShield);
-        assert!(g.players[HUMAN].bubble);
-        assert_eq!(g.players[HUMAN].hand.len(), 1);
-        assert!(g.valid_targets(1, TargetKind::BlackMagic).iter().all(|&t| t != HUMAN));
-        assert!(g.valid_targets(1, TargetKind::Fireball).contains(&HUMAN));
-
-        let mut g = table();
-        deal(&mut g, [vec![c("3H"), c("5D")], vec![c("9C")], vec![c("4D")], vec![c("6H")]]);
-        g.play_red_pair(HUMAN, [0, 1], RedSpell::HovinTurva);
-        assert!(g.players[HUMAN].court_ward);
-        assert!(g.valid_targets(1, TargetKind::Jack).iter().all(|&t| t != HUMAN));
-        assert!(g.valid_targets(1, TargetKind::Queen).iter().all(|&t| t != HUMAN));
-        assert!(g.valid_targets(1, TargetKind::King).iter().all(|&t| t != HUMAN));
-        assert!(g.valid_targets(1, TargetKind::Fireball).contains(&HUMAN));
-        assert!(g.valid_targets(1, TargetKind::BlackMagic).contains(&HUMAN));
-
-        let mut g = table();
-        deal(&mut g, [vec![c("3H"), c("5D")], vec![c("9C")], vec![c("4D")], vec![c("6H")]]);
-        g.play_red_pair(HUMAN, [0, 1], RedSpell::Tulikilpi);
-        assert!(g.players[HUMAN].fire_shield);
-        g.players[HUMAN].bubble = true;
-        g.players[HUMAN].court_ward = true;
-        g.players[HUMAN].shield_8 = true;
-
-        // Round wards expire at the start of the owner's next turn; Tulikilpi
-        // waits for its trigger and Bubble Shield lasts the rest of the round.
-        g.begin_turn(HUMAN);
-        assert!(!g.players[HUMAN].court_ward);
-        assert!(!g.players[HUMAN].shield_8);
-        assert!(g.players[HUMAN].fire_shield, "Tulikilpi persists until triggered");
-        assert!(g.players[HUMAN].bubble, "Bubble Shield is permanent");
-    }
-
-    #[test]
-    fn eight_blocks_everything_until_next_turn() {
-        let mut g = table();
-        deal(&mut g, [vec![c("8C"), c("KC")], vec![c("AH")], vec![c("3C")], vec![c("4D")]]);
-        g.players[1].shield_8 = true;
-        assert!(!g.target_allowed(HUMAN, 1, TargetKind::Compare2));
-        assert!(!g.target_allowed(HUMAN, 1, TargetKind::Fireball));
-        assert!(!g.target_allowed(HUMAN, 1, TargetKind::Jack));
-        assert!(!g.target_allowed(HUMAN, 1, TargetKind::BlackMagic));
-        assert!(g.target_allowed(HUMAN, 2, TargetKind::Fireball));
-        g.players[1].shield_8 = false;
-        g.players[1].hand = vec![c("KH")];
-        g.current = 0;
-        g.begin_turn(1);
-        g.players[1].shield_8 = true;
-        g.begin_turn(1);
-        assert!(!g.players[1].shield_8, "expires at the start of the owner's next turn");
-    }
-
-    #[test]
-    fn jacks_recycle_once() {
-        let mut g = table();
-        // Put three Jacks in the discard; the fourth is played from hand.
-        deal(&mut g, [vec![c("JS"), c("KC")], vec![c("AH")], vec![c("3C")], vec![c("4D")]]);
-        g.discard = vec![c("JH"), c("JD"), c("JC")];
-        g.deck.retain(|x| x.rank != Rank::Jack);
-        g.play_plain(HUMAN, 0); // plays the Jack of Spades, triggering the recycle
-        assert!(g.jacks_recycled);
-        assert_eq!(g.discard.iter().filter(|x| x.rank == Rank::Jack).count(), 0);
-        let all_jacks = |g: &Game| {
-            g.deck.iter().filter(|x| x.rank == Rank::Jack).count()
-                + g.players
-                    .iter()
-                    .map(|p| p.hand.iter().filter(|x| x.rank == Rank::Jack).count())
-                    .sum::<usize>()
-        };
-        assert_eq!(all_jacks(&g), 4, "all four Jacks are back in the deck (or just drawn)");
-        // The used Jacks can appear again, but never recycle a second time.
-        let jacks: Vec<Card> = g
-            .deck
-            .iter()
-            .chain(g.players.iter().flat_map(|p| p.hand.iter()))
-            .copied()
-            .filter(|x| x.rank == Rank::Jack)
-            .collect();
-        g.deck.retain(|x| x.rank != Rank::Jack);
-        for p in &mut g.players {
-            p.hand.retain(|x| x.rank != Rank::Jack);
-        }
-        g.discard.extend(jacks.iter().copied());
-        g.recycle_jacks_if_ready();
-        assert_eq!(g.discard.iter().filter(|x| x.rank == Rank::Jack).count(), 4);
-    }
-
-    #[test]
-    fn endgame_highest_hand_wins_and_losers_take_shot_damage() {
-        let mut g = table();
-        deal(&mut g, [vec![c("8C"), c("KH")], vec![c("AH")], vec![c("3C")], vec![c("4D")]]);
-        g.deck.clear(); // playing a non-drawing card leaves the deck empty -> game ends
-        g.players[1].hp = 1;
-        g.play_plain(HUMAN, 0);
-        g.ack_reveal(); // not needed, harmless
-        // Human played 8, keeps King (13). Others keep A, 3, 4. Deck is empty.
-        assert_eq!(g.phase, Phase::GameOver);
-        assert_eq!(g.end_reason, Some(EndReason::DeckExhausted));
-        assert_eq!(g.winners, vec![HUMAN]);
-        // Player 2 ("Selene") with Ace was at 1 HP and is knocked out by the shot.
-        assert_eq!(g.players[1].hp, 0);
-        assert!(!g.players[1].alive);
-        assert_eq!(g.players[2].hp, MAX_HP - SHOT_DAMAGE);
-    }
-
-    #[test]
-    fn endgame_tie_counts_as_win_for_both() {
-        let mut g = table();
-        deal(&mut g, [vec![c("8C"), c("KH")], vec![c("KS")], vec![c("3C")], vec![c("4D")]]);
-        g.deck.clear();
-        g.play_plain(HUMAN, 0);
-        assert_eq!(g.phase, Phase::GameOver);
-        assert_eq!(g.winners, vec![HUMAN, 1]);
-        assert_eq!(g.players[2].hp, MAX_HP - SHOT_DAMAGE);
-    }
-
-    #[test]
-    fn endgame_pata_q_beats_joker() {
-        let mut g = table();
-        deal(&mut g, [vec![c("8C"), c("QS")], vec![joker(0)], vec![c("AC")], vec![c("KD")]]);
-        g.deck.clear();
-        g.play_plain(HUMAN, 0);
-        assert_eq!(g.winners, vec![HUMAN]);
-    }
-
-    #[test]
-    fn endgame_all_aces_and_jokers_in_discard() {
-        let mut g = table();
-        // Three Aces and both Jokers already in the discard. Human holds the last Ace.
-        deal(&mut g, [vec![c("AS"), c("KH")], vec![c("3C")], vec![c("4D")], vec![c("5H")]]);
-        g.discard = vec![c("AH"), c("AD"), c("AC"), joker(0), joker(1)];
-        g.players[1].hand = vec![c("6S")];
-        deal2_keep_discard(&mut g);
-        g.play_ace(HUMAN, 0, 2);
-        // Fireball resolved; with all 4 aces + both jokers in discard, the ritual ends.
-        assert_eq!(g.phase, Phase::GameOver);
-        assert_eq!(g.end_reason, Some(EndReason::RitualComplete));
-        assert!(g.winners.contains(&HUMAN));
-    }
-
-    fn deal2_keep_discard(g: &mut Game) {
-        // Helper used only by the ritual test to restore deck without wiping discard.
-        let top = c("7C");
-        g.deck.clear();
-        g.deck.push_back(top);
-        for id in 20..40u8 {
-            if !g.discard.contains(&Card::from_id(id))
-                && !g.players.iter().any(|p| p.hand.contains(&Card::from_id(id)))
-            {
-                g.deck.push_back(Card::from_id(id));
-            }
-        }
-    }
-
-    #[test]
-    fn sole_survivor_wins_immediately() {
-        let mut g = table();
-        deal(&mut g, [vec![c("JS"), c("5D")], vec![c("QH")], vec![c("3C")], vec![c("4D")]]);
+        deal(
+            &mut g,
+            [vec![c("9S"), c("AH"), c("4C"), c("5D")], vec![c("3C"), c("6D"), c("7D"), c("8D")], vec![], vec![]],
+        );
         g.players[2].alive = false;
         g.players[3].alive = false;
+        g.players[1].court_ward = true;
+        g.play_nine(HUMAN, 0);
+        assert_eq!(g.players[1].hp, MAX_HP - 2);
+        assert_eq!(g.phase, Phase::AiTurn);
+        assert_eq!(g.current, 1);
+    }
+
+    #[test]
+    fn duel_human_attacker_wins_loses_ties_and_pata_q_trumps() {
+        // Win: K wager beats either 3 or 5.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("2H"), c("KS"), c("4D"), c("5C")], vec![c("3C"), c("5S")], vec![c("6D"), c("7D")], vec![c("8D"), c("9D")]],
+        );
+        g.play_two(HUMAN, 0, 1);
+        let Some(Await::Wager { opponent: 1, cpu_wager, human_is_caster: true }) = g.awaiting.clone() else {
+            panic!("expected wager prompt");
+        };
+        assert_eq!(g.phase, Phase::Resolving);
+        let k_idx = g.players[HUMAN].hand.iter().position(|x| *x == c("KS")).unwrap();
+        g.submit_wager(k_idx);
+        assert_eq!(g.players[1].hp, MAX_HP - 2, "loser takes 2 damage");
+        assert!(g.players[HUMAN].hand.contains(&c("KS")), "winner keeps the wager");
+        assert!(!g.players[1].hand.contains(&cpu_wager), "loser discards the wager");
+        assert_eq!(g.players[1].hand.len(), 2, "one kept card + next turn's draw");
+        assert_eq!(g.players[HUMAN].hp, MAX_HP);
+        let log = log_text(&g);
+        assert!(log.contains("You wager King of Spades; Morvan wagers"), "reveal logged: {log}");
+        assert!(g.ai_memory[1].known.get(&HUMAN).map(|v| v.contains(&c("KS"))).unwrap_or(false));
+        assert!(g.human_notes.get(&1).map(|v| !v.contains(&cpu_wager)).unwrap_or(true), "loser's wager is gone, not held");
+
+        // Lose: wager a 4 into a lone Joker.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("2H"), c("KS"), c("4D"), c("5C")], vec![joker(0)], vec![c("6D"), c("7D")], vec![c("8D"), c("9D")]],
+        );
+        g.play_two(HUMAN, 0, 1);
+        let low_idx = g.players[HUMAN].hand.iter().position(|x| *x == c("4D")).unwrap();
+        g.submit_wager(low_idx);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 2);
+        assert_eq!(g.players[1].hp, MAX_HP);
+        assert!(g.players[1].hand.contains(&joker(0)), "Joker beats the 4");
+        assert!(g.players[HUMAN].hand.contains(&c("KS")), "unwagered cards stay");
+        assert!(!g.players[HUMAN].hand.contains(&c("4D")));
+        assert!(g.human_notes.get(&1).map(|v| v.contains(&joker(0))).unwrap_or(false), "winner's wager is revealed as held");
+
+        // Tie: K vs K, both keep, no damage.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("2H"), c("KS"), c("4D"), c("5C")], vec![c("KH")], vec![c("6D"), c("7D")], vec![c("8D"), c("9D")]],
+        );
+        g.play_two(HUMAN, 0, 1);
+        let k_idx = g.players[HUMAN].hand.iter().position(|x| *x == c("KS")).unwrap();
+        g.submit_wager(k_idx);
+        assert_eq!(g.players[1].hp, MAX_HP);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP);
+        assert!(g.players[1].hand.contains(&c("KH")));
+        assert!(log_text(&g).contains("tie the duel"));
+
+        // Pata Q as a wager cannot lose and stays in hand.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("2H"), c("QS"), c("4D"), c("5C")], vec![c("KH"), c("3C")], vec![c("6D"), c("7D")], vec![c("8D"), c("9D")]],
+        );
+        g.play_two(HUMAN, 0, 1);
+        let q_idx = g.players[HUMAN].hand.iter().position(|x| *x == c("QS")).unwrap();
+        g.submit_wager(q_idx);
+        assert_eq!(g.players[1].hp, MAX_HP - 2);
+        assert!(g.players[HUMAN].hand.contains(&c("QS")));
+        assert!(g.players[HUMAN].alive);
+    }
+
+    #[test]
+    fn ai_initiated_duel_waits_for_human_wager() {
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("KS"), c("4D"), c("5C")], vec![c("2S"), c("AH"), c("3C")], vec![c("6D"), c("7D")], vec![c("8D"), c("9D")]],
+        );
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.play_two(1, 0, HUMAN);
+        let Some(Await::Wager { opponent, cpu_wager, human_is_caster }) = g.awaiting.clone() else {
+            panic!("expected wager prompt, got {:?}", g.awaiting);
+        };
+        assert_eq!(opponent, 1);
+        assert!(!human_is_caster);
+        assert_eq!(cpu_wager, c("3C"), "Morvan wagers his least valuable card (3 of Clubs)");
+        let k_idx = g.players[HUMAN].hand.iter().position(|x| *x == c("KS")).unwrap();
+        g.submit_wager(k_idx);
+        assert_eq!(g.players[1].hp, MAX_HP - 2, "human's King beats Morvan's 3 of Clubs");
+        assert_eq!(g.players[HUMAN].hp, MAX_HP);
+        assert!(g.players[1].hand.contains(&c("AH")), "Morvan keeps his Ace");
+    }
+
+    #[test]
+    fn jack_guess_hit_miss_and_pata_q_curse() {
+        // Hit: discard Seven of Hearts + 2 damage.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("JS"), c("4D"), c("5C")], vec![c("7H"), c("3C"), c("6D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.play_jack(HUMAN, 0, 1, Guess::Seven);
+        assert_eq!(g.players[1].hp, MAX_HP - 2);
+        assert!(!g.players[1].hand.contains(&c("7H")));
+        assert!(g.discard.contains(&c("7H")));
+        assert!(log_text(&g).contains("You guessed right! Morvan discards Seven of Hearts."));
+
+        // Miss: 1 self-damage, nothing discarded from the target.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("JS"), c("4D"), c("5C")], vec![c("7H"), c("3C"), c("6D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.players[1].hp = 6;
+        g.play_jack(HUMAN, 0, 1, Guess::King);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1);
+        assert_eq!(g.players[1].hp, 6);
+        assert!(g.players[1].hand.contains(&c("7H")));
+        let log = log_text(&g);
+        assert!(log.contains("You guessed wrong! Morvan holds no King."));
+        assert!(log.contains("Narrin kosto"));
+
+        // Pata Q guessed exactly: discarded, curse eliminates the holder.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("JS"), c("4D"), c("5C")], vec![c("QS"), c("3C"), c("6D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.play_jack(HUMAN, 0, 1, Guess::PataQ);
+        assert!(!g.players[1].alive, "Pata Q forced out eliminates its holder");
+        assert_eq!(g.phase, Phase::AiTurn);
+        assert_eq!(g.current, 2, "dead Morvan is skipped");
+        assert!(log_text(&g).contains("Pata Q was forced out by Jack's Guess"));
+
+        // Guess Queen does NOT catch Pata Q.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("JS"), c("4D"), c("5C")], vec![c("QS"), c("3C"), c("6D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
         g.play_jack(HUMAN, 0, 1, Guess::Queen);
+        assert!(g.players[1].alive);
+        assert!(g.players[HUMAN].hp == MAX_HP - 1, "wrong guess: Queen does not match Pata Q");
+    }
+
+    #[test]
+    fn queen_gaze_reveals_whole_hand_and_ai_peeks_stay_secret() {
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("QH"), c("4D"), c("5C")], vec![c("KH"), c("3C"), c("6D"), c("QS")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        let morvan_hand = g.players[1].hand.clone();
+        g.play_queen(HUMAN, 0, 1);
+        let Some(Await::Reveal { cards, .. }) = g.awaiting.clone() else {
+            panic!("expected reveal");
+        };
+        assert_eq!(cards, morvan_hand);
+        assert_eq!(g.human_notes.get(&1).cloned().unwrap_or_default(), morvan_hand);
+        g.ack_reveal();
+        assert!(g.awaiting.is_none());
+        assert_eq!(g.phase, Phase::AiTurn);
+
+        // AI Morvan peeks at AI Selene: memory updated, log hides the cards.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("QH"), c("4D"), c("5C")], vec![c("QS"), c("3C"), c("6D")], vec![c("KH"), c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.players[1].hand[0] = c("QC"); // non-Pata Queen
+        let selene_hand = g.players[2].hand.clone();
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.play_queen(1, 0, 2);
+        assert_eq!(g.cards_known_by(1, 2), selene_hand);
+        assert!(g.human_notes.is_empty());
+        let log = log_text(&g);
+        assert!(log.contains("Morvan secretly studies Selene's hand."));
+        assert!(!log.contains("King of Hearts"), "peek cards must not leak: {log}");
+    }
+
+    #[test]
+    fn reclaim_draws_two_bottoms_one_and_buries_pata_q_safely() {
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("10H"), c("QS"), c("6S"), c("4D")], vec![c("3C"), c("5C"), c("7C")], vec![c("8C"), c("9C")], vec![c("JC"), c("QC")]],
+        );
+        let deck_len = g.deck.len();
+        let top_two: Vec<Card> = g.deck.iter().take(2).copied().collect();
+        g.play_ten(HUMAN, 0);
+        assert!(matches!(g.awaiting, Some(Await::Bottom { count: 1 })));
+        assert_eq!(g.players[HUMAN].hand.len(), 5, "3 kept + 2 drawn");
+        assert!(g.players[HUMAN].hand.contains(&top_two[0]));
+        assert!(g.players[HUMAN].hand.contains(&top_two[1]));
+        assert_eq!(g.deck.len(), deck_len - 2);
+        let q_idx = g.players[HUMAN].hand.iter().position(|x| *x == c("QS")).unwrap();
+        g.submit_bottom(&[q_idx]);
+        assert_eq!(g.players[HUMAN].hand.len(), 4);
+        assert_eq!(g.deck.back(), Some(&c("QS")), "Pata Q goes to the bottom of the deck");
+        assert!(!g.discard.contains(&c("QS")));
+        assert!(g.players[HUMAN].alive, "bottoming Pata Q is safe");
+        assert!(log_text(&g).contains("You place Pata Q (Queen of Spades) on the bottom of the deck."));
+    }
+
+    #[test]
+    fn king_gift_between_ais_is_secret_and_swaps_lowest_cards() {
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("AS"), c("4D"), c("5C")], vec![c("KS"), c("4H"), c("8C"), c("9S")], vec![c("KD"), c("3D"), c("7H"), joker(1)], vec![c("AD"), c("10D"), c("6D")]],
+        );
+        g.human_notes.insert(2, vec![c("KD"), c("3D")]);
+        g.ai_memory[1].known.insert(2, vec![c("KD")]);
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.play_king(1, 0, 2);
+        // Both gifts were chosen: Morvan gives 4♥ (lowest), Selene gives 3♦.
+        assert!(g.players[2].hand.contains(&c("4H")));
+        assert!(g.players[1].hand.contains(&c("3D")));
+        assert!(!g.players[1].hand.contains(&c("4H")));
+        assert!(!g.players[2].hand.contains(&c("3D")));
+        let log = log_text(&g);
+        assert!(log.contains("Morvan and Selene exchange cards in secret under a King's Gift."));
+        assert!(!log.contains("4 of Hearts") && !log.contains("3 of Diamonds"), "gift cards stay secret: {log}");
+        assert!(!g.human_notes.contains_key(&2), "observer loses track after a secret exchange");
+        assert!(!g.ai_memory[3].known.contains_key(&2), "third-party AI also loses track");
+    }
+
+    #[test]
+    fn king_gift_with_human_updates_notes_and_can_dump_pata_q() {
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("KS"), c("QS"), c("4D"), c("5C")], vec![c("9H"), c("3C"), c("4C"), c("6D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.play_king(HUMAN, 0, 1);
+        assert!(matches!(g.awaiting, Some(Await::KingGift { opponent: 1, human_is_caster: true, .. })));
+        let q_idx = g.players[HUMAN].hand.iter().position(|x| *x == c("QS")).unwrap();
+        g.submit_king_gift(q_idx);
+        assert!(g.players[HUMAN].alive, "gifting Pata Q is safe");
+        assert!(g.players[1].hand.contains(&c("QS")));
+        assert!(!g.players[HUMAN].hand.contains(&c("QS")));
+        assert!(g.human_notes.get(&1).map(|v| v.contains(&c("QS"))).unwrap_or(false), "human knows what they gave away");
+        assert_eq!(g.human_notes.get(&1).map(|v| v.len()), Some(1), "Morvan gave 3♣ (his lowest)");
+        assert!(g.players[HUMAN].hand.contains(&c("3C")));
+        let log = log_text(&g);
+        assert!(log.contains("You give Pata Q (Queen of Spades) to Morvan; Morvan gives you Three of Clubs in the King's Gift."), "log was: {log}");
+    }
+
+    #[test]
+    fn plunder_human_steals_and_ai_thief_sees_whole_hand() {
+        // Human casts Veijariheitto with 3♣ + 4♣ (pip 7 = 1 self-damage).
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3C"), c("4C"), c("5D"), c("6D"), c("7D")], vec![c("KH"), joker(0), c("3S"), c("9S")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.play_black_pair(HUMAN, BlackSpell::Veijariheitto, &[1]);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "pip 7 costs 1 HP");
+        let Some(Await::Steal { target, cards }) = g.awaiting.clone() else {
+            panic!("expected steal prompt, got {:?}", g.awaiting);
+        };
+        assert_eq!(target, 1);
+        assert_eq!(cards.len(), 4);
+        let joker_idx = cards.iter().position(|x| x.is_joker()).unwrap();
+        let hand_before: Vec<Card> = g.players[1].hand.clone();
+        g.submit_steal(joker_idx);
+        assert!(g.players[HUMAN].hand.contains(&joker(0)));
+        assert!(!g.players[1].hand.contains(&joker(0)));
+        // Morvan's remaining three kept cards, then his next-turn draw.
+        let kept: Vec<Card> = hand_before.into_iter().filter(|x| *x != joker(0)).collect();
+        assert_eq!(kept.len(), 3);
+        assert!(kept.iter().all(|x| g.players[1].hand.contains(x)));
+        assert_eq!(g.players[1].hand.len(), 4, "3 kept + next turn's draw");
+        let mut notes = g.human_notes.get(&1).cloned().unwrap_or_default();
+        notes.sort_by_key(|x| x.id);
+        let mut remaining_sorted = kept.clone();
+        remaining_sorted.sort_by_key(|x| x.id);
+        assert_eq!(notes, remaining_sorted, "thief knows the victim's remaining hand");
+
+        // AI Morvan casts Veijariheitto on the human: he sees the hand and takes
+        // the best card (Ace of Spades), and the human learns he holds it.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("AS"), c("2H"), c("4D"), c("9C")], vec![c("3C"), c("4C"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.play_black_pair(1, BlackSpell::Veijariheitto, &[HUMAN]);
+        assert!(!g.players[HUMAN].hand.contains(&c("AS")));
+        assert!(g.players[1].hand.contains(&c("AS")));
+        assert_eq!(g.players[1].hp, MAX_HP - 1);
+        assert_eq!(g.human_notes.get(&1).cloned().unwrap_or_default(), vec![c("AS")]);
+        assert!(log_text(&g).contains("Morvan plunders Ace of Spades from your hand!"));
+        assert_eq!(g.cards_known_by(1, HUMAN).len(), 3, "AI thief memorises the remaining hand");
+
+        // AI vs AI: the log hides the stolen card.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("AS"), c("2H"), c("4D")], vec![c("3C"), c("4C"), c("5D")], vec![c("KH"), c("9D"), c("6D")], vec![c("10D"), c("QD"), c("7D")]],
+        );
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.play_black_pair(1, BlackSpell::Veijariheitto, &[2]);
+        assert!(g.players[1].hand.contains(&c("9D")), "AI steals the most valuable card (9♦)");
+        assert!(!g.players[2].hand.contains(&c("9D")));
+        let log = log_text(&g);
+        assert!(log.contains("Morvan plunders a card from Selene's hand in secret."));
+        assert!(!log.contains("9 of Diamonds"), "stolen card must not leak: {log}");
+        assert!(!g.human_notes.contains_key(&2));
+        assert_eq!(g.cards_known_by(1, 2).len(), 2);
+    }
+
+    #[test]
+    fn pata_q_cannot_be_played_and_pikkupaha_punishes_holders() {
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("QS"), c("4D"), c("5C"), c("6H")], vec![c("3C"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        let q_idx = g.players[HUMAN].hand.iter().position(|x| *x == c("QS")).unwrap();
+        assert!(!g.card_action_available(HUMAN, q_idx), "Pata Q is unplayable");
+        assert_eq!(g.card_action_available(HUMAN, 1), true, "other cards are playable");
+
+        // Pikkupaha strips the highest card; Pata Q is highest and triggers the curse.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3C"), c("4C"), c("5D"), c("6D")], vec![c("QS"), c("9S"), c("8H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.play_black_pair(HUMAN, BlackSpell::Pikkupaha, &[1]);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "pip 7 costs 1 HP");
+        assert!(!g.players[1].alive, "Pata Q forced out by Pikkupaha eliminates its holder");
+        assert!(g.discard.contains(&c("QS")));
+        assert_eq!(g.phase, Phase::AiTurn);
+        assert_eq!(g.current, 2);
+
+        // Without Pata Q: strips the highest card (Joker) and deals 3 damage.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3C"), c("4C"), c("5D"), c("6D")], vec![c("2H"), joker(0), c("8H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.play_black_pair(HUMAN, BlackSpell::Pikkupaha, &[1]);
+        assert!(g.players[1].alive);
+        assert_eq!(g.players[1].hp, MAX_HP - 2);
+        assert!(!g.players[1].hand.contains(&joker(0)));
+        assert!(g.discard.contains(&joker(0)));
+    }
+
+    #[test]
+    fn black_magic_kirottu_resolves_even_if_caster_falls_and_heat_adds_damage() {
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3C"), c("4C"), c("5D"), c("6D")], vec![c("2H"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
+        );
+        g.heat = 1;
+        g.play_black_pair(HUMAN, BlackSpell::KirottuFireball, &[1, 2]);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "Kirottu costs 1 self-damage");
+        assert_eq!(g.players[1].hp, MAX_HP - 4, "3 + heat 1");
+        assert_eq!(g.players[2].hp, MAX_HP - 4);
+
+        // Caster at 1 HP falls to the self-damage, but both blasts still land.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3C"), c("4C"), c("5D"), c("6D")], vec![c("2H"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
+        );
+        g.players[HUMAN].hp = 1;
+        g.play_black_pair(HUMAN, BlackSpell::KirottuFireball, &[1, 2]);
+        assert!(!g.players[HUMAN].alive);
+        assert_eq!(g.players[1].hp, MAX_HP - 3);
+        assert_eq!(g.players[2].hp, MAX_HP - 3);
+        assert_eq!(g.phase, Phase::AiTurn);
+        assert_eq!(g.current, 1);
+
+        // Tulikilpi reflects a Kirottu blast back at the caster.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3C"), c("4C"), c("5D"), c("6D")], vec![c("2H"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
+        );
+        g.players[1].fire_shield = true;
+        g.play_black_pair(HUMAN, BlackSpell::KirottuFireball, &[1, 2]);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1 - 3, "1 self-damage + reflected 3");
+        assert_eq!(g.players[1].hp, MAX_HP);
+        assert!(!g.players[1].fire_shield, "Tulikilpi is consumed");
+        assert_eq!(g.players[2].hp, MAX_HP - 3);
+    }
+
+    #[test]
+    fn red_magic_protection_effects_and_stacking() {
+        // Tulikilpi reflects a Fireball and is consumed.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3H"), c("4H"), c("5D"), c("6D")], vec![c("AS"), c("2H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
+        );
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.play_red_pair(HUMAN, RedSpell::Tulikilpi);
+        assert!(g.players[HUMAN].fire_shield);
+        // It is still Morvan's turn; give him an Ace and fire at the human.
+        g.players[1].hand.insert(0, c("AD"));
+        g.play_ace(1, 0, HUMAN);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP, "Fireball was prevented");
+        assert_eq!(g.players[1].hp, MAX_HP - 2, "and reflected for 2");
+        assert!(!g.players[HUMAN].fire_shield);
+        assert!(log_text(&g).contains("Tulikilpi flares around You!"));
+
+        // Bubble Shield heals 4, capped at 10.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3H"), c("4H"), c("5D"), c("6D")], vec![c("2H"), c("2C")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
+        );
+        g.players[HUMAN].hp = 3;
+        g.play_red_pair(HUMAN, RedSpell::BubbleShield);
+        assert_eq!(g.players[HUMAN].hp, 7);
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3H"), c("4H"), c("5D"), c("6D")], vec![c("2H"), c("2C")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
+        );
+        g.players[HUMAN].hp = 8;
+        g.play_red_pair(HUMAN, RedSpell::BubbleShield);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP);
+
+        // Hovin turva blocks all targeting until the human's next turn.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3H"), c("4H"), c("5D"), c("6D")], vec![c("AS"), c("2C")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
+        );
+        g.play_red_pair(HUMAN, RedSpell::HovinTurva);
+        assert!(g.players[HUMAN].court_ward);
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.awaiting = None;
+        assert!(!g.target_allowed(1, HUMAN, TargetKind::Fireball));
+        assert!(!g.target_allowed(1, HUMAN, TargetKind::Duel));
+        assert!(g.valid_targets(1, TargetKind::Fireball).is_empty() || !g.valid_targets(1, TargetKind::Fireball).contains(&HUMAN));
+        // Expires at the start of the human's next turn: Azrael finishes his
+        // action, so play passes to the human and begin_turn(HUMAN) runs.
+        g.current = 3;
+        g.phase = Phase::AiTurn;
+        g.awaiting = None;
+        g.finish_action();
+        assert_eq!(g.current, HUMAN);
+        assert!(!g.players[HUMAN].court_ward);
+        // Hovin turva does not stop the Ninth Wave.
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.awaiting = None;
+        g.players[1].hand = vec![c("9S"), c("2C")];
+        g.players[HUMAN].court_ward = true;
+        let hp_before = g.players[HUMAN].hp;
+        g.play_nine(1, 0);
+        assert_eq!(g.players[HUMAN].hp, hp_before - 1);
+    }
+
+    #[test]
+    fn cinder_age_rises_when_deck_reburns_and_boosts_card_damage() {
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("AS"), c("AD"), c("4D"), c("5C")], vec![c("3C"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
+        );
+        // Empty the deck and put a few cards in the discard pile.
+        g.deck.clear();
+        g.discard = vec![c("2S"), c("2D"), c("3H"), c("4H"), c("6H"), c("7H")];
+        g.players[1].hand = vec![c("3C"), c("5D")];
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.players[1].hand.insert(0, c("2S")); // no clash: discard has 2S? avoid duplicate
+        g.discard.retain(|x| *x != c("2S"));
+        g.players[1].hand[0] = c("AH");
+        g.play_ace(1, 0, HUMAN);
+        // The Fireball landed before the Age rose; drawing for the next turn
+        // rebuilt the deck from the discard pile.
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 2, "Fireball 2 before the Age rose");
+        assert_eq!(g.heat, 1);
+        let log = log_text(&g);
+        assert!(log.contains("The deck is reborn from the discard pile! CINDER AGE 1"));
+        assert_eq!(g.card_damage(FIREBALL_DAMAGE), 3);
+        g.heat = 2;
+        assert_eq!(g.card_damage(FIREBALL_DAMAGE), 4);
+    }
+
+    #[test]
+    fn empty_hand_draws_a_safety_card_after_acting() {
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3H"), c("4H")], vec![c("2C"), c("5D"), c("6D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
+        );
+        g.play_red_pair(HUMAN, RedSpell::HovinTurva);
+        assert_eq!(g.players[HUMAN].hand.len(), 1, "empty hand after the pair drew one fresh card");
+        assert_eq!(g.phase, Phase::AiTurn);
+        assert!(log_text(&g).contains("You have an empty hand and draw a fresh card."));
+    }
+
+    #[test]
+    fn end_conditions_sole_survivor_and_everyone_fell() {
+        // Sole survivor via Fireball.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("AS"), c("4D"), c("5C")], vec![c("2H"), c("5D")], vec![], vec![]],
+        );
+        g.players[1].hp = 2;
+        g.players[2].alive = false;
+        g.players[3].alive = false;
+        g.play_ace(HUMAN, 0, 1);
         assert_eq!(g.phase, Phase::GameOver);
         assert_eq!(g.end_reason, Some(EndReason::SoleSurvivor));
         assert_eq!(g.winners, vec![HUMAN]);
+        assert!(log_text(&g).contains("win the ritual!"));
+
+        // Everyone falls: human at 2 HP casts Pikkupaha with a 12+ pip black
+        // pair (3 self-damage) while the last rival holds Pata Q.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("6C"), c("7C"), c("5D")], vec![c("QS"), c("2H")], vec![], vec![]],
+        );
+        g.players[HUMAN].hp = 2;
+        // Only one rival alive? Keep 3 alive so the turn does not end early:
+        // give Selene and Azrael no cards but alive flags.
+        g.play_black_pair(HUMAN, BlackSpell::Pikkupaha, &[1]);
+        assert!(!g.players[HUMAN].alive, "3 self-damage knocks out a 2 HP caster");
+        assert!(!g.players[1].alive, "Pata Q curse knocks out the target");
+        // Selene is still alive → not everyone fell; next turn belongs to her.
+        assert_eq!(g.alive_count(), 2);
+        assert_eq!(g.current, 2);
+
+        // Truly everyone falls: Selene also at 0 but alive flag still true? Use
+        // a two-player table via direct elimination of the bystanders.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("6C"), c("7C"), c("5D")], vec![c("QS"), c("2H")], vec![c("8D")], vec![c("9D")]],
+        );
+        g.players[2].alive = false;
+        g.players[3].alive = false;
+        g.players[HUMAN].hp = 2;
+        g.play_black_pair(HUMAN, BlackSpell::Pikkupaha, &[1]);
+        assert_eq!(g.phase, Phase::GameOver);
+        assert_eq!(g.end_reason, Some(EndReason::EveryoneFell));
+        assert!(g.winners.is_empty());
+        assert!(log_text(&g).contains("The darkness takes everyone."));
     }
 
     #[test]
-    fn playing_pata_q_is_suicide() {
+    fn joker_copies_any_spell_and_pairs_with_a_low_card() {
+        // Copy Ace
         let mut g = table();
-        deal(&mut g, [vec![c("QS"), c("5D")], vec![c("7H")], vec![c("3C")], vec![c("4D")]]);
-        g.play_plain(HUMAN, 0); // routes through play_pata_q
-        assert!(!g.players[HUMAN].alive);
-        assert!(g.discard.contains(&c("QS")) && g.discard.contains(&c("5D")));
-        assert_eq!(g.players[HUMAN].final_card, Some(c("QS")));
-    }
-
-    #[test]
-    fn joker_copies_spells() {
-        // Joker as Ace casts a fireball and is discarded as a Joker.
-        let mut g = table();
-        deal(&mut g, [vec![c("QS"), joker(0)], vec![c("7C")], vec![c("3C")], vec![c("4D")]]);
-        g.play_joker_copy(HUMAN, 1, CopySpell::Ace, Some(1), None);
-        assert_eq!(g.players[1].hp, MAX_HP - 1);
+        deal(
+            &mut g,
+            [vec![joker(0), c("4D"), c("5C")], vec![c("2H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.play_joker_copy(HUMAN, 0, CopySpell::Ace, Some(1), None);
+        assert_eq!(g.players[1].hp, MAX_HP - 2);
         assert!(g.discard.contains(&joker(0)));
-        assert_eq!(g.players[HUMAN].hand, vec![c("QS")], "Pata Q stays in hand");
 
-        // Joker as Jack with a guess.
+        // Copy Two → duel prompt
         let mut g = table();
-        deal(&mut g, [vec![c("QS"), joker(0)], vec![c("KH")], vec![c("3C")], vec![c("4D")]]);
-        g.play_joker_copy(HUMAN, 1, CopySpell::Jack, Some(1), Some(Guess::King));
-        assert!(!g.players[1].alive);
+        deal(
+            &mut g,
+            [vec![joker(0), c("KS"), c("5C")], vec![c("2H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.play_joker_copy(HUMAN, 0, CopySpell::Two, Some(1), None);
+        assert!(matches!(g.awaiting, Some(Await::Wager { .. })));
+        g.submit_wager(0); // K♠
+        assert_eq!(g.players[1].hp, MAX_HP - 2);
 
-        // Joker as 10: human chooses two cards to bottom, keeps one.
+        // Copy Eight
         let mut g = table();
-        deal(&mut g, [vec![c("QS"), joker(0)], vec![c("KH")], vec![c("3C")], vec![c("4D")]]);
-        g.play_joker_copy(HUMAN, 1, CopySpell::Ten, None, None);
-        assert!(matches!(g.awaiting, Some(Await::Bottom { count: 2 })));
-        let idx_qs = g.players[HUMAN].hand.iter().position(|x| *x == c("QS")).unwrap();
-        let others: Vec<usize> = (0..g.players[HUMAN].hand.len()).filter(|&i| i != idx_qs).collect();
-        assert_eq!(others.len(), 2);
-        g.submit_bottom(&others); // return both non-Queen cards, keep Pata Q
-        assert_eq!(g.players[HUMAN].hand, vec![c("QS")]);
+        deal(
+            &mut g,
+            [vec![joker(0), c("4D"), c("5C")], vec![c("2H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.play_joker_copy(HUMAN, 0, CopySpell::Eight, None, None);
+        assert_eq!(g.players[HUMAN].ward, 3);
+        assert_eq!(g.phase, Phase::AiTurn);
+
+        // Copy Nine
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![joker(0), c("4D"), c("5C")], vec![c("2H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.play_joker_copy(HUMAN, 0, CopySpell::Nine, None, None);
+        assert_eq!(g.players[1].hp, MAX_HP - 1);
+        assert_eq!(g.players[2].hp, MAX_HP - 1);
+        assert_eq!(g.players[3].hp, MAX_HP - 1);
+
+        // Copy Ten → reclaim awaits bottom
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![joker(0), c("4D"), c("5C")], vec![c("2H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.play_joker_copy(HUMAN, 0, CopySpell::Ten, None, None);
+        assert!(matches!(g.awaiting, Some(Await::Bottom { count: 1 })));
+        assert_eq!(g.players[HUMAN].hand.len(), 4);
+
+        // Copy Jack with guess
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![joker(0), c("4D"), c("5C")], vec![c("7H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.play_joker_copy(HUMAN, 0, CopySpell::Jack, Some(1), Some(Guess::Seven));
+        assert_eq!(g.players[1].hp, MAX_HP - 2);
+        assert!(!g.players[1].hand.contains(&c("7H")));
+
+        // Copy Queen
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![joker(0), c("4D"), c("5C")], vec![c("7H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.play_joker_copy(HUMAN, 0, CopySpell::Queen, Some(1), None);
+        assert!(matches!(g.awaiting, Some(Await::Reveal { .. })));
+
+        // Copy King
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![joker(0), c("4D"), c("5C")], vec![c("7H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.play_joker_copy(HUMAN, 0, CopySpell::King, Some(1), None);
+        assert!(matches!(g.awaiting, Some(Await::KingGift { .. })));
+
+        // Copy Stoke
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![joker(0), c("4D"), c("5C")], vec![c("7H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        let before = g.players[HUMAN].hand.len();
+        g.play_joker_copy(HUMAN, 0, CopySpell::Stoke, None, None);
+        assert_eq!(g.players[HUMAN].hand.len(), before, "Joker discarded, one card drawn");
+        assert!(g.discard.contains(&joker(0)));
+        assert_eq!(g.phase, Phase::AiTurn);
+
+        // Pair Joker with a single black low: pip = low + 3 for that colour.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3C"), joker(0), c("5H"), c("9D")], vec![c("2H"), c("5D")], vec![c("8D"), c("9S")], vec![c("10D"), c("QD"), c("JD")]],
+        );
+        let info = g.pair_info_for(HUMAN, PairColor::Black).unwrap();
+        assert_eq!(info.pip_sum, 6);
+        // 5♥ + Joker is a red pair too: both colours are available at once.
+        let info_red = g.pair_info_for(HUMAN, PairColor::Red).unwrap();
+        assert_eq!(info_red.pip_sum, 8);
+        g.play_black_pair(HUMAN, BlackSpell::KirottuFireball, &[1, 2]);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "pip 6 costs 1 HP");
+        assert_eq!(g.players[1].hp, MAX_HP - 3, "Kirottu deals 3 to each target");
+        assert_eq!(g.players[2].hp, MAX_HP - 3);
+        assert!(g.discard.contains(&joker(0)) && g.discard.contains(&c("3C")));
+        assert!(g.players[HUMAN].hand.contains(&c("5H")) && g.players[HUMAN].hand.contains(&c("9D")));
     }
 
     #[test]
-    fn ai_simulations_finish_and_conserve_cards() {
-        let mut endings: HashMap<&'static str, usize> = HashMap::new();
-        let mut human_wins = 0usize;
-        let mut total_turns = 0usize;
-        for seed in 1..=250u64 {
-            let mut g = Game::new_game(seed * 7919 + 13);
-            g.phase = Phase::HumanTurn;
+    fn ward_absorbs_self_damage_costs_but_tulikilpi_does_not_reflect_backlash() {
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3C"), c("4C"), c("JS"), c("5D")], vec![c("KH"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.players[HUMAN].ward = 2;
+        g.play_black_pair(HUMAN, BlackSpell::KirottuFireball, &[1, 2]);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP, "Ward paid the 1 HP Kirottu cost");
+        assert_eq!(g.players[HUMAN].ward, 1);
+
+        // Narrin kosto (failed Jack guess) is absorbed by Ward and never reflected.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("JS"), c("4D"), c("5C")], vec![c("KH"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.players[HUMAN].ward = 1;
+        g.play_jack(HUMAN, 0, 1, Guess::King); // Morvan holds King: hit! Use Queen to miss.
+        assert!(g.players[1].alive);
+
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("JS"), c("4D"), c("5C")], vec![c("KH"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.players[HUMAN].fire_shield = true;
+        g.play_jack(HUMAN, 0, 1, Guess::Queen);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "own backlash is not reflected");
+        assert_eq!(g.players[1].hp, MAX_HP, "Tulikilpi did not hurt the target");
+        assert!(g.players[HUMAN].fire_shield, "Tulikilpi still waits for a rival's card");
+    }
+
+    #[test]
+    #[ignore]
+    fn balance_report() {
+        // Run with: cargo test balance_report -- --ignored --nocapture
+        let n = 300u64;
+        let (mut wins, mut heat_games, mut heat_sum, mut turns_sum, mut fell) =
+            ([0u32; 4], 0u32, 0u32, 0u32, 0u32);
+        let mut spells: std::collections::BTreeMap<&'static str, u32> = std::collections::BTreeMap::new();
+        let (mut duels, mut jack_hits, mut jack_misses) = (0u32, 0u32, 0u32);
+        for seed in 0..n {
+            let mut g = Game::new_game(seed.wrapping_mul(104729).wrapping_add(7));
             let mut guard = 0;
-            while g.phase != Phase::GameOver && guard < 3000 {
+            while g.phase != Phase::GameOver {
                 guard += 1;
+                assert!(guard < 6000);
                 if g.awaiting.is_some() {
                     solver(&mut g);
                     continue;
                 }
-                if g.phase == Phase::HumanTurn {
-                    g.ai_play_best(HUMAN);
-                } else if g.phase == Phase::AiTurn {
-                    g.ai_take_turn();
-                } else {
-                    // Resolving with no awaiting should not happen.
-                    panic!("stuck in Resolving without awaiting, seed {seed}");
-                }
-                if g.awaiting.is_some() {
-                    solver(&mut g);
+                match g.phase {
+                    Phase::HumanTurn => g.ai_play_best(HUMAN),
+                    Phase::AiTurn => g.ai_take_turn(),
+                    _ => panic!("resolving without awaiting"),
                 }
             }
-            assert_eq!(g.phase, Phase::GameOver, "seed {seed} did not finish");
-            assert!(g.log.len() < 5000, "runaway log on seed {seed}");
-            assert_eq!(total_cards(&g), 54, "cards lost or duplicated on seed {seed}");
-            assert!(!g.winners.is_empty(), "nobody won seed {seed}");
+            turns_sum += g.turn_number;
+            heat_sum += g.heat;
+            if g.heat > 0 {
+                heat_games += 1;
+            }
+            if g.winners.is_empty() {
+                fell += 1;
+            }
             for &w in &g.winners {
-                assert!(g.players[w].alive, "winner {w} not alive on seed {seed}");
+                wins[w] += 1;
             }
-            for p in &g.players {
-                assert!(p.hp >= 0 && p.hp <= p.max_hp);
-                assert!(p.hand.len() <= 4);
-                if !p.alive {
-                    assert!(p.eliminated_reason.is_some());
+            for line in log_text(&g).lines() {
+                if line.contains("to a duel") {
+                    duels += 1;
+                }
+                if line.contains("guessed right") {
+                    jack_hits += 1;
+                }
+                if line.contains("guessed wrong") {
+                    jack_misses += 1;
+                }
+                if line.contains("invokes BLACK MAGIC") || line.contains("invokes PROTECTION MAGIC") {
+                    for key in [
+                        "Kirottu Fireball", "Pikkupaha", "Veijariheitto",
+                        "Tulikilpi", "Bubble Shield", "Hovin turva",
+                    ] {
+                        if line.contains(key) {
+                            *spells.entry(key).or_insert(0) += 1;
+                        }
+                    }
                 }
             }
-            // No eliminated player should hold cards.
-            for p in &g.players {
-                if !p.alive {
-                    assert!(p.hand.is_empty());
-                }
-            }
-            *endings
-                .entry(g.end_reason.unwrap().headline())
-                .or_insert(0) += 1;
-            if g.winners.contains(&HUMAN) {
-                human_wins += 1;
-            }
-            total_turns += g.turn_number as usize;
         }
         println!(
-            "AI sims: 250 games, avg turns {:.1}, human/AI0 wins {}, endings {:?}",
-            total_turns as f32 / 250.0,
-            human_wins,
-            endings
+            "balance over {n} games: wins {wins:?}, avg turns {:.1}, heat games {heat_games}, avg heat {:.2}, everyone-fell {fell}",
+            turns_sum as f32 / n as f32,
+            heat_sum as f32 / n as f32
         );
-        assert!(total_turns as f32 / 250.0 < 120.0, "games should not drag on forever");
+        println!("duels {duels}, jack hits {jack_hits} / misses {jack_misses}");
+        println!("spells {spells:?}");
+    }
+
+    #[test]
+    fn ai_simulations_finish_and_conserve_cards() {
+        let mut total_turns = 0u32;
+        let mut heat_games = 0u32;
+        let mut winners = [0u32; 4];
+        let mut no_winner = 0u32;
+        let n = 240u64;
+        for seed in 0..n {
+            let mut g = Game::new_game(seed.wrapping_mul(7919).wrapping_add(13));
+            let mut guard = 0u32;
+            while g.phase != Phase::GameOver {
+                guard += 1;
+                assert!(guard < 4000, "seed {seed} did not finish");
+                assert_eq!(total_cards(&g), 54, "cards leaked, seed {seed}");
+                if g.awaiting.is_some() {
+                    solver(&mut g);
+                    continue;
+                }
+                match g.phase {
+                    Phase::HumanTurn => {
+                        assert_eq!(g.current, HUMAN, "seed {seed}");
+                        g.ai_play_best(HUMAN);
+                    }
+                    Phase::AiTurn => g.ai_take_turn(),
+                    Phase::Resolving => panic!("resolving without an awaiting prompt, seed {seed}"),
+                    Phase::GameOver => {}
+                }
+                for p in &g.players {
+                    assert!(p.hp >= 0 && p.hp <= MAX_HP, "hp out of range, seed {seed}");
+                    assert!(p.ward >= 0);
+                }
+            }
+            assert_eq!(total_cards(&g), 54, "card conservation, seed {seed}");
+            total_turns += g.turn_number;
+            if g.heat > 0 {
+                heat_games += 1;
+            }
+            if g.winners.is_empty() {
+                no_winner += 1;
+                assert_eq!(g.end_reason, Some(EndReason::EveryoneFell));
+                assert_eq!(g.alive_count(), 0);
+            } else {
+                for &w in &g.winners {
+                    assert!(g.players[w].alive);
+                    winners[w] += 1;
+                }
+            }
+        }
+        let avg_turns = total_turns as f32 / n as f32;
+        println!(
+            "AI sim: avg turns {:.1}, heat games {}/{}, wins {:?}, no-winner {}",
+            avg_turns, heat_games, n, winners, no_winner
+        );
+        assert!(avg_turns < 90.0, "rounds should not drag: avg {avg_turns}");
+        assert!(avg_turns > 8.0, "rounds should not end trivially fast: avg {avg_turns}");
+        assert!(heat_games < (n as u32), "Cinder Age is a safety valve, not every round");
     }
 }

@@ -19,22 +19,30 @@ pub fn spawn_overlays(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui
             Some(Await::Reveal {
                 title,
                 subtitle,
-                card,
+                cards,
                 footer,
             }) => {
-                spawn_reveal(board, f, art, title, subtitle, *card, footer);
+                spawn_reveal(board, f, art, title, subtitle, cards, footer);
                 return;
             }
-            Some(Await::RevengeGuess { attacker }) => {
-                spawn_guess_modal(
-                    board,
-                    f,
-                    art,
-                    ui,
-                    &GuessMode::Revenge {
-                        attacker: *attacker,
-                    },
-                );
+            Some(Await::Wager {
+                opponent,
+                human_is_caster,
+                ..
+            }) => {
+                spawn_wager_modal(board, f, art, ui, *opponent, *human_is_caster);
+                return;
+            }
+            Some(Await::Steal { target, cards }) => {
+                spawn_steal_modal(board, f, art, ui, *target, cards);
+                return;
+            }
+            Some(Await::KingGift {
+                opponent,
+                human_is_caster,
+                ..
+            }) => {
+                spawn_king_gift_modal(board, f, art, ui, *opponent, *human_is_caster);
                 return;
             }
             _ => {}
@@ -47,13 +55,12 @@ pub fn spawn_overlays(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui
             Overlay::GameMenu => spawn_game_menu(board, f, ui),
             Overlay::Log { page } => spawn_log(board, f, ui, *page),
             Overlay::DiscardPile { page } => spawn_discard_pile(board, f, art, ui, *page),
-            Overlay::BlackSpells { indices } => {
-                spawn_black_spells(board, f, art, ui, *indices)
-            }
-            Overlay::RedSpells { indices } => spawn_red_spells(board, f, art, ui, *indices),
+            Overlay::BlackSpells => spawn_black_spells(board, f, art, ui),
+            Overlay::RedSpells => spawn_red_spells(board, f, art, ui),
             Overlay::JokerSpells { idx } => spawn_joker_spells(board, f, ui, *idx),
-            Overlay::Guess { mode } => spawn_guess_modal(board, f, art, ui, mode),
-            Overlay::ConfirmPataQ { idx } => spawn_confirm_pata_q(board, f, *idx),
+            Overlay::Guess { source, target } => {
+                spawn_guess_modal(board, f, art, ui, source, *target)
+            }
         }
         return;
     }
@@ -344,7 +351,7 @@ fn spawn_game_menu(board: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState) {
                 ..default()
             })
             .with_children(|h| {
-                label(h, "VELEHO 2.0", &f.heading_bold, 13.5, GOLD);
+                label(h, "VELEHO 3.0 · CINDER GAMBIT", &f.heading_bold, 13.5, GOLD);
                 label(h, "PAUSED", &f.title, 46.0, GOLD_BRIGHT);
                 label_w(
                     h,
@@ -884,14 +891,12 @@ fn spawn_pair_header(
     m: &mut ChildSpawnerCommands,
     f: &Fonts,
     art: &Art,
-    ui: &UiState,
-    indices: [usize; 2],
+    cards: [Card; 2],
     title: &str,
     kicker: &str,
     info_line: &str,
     note: &str,
 ) {
-    let hand = &ui.view().players[HUMAN].hand;
     m.spawn(Node {
         width: Val::Percent(100.0),
         flex_direction: FlexDirection::Row,
@@ -900,28 +905,25 @@ fn spawn_pair_header(
         ..default()
     })
     .with_children(|top| {
-        for idx in indices {
-            if let Some(card) = hand.get(idx).copied() {
-                top.spawn((
-                    Node {
-                        width: Val::Px(66.0),
-                        height: Val::Px(92.0),
-                        flex_shrink: 0.0,
-                        border: UiRect::all(Val::Px(2.0)),
-                        
-                        overflow: Overflow::clip(),
-                        border_radius: BorderRadius::all(Val::Px(8.0)),
-                        ..default()
-                    },
-                    BorderColor::all(GOLD_DIM),
-                    BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
-                    ImageNode {
-                        image: art.cards[card.id as usize].clone(),
-                        image_mode: NodeImageMode::Stretch,
-                        ..default()
-                    },
-                ));
-            }
+        for card in cards {
+            top.spawn((
+                Node {
+                    width: Val::Px(66.0),
+                    height: Val::Px(92.0),
+                    flex_shrink: 0.0,
+                    border: UiRect::all(Val::Px(2.0)),
+                    overflow: Overflow::clip(),
+                    border_radius: BorderRadius::all(Val::Px(8.0)),
+                    ..default()
+                },
+                BorderColor::all(GOLD_DIM),
+                BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
+                ImageNode {
+                    image: art.cards[card.id as usize].clone(),
+                    image_mode: NodeImageMode::Stretch,
+                    ..default()
+                },
+            ));
         }
         top.spawn(Node {
             flex_grow: 1.0,
@@ -939,7 +941,7 @@ fn spawn_pair_header(
                 &f.body_italic,
                 16.0,
                 Color::srgba_u8(208, 192, 164, 232),
-                790.0,
+                740.0,
                 Justify::Left,
             );
         });
@@ -1050,46 +1052,49 @@ fn spawn_black_spells(
     f: &Fonts,
     art: &Art,
     ui: &UiState,
-    indices: [usize; 2],
 ) {
     let game = ui.view();
-    let pip = game.pair_info(HUMAN).map(|p| p.pip_sum).unwrap_or(0);
+    let Some(info) = game.pair_info_for(HUMAN, PairColor::Black) else {
+        return;
+    };
+    let hand = &game.players[HUMAN].hand;
+    let cards = [hand[info.indices[0]], hand[info.indices[1]]];
+    let pip = info.pip_sum;
     let pip_cost = pip_sum_damage(pip);
     spawn_backdrop(board, 200, |b| {
-        b.spawn(modal_node(960.0, 660.0)).with_children(|m| {
+        b.spawn(modal_node(960.0, 668.0)).with_children(|m| {
             spawn_pair_header(
                 m,
                 f,
                 art,
-                ui,
-                indices,
+                cards,
                 "BLACK MAGIC",
                 "BLACK MAGIC · SPADES & CLUBS",
                 &format!(
                     "PIP SUM {}  ·  SELF-DAMAGE {} HP  ·  JOKER = 3",
                     pip, pip_cost
                 ),
-                "Self-damage applies first. The spell still resolves if you fall.",
+                "Spend these two cards on one spell. Self-damage is paid first (Ward absorbs it); the spell still resolves if you fall.",
             );
             m.spawn(Node {
                 width: Val::Percent(100.0),
                 flex_grow: 1.0,
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(9.0),
+                row_gap: Val::Px(8.0),
                 padding: UiRect::px(0.0, 0.0, 4.0, 0.0),
                 ..default()
             })
             .with_children(|list| {
                 for spell in BlackSpell::ALL {
-                    let available = game.black_spell_targets_available(HUMAN, spell);
+                    let available = game.black_spell_available(HUMAN, spell);
                     let desc = match spell {
-                        BlackSpell::Pikkupaha | BlackSpell::VeijariHeitto => format!(
-                            "{} (Pip sum {} = {} HP.)",
+                        BlackSpell::Pikkupaha | BlackSpell::Veijariheitto => format!(
+                            "{} (Pip sum {} = {} self-damage.)",
                             spell.description(),
                             pip,
                             pip_cost
                         ),
-                        _ => spell.description().to_string(),
+                        BlackSpell::KirottuFireball => spell.description().to_string(),
                     };
                     spawn_spell_option(
                         list,
@@ -1113,7 +1118,7 @@ fn spawn_black_spells(
             .with_children(|foot| {
                 label(
                     foot,
-                    "Needs a living target not behind 8 Ward or Bubble Shield.",
+                    "Targets must be living and not behind Hovin turva.",
                     &f.sans,
                     12.8,
                     MUTED,
@@ -1129,27 +1134,30 @@ fn spawn_red_spells(
     f: &Fonts,
     art: &Art,
     ui: &UiState,
-    indices: [usize; 2],
 ) {
     let game = ui.view();
+    let Some(info) = game.pair_info_for(HUMAN, PairColor::Red) else {
+        return;
+    };
+    let hand = &game.players[HUMAN].hand;
+    let cards = [hand[info.indices[0]], hand[info.indices[1]]];
     spawn_backdrop(board, 200, |b| {
-        b.spawn(modal_node(960.0, 660.0)).with_children(|m| {
+        b.spawn(modal_node(960.0, 668.0)).with_children(|m| {
             spawn_pair_header(
                 m,
                 f,
                 art,
-                ui,
-                indices,
+                cards,
                 "PROTECTION MAGIC",
                 "PROTECTION MAGIC · HEARTS & DIAMONDS",
-                "TWO RED CARDS  ·  ONE WARD",
-                "No self-damage. A ward you already hold cannot be stacked.",
+                "TWO RED 3–7 CARDS  ·  ONE SPELL  ·  NO SELF-DAMAGE",
+                "Tulikilpi and Hovin turva cannot be stacked while already active. All three spells cost only the pair.",
             );
             m.spawn(Node {
                 width: Val::Percent(100.0),
                 flex_grow: 1.0,
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(9.0),
+                row_gap: Val::Px(8.0),
                 ..default()
             })
             .with_children(|list| {
@@ -1177,7 +1185,7 @@ fn spawn_red_spells(
             .with_children(|foot| {
                 label(
                     foot,
-                    "Bubble Shield lasts the round. The others expire next turn.",
+                    "Tulikilpi and Hovin turva last until your next turn; Bubble Shield heals at once.",
                     &f.sans,
                     12.8,
                     MUTED,
@@ -1195,22 +1203,23 @@ fn spawn_joker_spells(
     idx: usize,
 ) {
     let game = ui.view();
+    let hand = &game.players[HUMAN].hand;
     spawn_backdrop(board, 200, |b| {
-        b.spawn(modal_node(960.0, 700.0)).with_children(|m| {
+        b.spawn(modal_node(960.0, 704.0)).with_children(|m| {
             m.spawn(Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(2.0),
+                row_gap: Val::Px(1.0),
                 ..default()
             })
             .with_children(|h| {
-                label(h, "MASTER VELEHO · JOKER", &f.heading_bold, 13.0, GOLD);
-                label(h, "WEAVE A SPELL", &f.title, 38.0, GOLD_BRIGHT);
+                label(h, "MASTER VELEHO · JOKER", &f.heading_bold, 12.5, GOLD);
+                label(h, "WEAVE ANY SPELL", &f.title, 36.0, GOLD_BRIGHT);
                 label_w(
                     h,
-                    "Borrows one spell. Spent as a Joker, never an Ace. A copied J or 10 follows the real card's rules.",
+                    "Play the Joker as any spell below. It is spent as a Joker. Pair options are on the card panel.",
                     &f.body_italic,
-                    15.5,
+                    15.2,
                     Color::srgba_u8(212, 196, 168, 238),
                     890.0,
                     Justify::Left,
@@ -1222,21 +1231,34 @@ fn spawn_joker_spells(
                 flex_direction: FlexDirection::Row,
                 flex_wrap: FlexWrap::Wrap,
                 align_content: AlignContent::FlexStart,
-                column_gap: Val::Px(10.0),
-                row_gap: Val::Px(9.0),
+                column_gap: Val::Px(9.0),
+                row_gap: Val::Px(7.0),
                 padding: UiRect::px(0.0, 0.0, 6.0, 0.0),
                 overflow: Overflow::clip(),
                 ..default()
             })
             .with_children(|grid| {
                 for copy in CopySpell::ALL {
-                    let available = match copy.target_kind() {
-                        None => true,
-                        Some(kind) => !game.valid_targets(HUMAN, kind).is_empty(),
+                    let available = match copy {
+                        CopySpell::Stoke
+                        | CopySpell::Eight
+                        | CopySpell::Nine
+                        | CopySpell::Ten => true,
+                        CopySpell::Two | CopySpell::King => {
+                            hand.len() >= 2
+                                && copy
+                                    .target_kind()
+                                    .map(|k| !game.valid_targets(HUMAN, k).is_empty())
+                                    .unwrap_or(false)
+                        }
+                        _ => copy
+                            .target_kind()
+                            .map(|k| !game.valid_targets(HUMAN, k).is_empty())
+                            .unwrap_or(true),
                     };
                     let name = copy.name();
                     let desc = copy_blurb(copy);
-                    let w = 438.0;
+                    let w = 294.0;
                     if available {
                         let look = ButtonLook {
                             bg: Color::srgba_u8(17, 29, 47, 246),
@@ -1253,23 +1275,23 @@ fn spawn_joker_spells(
                             &look,
                             Node {
                                 width: Val::Px(w),
-                                height: Val::Px(100.0),
+                                height: Val::Px(112.0),
                                 flex_direction: FlexDirection::Column,
                                 justify_content: JustifyContent::Center,
                                 align_items: AlignItems::FlexStart,
                                 row_gap: Val::Px(1.0),
-                                padding: UiRect::px(15.0, 15.0, 6.0, 6.0),
+                                padding: UiRect::px(12.0, 12.0, 5.0, 5.0),
                                 ..default()
                             },
                             |c| {
-                                label(c, name, &f.heading_black, 19.0, GOLD_BRIGHT);
+                                label(c, name, &f.heading_black, 16.6, GOLD_BRIGHT);
                                 label_w(
                                     c,
                                     desc,
                                     &f.sans,
-                                    12.3,
+                                    11.0,
                                     Color::srgba_u8(220, 206, 180, 236),
-                                    408.0,
+                                    270.0,
                                     Justify::Left,
                                 );
                             },
@@ -1278,14 +1300,13 @@ fn spawn_joker_spells(
                         grid.spawn((
                             Node {
                                 width: Val::Px(w),
-                                height: Val::Px(100.0),
+                                height: Val::Px(112.0),
                                 flex_direction: FlexDirection::Column,
                                 justify_content: JustifyContent::Center,
                                 align_items: AlignItems::FlexStart,
                                 row_gap: Val::Px(1.0),
-                                padding: UiRect::px(15.0, 15.0, 6.0, 6.0),
+                                padding: UiRect::px(12.0, 12.0, 5.0, 5.0),
                                 border: UiRect::all(Val::Px(1.5)),
-                                
                                 border_radius: BorderRadius::all(Val::Px(11.0)),
                                 ..default()
                             },
@@ -1293,14 +1314,14 @@ fn spawn_joker_spells(
                             BorderColor::all(Color::srgba_u8(92, 80, 66, 130)),
                         ))
                         .with_children(|c| {
-                            label(c, name, &f.heading_black, 19.0, Color::srgba_u8(150, 138, 120, 155));
+                            label(c, name, &f.heading_black, 16.6, Color::srgba_u8(150, 138, 120, 155));
                             label_w(
                                 c,
                                 "No legal target right now.",
                                 &f.sans,
-                                12.3,
+                                11.0,
                                 Color::srgba_u8(136, 124, 108, 150),
-                                408.0,
+                                270.0,
                                 Justify::Left,
                             );
                         });
@@ -1316,17 +1337,22 @@ fn spawn_joker_spells(
                 ..default()
             })
             .with_children(|foot| {
-                let other = if idx == 0 {
-                    game.players[HUMAN].hand.get(1).copied()
+                let kept: Vec<String> = hand
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != idx)
+                    .map(|(_, c)| c.name())
+                    .collect();
+                let kept_txt = if kept.is_empty() {
+                    "—".to_string()
                 } else {
-                    game.players[HUMAN].hand.first().copied()
+                    truncate_chars(&kept.join(", "), 70)
                 };
-                let partner = other.map(|c| c.name()).unwrap_or_else(|| "—".into());
                 label(
                     foot,
-                    format!("Kept safe: {}", partner),
+                    &format!("Kept in hand: {}", kept_txt),
                     &f.heading_bold,
-                    12.2,
+                    11.6,
                     MUTED,
                 );
                 small_close_button(foot, f, Action::CloseOverlay, "BACK", 126.0);
@@ -1336,85 +1362,429 @@ fn spawn_joker_spells(
 }
 
 // ---------------------------------------------------------------------------
-// GUESS PROMPTS
+// AWAY-FROM-HAND CARD PICKERS (duel wager, theft, gift)
+// ---------------------------------------------------------------------------
+fn picker_card_width(n: usize) -> f32 {
+    match n {
+        0..=4 => 136.0,
+        5 => 122.0,
+        6 => 104.0,
+        _ => 88.0,
+    }
+}
+
+fn spawn_pick_card(
+    row: &mut ChildSpawnerCommands,
+    f: &Fonts,
+    art: &Art,
+    action: Action,
+    card: Card,
+    w: f32,
+    accent: Color,
+    caption: &str,
+) {
+    let image_h = (w - 16.0) * 1.4 * 1.02;
+    let h = image_h + 48.0;
+    let look = ButtonLook {
+        bg: Color::srgba_u8(13, 20, 33, 248),
+        hover_bg: Color::srgba_u8(27, 42, 66, 250),
+        border: Color::srgba_u8(164, 124, 62, 210),
+        hover_border: accent,
+        text: BONE,
+        radius: 12.0,
+        border_w: 2.0,
+    };
+    spawn_button(
+        row,
+        action,
+        &look,
+        Node {
+            width: Val::Px(w),
+            height: Val::Px(h),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            row_gap: Val::Px(4.0),
+            padding: UiRect::px(7.0, 7.0, 6.0, 5.0),
+            flex_shrink: 0.0,
+            overflow: Overflow::clip(),
+            ..default()
+        },
+        |b| {
+            b.spawn((
+                Node {
+                    width: Val::Px(w - 16.0),
+                    height: Val::Px(image_h),
+                    flex_shrink: 0.0,
+                    border: UiRect::all(Val::Px(1.6)),
+                    border_radius: BorderRadius::all(Val::Px(7.0)),
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
+                BorderColor::all(if card.is_pata_q() {
+                    Color::srgb_u8(255, 150, 180)
+                } else {
+                    Color::srgba_u8(200, 166, 96, 200)
+                }),
+                ImageNode {
+                    image: art.cards[card.id as usize].clone(),
+                    image_mode: NodeImageMode::Stretch,
+                    ..default()
+                },
+            ));
+            label(
+                b,
+                caption,
+                &f.heading_bold,
+                if w >= 120.0 { 10.6 } else { 9.2 },
+                if card.is_pata_q() {
+                    Color::srgb_u8(255, 170, 190)
+                } else {
+                    GOLD_BRIGHT
+                },
+            );
+        },
+    );
+}
+
+fn wager_caption(card: Card) -> String {
+    if card.is_pata_q() {
+        "STR 15 · CANNOT LOSE".to_string()
+    } else {
+        format!("STR {}", card.strength())
+    }
+}
+
+fn spawn_wager_modal(
+    board: &mut ChildSpawnerCommands,
+    f: &Fonts,
+    art: &Art,
+    ui: &UiState,
+    opponent: usize,
+    human_is_caster: bool,
+) {
+    let game = ui.view();
+    let hand = &game.players[HUMAN].hand;
+    let oname = game.players[opponent].name.clone();
+    let (kicker, title) = if human_is_caster {
+        ("DUEL OF HIDDEN WAGERS", format!("YOU CHALLENGED {}", oname.to_uppercase()))
+    } else {
+        ("DUEL OF HIDDEN WAGERS", format!("{} CHALLENGES YOU", oname.to_uppercase()))
+    };
+    let n = hand.len();
+    let w = picker_card_width(n);
+    let total_w = n as f32 * w + (n.saturating_sub(1)) as f32 * 10.0;
+    let modal_w = (total_w + 120.0).clamp(760.0, 1240.0);
+    spawn_backdrop(board, 212, |b| {
+        b.spawn(modal_node(modal_w, 700.0)).with_children(|m| {
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(3.0),
+                ..default()
+            })
+            .with_children(|h| {
+                label(h, kicker, &f.heading_bold, 13.0, GOLD);
+                label(h, &title, &f.title, 38.0, GOLD_BRIGHT);
+                label_w(
+                    h,
+                    &format!(
+                        "{} has already sealed a wager face down. Choose one of your cards to wager: higher strength wins; the loser discards their wager and takes 2 fire damage. Ties do nothing.",
+                        oname
+                    ),
+                    &f.body,
+                    17.0,
+                    Color::srgba_u8(228, 214, 188, 242),
+                    modal_w - 100.0,
+                    Justify::Center,
+                );
+            });
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                column_gap: Val::Px(10.0),
+                ..default()
+            })
+            .with_children(|row| {
+                for (idx, card) in hand.iter().copied().enumerate() {
+                    let cap = wager_caption(card);
+                    spawn_pick_card(
+                        row,
+                        f,
+                        art,
+                        Action::ChooseWager(idx),
+                        card,
+                        w,
+                        CYAN,
+                        &cap,
+                    );
+                }
+            });
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(34.0),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            })
+            .with_children(|foot| {
+                label(
+                    foot,
+                    "Ace = 1 (weakest) · J = 11 · Q = 12 · K = 13 · Joker = 14 · Pata Q = 15",
+                    &f.heading_bold,
+                    12.2,
+                    MUTED,
+                );
+            });
+        });
+    });
+}
+
+fn spawn_steal_modal(
+    board: &mut ChildSpawnerCommands,
+    f: &Fonts,
+    art: &Art,
+    ui: &UiState,
+    target: usize,
+    cards: &[Card],
+) {
+    let game = ui.view();
+    let tname = game.players[target].name.clone();
+    let n = cards.len();
+    let w = picker_card_width(n);
+    let total_w = n as f32 * w + (n.saturating_sub(1)) as f32 * 10.0;
+    let modal_w = (total_w + 120.0).clamp(760.0, 1240.0);
+    spawn_backdrop(board, 212, |b| {
+        b.spawn(modal_node(modal_w, 700.0)).with_children(|m| {
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(3.0),
+                ..default()
+            })
+            .with_children(|h| {
+                label(h, "VEIJARIHEITTO · ROGUE'S HEIST", &f.heading_bold, 13.0, GOLD);
+                label(
+                    h,
+                    &format!("STEAL FROM {}'S HAND", tname.to_uppercase()),
+                    &f.title,
+                    38.0,
+                    GOLD_BRIGHT,
+                );
+                label_w(
+                    h,
+                    "The heist reveals their whole hand to you. Choose one card to take into your own hand — the rest stay with them.",
+                    &f.body,
+                    17.0,
+                    Color::srgba_u8(228, 214, 188, 242),
+                    modal_w - 100.0,
+                    Justify::Center,
+                );
+            });
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                column_gap: Val::Px(10.0),
+                ..default()
+            })
+            .with_children(|row| {
+                for (idx, card) in cards.iter().copied().enumerate() {
+                    let cap = if card.is_pata_q() {
+                        "PATA Q · CURSE RISK".to_string()
+                    } else {
+                        truncate_chars(&card.name(), 16).to_uppercase()
+                    };
+                    spawn_pick_card(
+                        row,
+                        f,
+                        art,
+                        Action::ChooseSteal(idx),
+                        card,
+                        w,
+                        CYAN,
+                        &cap,
+                    );
+                }
+            });
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(34.0),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            })
+            .with_children(|foot| {
+                label(
+                    foot,
+                    "Stealing Pata Q makes you its holder — safe, but it clogs your hand and cannot be played.",
+                    &f.sans,
+                    12.6,
+                    MUTED,
+                );
+            });
+        });
+    });
+}
+
+fn spawn_king_gift_modal(
+    board: &mut ChildSpawnerCommands,
+    f: &Fonts,
+    art: &Art,
+    ui: &UiState,
+    opponent: usize,
+    human_is_caster: bool,
+) {
+    let game = ui.view();
+    let hand = &game.players[HUMAN].hand;
+    let oname = game.players[opponent].name.clone();
+    let n = hand.len();
+    let w = picker_card_width(n);
+    let total_w = n as f32 * w + (n.saturating_sub(1)) as f32 * 10.0;
+    let modal_w = (total_w + 120.0).clamp(760.0, 1240.0);
+    let sub = if human_is_caster {
+        format!("{} has sealed one of their cards. Choose one of yours to give, and you will receive theirs in return.", oname)
+    } else {
+        format!("{} sealed a King's Gift with you and has already chosen a card. Choose one of yours to give in return.", oname)
+    };
+    spawn_backdrop(board, 212, |b| {
+        b.spawn(modal_node(modal_w, 700.0)).with_children(|m| {
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(3.0),
+                ..default()
+            })
+            .with_children(|h| {
+                label(h, "KING'S GIFT · HIDDEN SWAP", &f.heading_bold, 13.0, GOLD);
+                label(h, "CHOOSE A CARD TO GIVE", &f.title, 38.0, GOLD_BRIGHT);
+                label_w(
+                    h,
+                    &sub,
+                    &f.body,
+                    17.0,
+                    Color::srgba_u8(228, 214, 188, 242),
+                    modal_w - 100.0,
+                    Justify::Center,
+                );
+            });
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                column_gap: Val::Px(10.0),
+                ..default()
+            })
+            .with_children(|row| {
+                for (idx, card) in hand.iter().copied().enumerate() {
+                    let cap = if card.is_pata_q() {
+                        "GIVE PATA Q · DUMP THE CURSE".to_string()
+                    } else if card.is_joker() {
+                        "JOKER · STR 14".to_string()
+                    } else {
+                        format!("{} · STR {}", truncate_chars(&card.name(), 13).to_uppercase(), card.strength())
+                    };
+                    spawn_pick_card(
+                        row,
+                        f,
+                        art,
+                        Action::ChooseGift(idx),
+                        card,
+                        w,
+                        CYAN,
+                        &cap,
+                    );
+                }
+            });
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(34.0),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            })
+            .with_children(|foot| {
+                label(
+                    foot,
+                    "Giving Pata Q is safe and passes the curse. Receiving it is safe too — but you may have been handed a burden.",
+                    &f.sans,
+                    12.6,
+                    MUTED,
+                );
+            });
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// GUESS PROMPT
 // ---------------------------------------------------------------------------
 fn spawn_guess_modal(
     board: &mut ChildSpawnerCommands,
     f: &Fonts,
     art: &Art,
     ui: &UiState,
-    mode: &GuessMode,
+    source: &PlaySource,
+    target: usize,
 ) {
     let game = ui.view();
-    let (title, kicker, subtitle, subject, own_mode) = match mode {
-        GuessMode::Own { source, target } => {
-            let name = game.players[*target].name.clone();
-            let is_joker = matches!(source, PlaySource::JokerCopy { .. });
-            (
-                "JACK'S GUESS".to_string(),
-                if is_joker {
-                    "THE JOKER BORROWS JACK'S EYE"
-                } else {
-                    "JACK'S GUESS"
-                },
-                format!(
-                    "{}Name {}'s hand card. No Jacks. Guess Pata Q or Joker exactly.",
-                    if is_joker { "Joker copies Jack. " } else { "" },
-                    name
-                ),
-                *target,
-                true,
-            )
-        }
-        GuessMode::Revenge { attacker } => {
-            let name = game.players[*attacker].name.clone();
-            (
-                "NARRIN KOSTO".to_string(),
-                "THE FOOL'S REVENGE",
-                format!(
-                    "{}'s Fireball hit your Jack. Guess their last card — or skip.",
-                    name
-                ),
-                *attacker,
-                false,
-            )
-        }
+    let name = game.players[target].name.clone();
+    let is_joker = matches!(source, PlaySource::JokerCopy { .. });
+    let kicker = if is_joker {
+        "THE JOKER BORROWS JACK'S EYE"
+    } else {
+        "JACK'S GUESS · NAME A RANK"
     };
-    let seen = game.human_notes.get(&subject).copied();
+    let subtitle = format!(
+        "{}Name a card {} may hold. Hit: they discard it and take 2 fire damage. Miss: you take 1 fire damage (Narrin kosto). No Jacks; Pata Q and Joker need their own guess.",
+        if is_joker { "Joker copies Jack. " } else { "" },
+        name
+    );
+    let known = game.human_notes.get(&target).cloned().unwrap_or_default();
+    let hand_len = game.players[target].hand.len();
 
     spawn_backdrop(board, 200, |b| {
-        b.spawn(modal_node(980.0, 640.0)).with_children(|m| {
+        b.spawn(modal_node(980.0, 668.0)).with_children(|m| {
             m.spawn(Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
-                row_gap: Val::Px(4.0),
+                row_gap: Val::Px(3.0),
                 ..default()
             })
             .with_children(|h| {
-                label(h, kicker, &f.heading_bold, 13.5, GOLD);
-                label(h, &title, &f.title, 42.0, GOLD_BRIGHT);
+                label(h, kicker, &f.heading_bold, 13.0, GOLD);
+                label(h, &format!("JACK'S GUESS · {}", name.to_uppercase()), &f.title, 36.0, GOLD_BRIGHT);
                 label_w(
                     h,
                     &subtitle,
                     &f.body,
-                    17.0,
+                    16.0,
                     Color::srgba_u8(228, 214, 188, 242),
                     890.0,
                     Justify::Center,
                 );
             });
 
-            if let Some(card) = seen {
+            if !known.is_empty() {
                 m.spawn((
                     Node {
                         align_self: AlignSelf::Center,
                         flex_direction: FlexDirection::Row,
                         align_items: AlignItems::Center,
-                        column_gap: Val::Px(10.0),
-                        padding: UiRect::px(10.0, 14.0, 6.0, 6.0),
+                        column_gap: Val::Px(7.0),
+                        padding: UiRect::px(10.0, 14.0, 5.0, 5.0),
                         border: UiRect::all(Val::Px(1.5)),
-                        
                         margin: UiRect::px(0.0, 0.0, 2.0, 2.0),
                         border_radius: BorderRadius::all(Val::Px(10.0)),
                         ..default()
@@ -1423,28 +1793,32 @@ fn spawn_guess_modal(
                     BorderColor::all(Color::srgba_u8(126, 226, 255, 190)),
                 ))
                 .with_children(|chip| {
-                    chip.spawn((
-                        Node {
-                            width: Val::Px(34.0),
-                            height: Val::Px(48.0),
-                            
-                            overflow: Overflow::clip(),
-                            border_radius: BorderRadius::all(Val::Px(4.0)),
-                            ..default()
-                        },
-                        ImageNode {
-                            image: art.cards[card.id as usize].clone(),
-                            image_mode: NodeImageMode::Stretch,
-                            ..default()
-                        },
-                    ));
                     label(
                         chip,
-                        format!("SEEN · {}", card.name().to_uppercase()),
+                        format!("SEEN IN THEIR HAND ({}/{}):", known.len().min(hand_len), hand_len),
                         &f.heading_bold,
-                        13.0,
+                        11.4,
                         CYAN,
                     );
+                    for card in known.iter().take(hand_len.max(1)) {
+                        chip.spawn((
+                            Node {
+                                width: Val::Px(34.0),
+                                height: Val::Px(48.0),
+                                flex_shrink: 0.0,
+                                overflow: Overflow::clip(),
+                                border: UiRect::all(Val::Px(1.2)),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
+                                ..default()
+                            },
+                            BorderColor::all(CYAN_DIM),
+                            ImageNode {
+                                image: art.cards[card.id as usize].clone(),
+                                image_mode: NodeImageMode::Stretch,
+                                ..default()
+                            },
+                        ));
+                    }
                 });
             }
 
@@ -1457,7 +1831,7 @@ fn spawn_guess_modal(
                 align_content: AlignContent::Center,
                 column_gap: Val::Px(10.0),
                 row_gap: Val::Px(10.0),
-                padding: UiRect::px(10.0, 10.0, 6.0, 6.0),
+                padding: UiRect::px(8.0, 8.0, 4.0, 4.0),
                 ..default()
             })
             .with_children(|grid| {
@@ -1482,19 +1856,19 @@ fn spawn_guess_modal(
                         &look,
                         Node {
                             width: Val::Px(152.0),
-                            height: Val::Px(56.0),
+                            height: Val::Px(52.0),
                             ..default()
                         },
                         guess.label().to_uppercase(),
                         &f.heading_black,
-                        16.0,
+                        15.5,
                     );
                 }
             });
 
             m.spawn(Node {
                 width: Val::Percent(100.0),
-                height: Val::Px(46.0),
+                height: Val::Px(44.0),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::SpaceBetween,
@@ -1503,117 +1877,19 @@ fn spawn_guess_modal(
             .with_children(|foot| {
                 label(
                     foot,
-                    "No Jack guesses · Guess Pata Q or Joker exactly",
+                    "No Jack guesses · Guess Pata Q or Joker exactly · Pata Q discarded = curse",
                     &f.sans,
-                    12.2,
+                    12.0,
                     MUTED,
                 );
-                if own_mode {
-                    small_close_button(foot, f, Action::CancelGuess, "CANCEL", 136.0);
-                } else {
-                    text_button(
-                        foot,
-                        Action::SkipRevenge,
-                        &ButtonLook {
-                            radius: 9.0,
-                            border_w: 1.6,
-                            ..ButtonLook::ghost()
-                        },
-                        Node {
-                            width: Val::Px(170.0),
-                            height: Val::Px(38.0),
-                            ..default()
-                        },
-                        "SKIP GUESS",
-                        &f.heading_bold,
-                        14.0,
-                    );
-                }
+                small_close_button(foot, f, Action::CancelGuess, "CANCEL", 136.0);
             });
         });
     });
 }
 
 // ---------------------------------------------------------------------------
-// CONFIRM PATA Q
-// ---------------------------------------------------------------------------
-fn spawn_confirm_pata_q(board: &mut ChildSpawnerCommands, f: &Fonts, idx: usize) {
-    spawn_backdrop(board, 202, |b| {
-        b.spawn(modal_node(680.0, 420.0)).with_children(|m| {
-            m.spawn(Node {
-                width: Val::Percent(100.0),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                row_gap: Val::Px(6.0),
-                margin: UiRect::px(0.0, 0.0, 6.0, 4.0),
-                ..default()
-            })
-            .with_children(|h| {
-                label(h, "PATA Q · QUEEN OF SPADES", &f.heading_bold, 13.5, GOLD);
-                label(h, "PLAY PATA Q?", &f.title, 44.0, Color::srgb_u8(255, 122, 108));
-                label_w(
-                    h,
-                    "Playing Pata Q eliminates you at once. It is also the strongest card in the game.",
-                    &f.body_semibold,
-                    17.0,
-                    BONE,
-                    560.0,
-                    Justify::Center,
-                );
-            });
-            m.spawn(Node {
-                flex_grow: 1.0,
-                ..default()
-            });
-            m.spawn(Node {
-                width: Val::Percent(100.0),
-                height: Val::Px(50.0),
-                flex_direction: FlexDirection::Row,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                column_gap: Val::Px(14.0),
-                ..default()
-            })
-            .with_children(|r| {
-                text_button(
-                    r,
-                    Action::CloseOverlay,
-                    &ButtonLook {
-                        radius: 10.0,
-                        ..ButtonLook::primary()
-                    },
-                    Node {
-                        width: Val::Px(250.0),
-                        height: Val::Px(48.0),
-                        ..default()
-                    },
-                    "NO · KEEP IT SAFE",
-                    &f.heading_black,
-                    14.0,
-                );
-                text_button(
-                    r,
-                    Action::ConfirmPataQ(idx),
-                    &ButtonLook {
-                        radius: 10.0,
-                        ..ButtonLook::danger()
-                    },
-                    Node {
-                        width: Val::Px(250.0),
-                        height: Val::Px(48.0),
-                        ..default()
-                    },
-                    "PLAY PATA Q",
-                    &f.heading_black,
-                    14.0,
-                );
-            });
-        });
-    });
-}
-
-// ---------------------------------------------------------------------------
-// REVEAL (peek from Queen / Queen's Gaze)
+// REVEAL (Queen's Gaze — the target's whole hand)
 // ---------------------------------------------------------------------------
 fn spawn_reveal(
     board: &mut ChildSpawnerCommands,
@@ -1621,28 +1897,39 @@ fn spawn_reveal(
     art: &Art,
     title: &str,
     subtitle: &str,
-    card: Card,
+    cards: &[Card],
     footer: &str,
 ) {
+    let n = cards.len().max(1);
+    let card_w: f32 = match n {
+        1 => 150.0,
+        2 => 142.0,
+        3 => 128.0,
+        4 => 112.0,
+        5 => 98.0,
+        6 => 86.0,
+        _ => 76.0,
+    };
+    let card_h = card_w * 1.4;
     spawn_backdrop(board, 205, |b| {
-        b.spawn(modal_node(700.0, 840.0)).with_children(|m| {
+        b.spawn(modal_node(940.0, 704.0)).with_children(|m| {
             m.spawn(Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
-                row_gap: Val::Px(4.0),
+                row_gap: Val::Px(3.0),
                 ..default()
             })
             .with_children(|h| {
-                label(h, "A SECRET REVEALED", &f.heading_bold, 13.0, GOLD);
-                label(h, title, &f.title, 37.0, GOLD_BRIGHT);
+                label(h, "A SECRET REVEALED · ONLY YOU SEE THIS", &f.heading_bold, 12.5, GOLD);
+                label(h, title, &f.title, 36.0, GOLD_BRIGHT);
                 label_w(
                     h,
                     subtitle,
                     &f.body_italic,
-                    20.0,
+                    18.5,
                     BONE,
-                    590.0,
+                    800.0,
                     Justify::Center,
                 );
             });
@@ -1652,53 +1939,76 @@ fn spawn_reveal(
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
-                row_gap: Val::Px(10.0),
+                row_gap: Val::Px(12.0),
                 ..default()
             })
             .with_children(|mid| {
-                mid.spawn((
-                    Node {
-                        width: Val::Px(232.0),
-                        height: Val::Px(325.0),
-                        border: UiRect::all(Val::Px(3.0)),
-                        
-                        overflow: Overflow::clip(),
-                        border_radius: BorderRadius::all(Val::Px(16.0)),
-                        ..default()
-                    },
-                    BorderColor::all(CYAN),
-                    BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
-                ))
-                .with_children(|frame| {
-                    frame.spawn((
-                        ImageNode {
-                            image: art.cards[card.id as usize].clone(),
-                            image_mode: NodeImageMode::Stretch,
+                mid.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::FlexStart,
+                    justify_content: JustifyContent::Center,
+                    column_gap: Val::Px(10.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    for card in cards {
+                        row.spawn(Node {
+                            flex_direction: FlexDirection::Column,
+                            align_items: AlignItems::Center,
+                            row_gap: Val::Px(4.0),
+                            width: Val::Px(card_w),
                             ..default()
-                        },
-                        fill(),
-                    ));
+                        })
+                        .with_children(|col| {
+                            col.spawn((
+                                Node {
+                                    width: Val::Px(card_w),
+                                    height: Val::Px(card_h),
+                                    border: UiRect::all(Val::Px(2.4)),
+                                    overflow: Overflow::clip(),
+                                    border_radius: BorderRadius::all(Val::Px(12.0)),
+                                    ..default()
+                                },
+                                BorderColor::all(if card.is_pata_q() {
+                                    Color::srgb_u8(255, 150, 180)
+                                } else {
+                                    CYAN
+                                }),
+                                BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
+                                ImageNode {
+                                    image: art.cards[card.id as usize].clone(),
+                                    image_mode: NodeImageMode::Stretch,
+                                    ..default()
+                                },
+                            ));
+                            let caption = if card.is_pata_q() {
+                                "Pata Q · Cursed Queen".to_string()
+                            } else {
+                                truncate_chars(&card.name(), 18)
+                            };
+                            label_w(
+                                col,
+                                &caption,
+                                &f.sans_bold,
+                                if card_w >= 110.0 { 12.2 } else { 9.6 },
+                                if card.is_pata_q() {
+                                    Color::srgb_u8(255, 150, 180)
+                                } else {
+                                    BONE
+                                },
+                                card_w + 8.0,
+                                Justify::Center,
+                            );
+                        });
+                    }
                 });
-                if card.is_pata_q() {
-                    label(
-                        mid,
-                        "PATA Q · THE HIGHEST CARD",
-                        &f.heading_black,
-                        22.0,
-                        Color::srgb_u8(255, 134, 118),
-                    );
-                } else if card.is_joker() {
-                    label(mid, "MASTER VELEHO", &f.heading_black, 22.0, GOLD_BRIGHT);
-                } else {
-                    label(mid, &card.name(), &f.heading_bold, 21.5, GOLD_BRIGHT);
-                }
                 label_w(
                     mid,
                     footer,
                     &f.body,
                     16.0,
                     Color::srgba_u8(202, 186, 160, 232),
-                    540.0,
+                    700.0,
                     Justify::Center,
                 );
             });
@@ -1914,11 +2224,8 @@ fn spawn_round_summary(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, u
                     format!("You are the last wizard standing in Round {round}.")
                 }
                 _ => format!(
-                    "You hold the highest surviving hand card ({}). The other wizards take the loser's shot.",
-                    game.players[HUMAN]
-                        .final_card
-                        .map(|c| c.name())
-                        .unwrap_or_else(|| "no card".into())
+                    "You are the last wizard standing with {} HP.",
+                    game.players[HUMAN].final_hp
                 ),
             }
         }
@@ -1938,12 +2245,9 @@ fn spawn_round_summary(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, u
                 format!("{} is the last wizard standing. Your candle goes out.", game.players[w].name)
             }
             _ => format!(
-                "{} wins Round {round} with {}. The losers take a 2-HP shot.",
+                "{} is the last wizard standing with {} HP. Your candle goes out.",
                 game.players[w].name,
-                game.players[w]
-                    .final_card
-                    .map(|c| c.name())
-                    .unwrap_or_else(|| "no card".into())
+                game.players[w].final_hp.max(0)
             ),
         }
     };
@@ -2251,7 +2555,7 @@ fn spawn_match_summary(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, u
                 .max()
                 .unwrap_or(0);
             format!(
-                "You claim the best-of-five match with {} round wins (best reply: {}). The other wizards owe a shot.",
+                "You claim the best-of-five match with {} round wins (best reply: {}). The circle bows to the Wanhin Wiisain.",
                 human_wins, runner_up
             )
         }

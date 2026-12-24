@@ -20,11 +20,11 @@ use crate::ui::*;
 
 /// Global presentation tempo. Raising this lengthens every beat and keeps
 /// the pop-ups on screen a little longer so CPU turns are easy to follow.
-pub const PACE: f32 = 1.55;
+pub const PACE: f32 = 1.42;
 /// Quiet pause between two beats of the same turn.
-pub const BEAT_GAP: f32 = 0.32;
+pub const BEAT_GAP: f32 = 0.28;
 /// Short breath before the first beat of a replay begins.
-pub const OPENING_GAP: f32 = 0.30;
+pub const OPENING_GAP: f32 = 0.26;
 
 // ===========================================================================
 // Sound cues
@@ -266,12 +266,16 @@ pub struct BeatVisual {
     pub target: Option<usize>,
     /// Negative HP deltas that happened in this beat.
     pub damage: Vec<(usize, i32)>,
+    /// Positive HP deltas (healing) that happened in this beat.
+    pub heal: Vec<(usize, i32)>,
     /// Wizards who went from alive to fallen in this beat.
     pub eliminated: Vec<usize>,
-    /// Newly gained status labels, e.g. ("OCTET WARD", pid).
+    /// Newly gained status labels, e.g. ("WARD", pid).
     pub gained_status: Vec<(usize, &'static str)>,
     /// Card ids that entered the discard pile in this beat.
     pub played: Vec<u8>,
+    /// The same cards tagged with the wizard whose hand they left.
+    pub played_by: Vec<(u8, usize)>,
     pub fireball_cast: bool,
     pub guess_roll: bool,
 }
@@ -381,8 +385,8 @@ fn infer_target(text: &str, actor: Option<usize>) -> Option<usize> {
 
 fn status_labels(prev: &Player, curr: &Player) -> Vec<&'static str> {
     let mut out = Vec::new();
-    if !prev.shield_8 && curr.shield_8 {
-        out.push("OCTET WARD");
+    if curr.ward > prev.ward {
+        out.push("WARD");
     }
     if !prev.court_ward && curr.court_ward {
         out.push("HOVIN TURVA");
@@ -390,20 +394,19 @@ fn status_labels(prev: &Player, curr: &Player) -> Vec<&'static str> {
     if !prev.fire_shield && curr.fire_shield {
         out.push("TULIKILPI");
     }
-    if !prev.bubble && curr.bubble {
-        out.push("BUBBLE SHIELD");
-    }
     out
 }
 
 fn build_visual(prev: &Game, curr: &Game, text: &str) -> BeatVisual {
     let mut visual = BeatVisual::default();
 
-    // HP losses.
+    // HP losses and heals.
     for pid in 0..4 {
         let delta = curr.players[pid].hp - prev.players[pid].hp;
         if delta < 0 {
             visual.damage.push((pid, delta));
+        } else if delta > 0 {
+            visual.heal.push((pid, delta));
         }
     }
     // Eliminations (card effects can eliminate without HP loss).
@@ -441,6 +444,19 @@ fn build_visual(prev: &Game, curr: &Game, text: &str) -> BeatVisual {
             }
         }
     }
+    for card in &curr.discard {
+        if old_discard.contains(&card.id) {
+            continue;
+        }
+        let mut owner = visual.actor.unwrap_or(0);
+        for pid in 0..4 {
+            if prev.players[pid].hand.contains(card) && !curr.players[pid].hand.contains(card) {
+                owner = pid;
+                break;
+            }
+        }
+        visual.played_by.push((card.id, owner));
+    }
     visual.target = visual
         .damage
         .first()
@@ -448,9 +464,9 @@ fn build_visual(prev: &Game, curr: &Game, text: &str) -> BeatVisual {
         .or_else(|| visual.eliminated.first().copied())
         .or_else(|| infer_target(text, visual.actor));
     visual.fireball_cast = text.contains("casts Fireball at")
-        || text.contains("hurls a Fireball at")
-        || text.contains("casts Kirottu Fireball");
-    visual.guess_roll = text.contains("guesses") || text.contains("compare cards");
+        || text.contains("cast Fireball at")
+        || text.contains("hurls a Fireball at");
+    visual.guess_roll = text.contains("guess");
     visual
 }
 
@@ -472,48 +488,43 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
     let kicker: String;
 
     // Ordered from most specific to most generic.
-    if text.contains("wins the ritual") || text.starts_with("A tie at the top") {
+    if text.contains("the ritual!") || text.starts_with("A tie at the top") {
         kicker = "VICTORY".into();
         tone = BeatTone::Good;
         cue = SfxCue::Victory;
-        hold = 1.75;
+        hold = 1.7;
     } else if text.starts_with("The darkness takes everyone") {
         kicker = "NO SURVIVORS".into();
         tone = BeatTone::Danger;
         cue = SfxCue::Defeat;
-        hold = 1.6;
+        hold = 1.5;
     } else if text.starts_with("The ritual ends") {
         kicker = "THE RITUAL ENDS".into();
         tone = BeatTone::System;
         cue = SfxCue::Heavy;
-        hold = 1.2;
-    } else if text.contains("is out of the ritual") {
+        hold = 1.15;
+    } else if text.contains("reborn from the discard") {
+        kicker = "CINDER AGE".into();
+        tone = BeatTone::Danger;
+        cue = SfxCue::Heavy;
+        hold = 1.3;
+    } else if text.contains("out of the ritual") {
         kicker = "ELIMINATED".into();
         tone = BeatTone::Danger;
         cue = SfxCue::Eliminate;
-        hold = 1.45;
-    } else if text.contains("guesses") && text.contains("correct!") {
+        hold = 1.4;
+    } else if text.contains("guessed right") {
         kicker = "JACK'S GUESS · HIT".into();
         tone = BeatTone::Danger;
         cue = SfxCue::GuessHit;
-        hold = 1.1;
-    } else if text.contains("guesses") && text.contains("wrong!") {
+        hold = 1.0;
+    } else if text.contains("guessed wrong") {
         kicker = "JACK'S GUESS · MISS".into();
         tone = BeatTone::Spell;
         cue = SfxCue::GuessMiss;
         hold = 0.95;
-    } else if text.contains("plays Pata Q") {
-        kicker = "PATA Q".into();
-        tone = BeatTone::Danger;
-        cue = SfxCue::Heavy;
-        hold = 1.1;
-    } else if text.contains("surrendered Pata Q") {
-        kicker = "PATA Q SURRENDERED".into();
-        tone = BeatTone::Danger;
-        cue = SfxCue::Heavy;
-        hold = 1.15;
     } else if text.contains("Tulikilpi flares") {
-        kicker = "TULIKILPI DEFLECTS".into();
+        kicker = "TULIKILPI TURNS IT BACK".into();
         tone = BeatTone::Ward;
         cue = SfxCue::Ward;
         hold = 1.0;
@@ -521,26 +532,29 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
         if text.contains("Kirottu") {
             kicker = "BLACK MAGIC · KIROTTU FIREBALL".into();
             tone = BeatTone::Damage;
-            cue = SfxCue::Fireball;
-            hold = 0.86;
+            cue = SfxCue::Spell;
+            hold = 0.82;
         } else if text.contains("Pikkupaha") {
             kicker = "BLACK MAGIC · PIKKUPAHA".into();
             tone = BeatTone::Danger;
             cue = SfxCue::Spell;
-            hold = 0.95;
+            hold = 0.88;
         } else {
-            kicker = "BLACK MAGIC · VEIJARIHEITTO".into();
+            kicker = "BLACK MAGIC · VELJARIHEITTO".into();
             tone = BeatTone::Arcane;
             cue = SfxCue::Swap;
-            hold = 0.95;
+            hold = 0.88;
         }
     } else if text.contains("invokes PROTECTION MAGIC") {
         kicker = "PROTECTION MAGIC".into();
         tone = BeatTone::Ward;
         cue = SfxCue::Ward;
-        hold = 1.0;
-    } else if text.contains("casts Fireball at") || text.contains("hurls a Fireball at") {
-        kicker = if text.contains("Joker") {
+        hold = 0.95;
+    } else if text.contains("casts Fireball at")
+        || text.contains("cast Fireball at")
+        || text.contains("hurls a Fireball at")
+    {
+        kicker = if text.contains("Joker") || text.contains("borrowed") {
             actor_kicker("MASTER VELEHO · FIREBALL", actor)
         } else {
             actor_kicker("FIREBALL", actor)
@@ -548,53 +562,95 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
         tone = BeatTone::Damage;
         cue = SfxCue::Fireball;
         hold = 0.66;
-    } else if text.contains("Musta surma!") {
-        kicker = "MUSTA SURMA".into();
-        tone = BeatTone::Danger;
-        cue = SfxCue::Heavy;
-        hold = 1.15;
-    } else if text.contains("Wastapallo!") {
-        kicker = "WASTAPALLO".into();
-        tone = BeatTone::Danger;
-        cue = SfxCue::Heavy;
-        hold = 1.15;
-    } else if text.contains("Narrin kosto!") {
-        kicker = "NARRIN KOSTO".into();
-        tone = BeatTone::Damage;
-        cue = SfxCue::Fireball;
-        hold = 0.95;
-    } else if text.contains("Kuningattaren katse!") {
-        kicker = "KUNINGATTAREN KATSE".into();
-        tone = BeatTone::Arcane;
-        cue = SfxCue::Fireball;
-        hold = 0.95;
-    } else if text.contains("Kruunun kilpi!") {
-        kicker = "KRUUNUN KILPI".into();
+    } else if text.contains("to a duel") {
+        kicker = actor_kicker("DUEL CHALLENGE", actor);
         tone = BeatTone::Spell;
-        cue = SfxCue::Fireball;
+        cue = SfxCue::Guess;
+        hold = 0.68;
+    } else if text.contains(" wagers ") {
+        kicker = "DUEL · WAGERS REVEALED".into();
+        tone = BeatTone::Arcane;
+        cue = SfxCue::Guess;
         hold = 0.95;
-    } else if text.contains("The Fireball hits") {
-        kicker = "FIREBALL IMPACT".into();
-        tone = BeatTone::Damage;
-        cue = SfxCue::Fireball;
+    } else if text.contains("tie the duel") {
+        kicker = "DUEL · TIE".into();
+        tone = BeatTone::Spell;
+        cue = SfxCue::GuessMiss;
+        hold = 0.9;
+    } else if text.contains("the duel!") {
+        kicker = "DUEL · WON".into();
+        tone = BeatTone::Danger;
+        cue = SfxCue::GuessHit;
         hold = 0.95;
-    } else if text.contains("drinks the loser's shot") {
-        kicker = "THE LOSER'S SHOT".into();
-        tone = BeatTone::Damage;
-        cue = SfxCue::Heavy;
-        hold = 1.15;
-    } else if text.contains("Octet Ward")
-        || text.contains("Bubble Shield")
-        || text.contains("Hovin turva")
-        || text.contains("Tulikilpi crackles")
-        || text.contains("gains the Octet Ward")
-    {
-        kicker = "WARD RAISED".into();
+    } else if text.contains("Master Veleho") || text.contains("Joker as") {
+        kicker = actor_kicker("MASTER VELEHO", actor);
+        tone = BeatTone::Arcane;
+        cue = SfxCue::Joker;
+        hold = 0.95;
+    } else if text.contains("Tulikilpi") && (text.contains("raises") || text.contains("raise")) {
+        kicker = "TULIKILPI RAISED".into();
         tone = BeatTone::Ward;
         cue = SfxCue::Ward;
-        hold = 1.0;
-    } else if text.contains("fire damage") || (text.contains("takes") && text.contains("damage")) {
-        let heavy = visual.damage.iter().any(|(_, d)| -*d >= 2);
+        hold = 0.95;
+    } else if text.contains("Octet Ward") {
+        kicker = "OCTET WARD".into();
+        tone = BeatTone::Ward;
+        cue = SfxCue::Ward;
+        hold = 0.95;
+    } else if text.contains("Hovin turva") && (text.contains("raises") || text.contains("raise")) {
+        kicker = "HOVIN TURVA".into();
+        tone = BeatTone::Ward;
+        cue = SfxCue::Ward;
+        hold = 0.95;
+    } else if text.contains("Bubble Shield") && text.contains("restored") {
+        kicker = "BUBBLE SHIELD".into();
+        tone = BeatTone::Good;
+        cue = SfxCue::Ward;
+        hold = 0.95;
+    } else if text.contains("Ninth Wave") && text.contains("unleash") {
+        kicker = actor_kicker("NINTH WAVE", actor);
+        tone = BeatTone::Damage;
+        cue = SfxCue::Spell;
+        hold = 0.8;
+    } else if text.contains("Ninth Wave") && text.contains("fire damage") {
+        kicker = "NINTH WAVE".into();
+        tone = BeatTone::Damage;
+        cue = SfxCue::Damage;
+        hold = 0.82;
+    } else if text.contains("King's Gift")
+        && !text.contains("seals")
+        && (text.contains("exchange") || text.contains("gives") || text.contains("give"))
+    {
+        kicker = "KING'S GIFT".into();
+        tone = BeatTone::Arcane;
+        cue = SfxCue::Swap;
+        hold = 0.95;
+    } else if text.contains("plunder") {
+        kicker = actor_kicker("ROGUE'S HEIST", actor);
+        tone = BeatTone::Arcane;
+        cue = SfxCue::Swap;
+        hold = 0.95;
+    } else if (text.contains("gives up") || text.contains("give up")) && text.contains("Pikkupaha") {
+        kicker = "PIKKUPAHA · STRIPPED".into();
+        tone = BeatTone::Danger;
+        cue = SfxCue::GuessHit;
+        hold = 0.9;
+    } else if text.contains("secretly studies")
+        || text.contains("You study")
+        || text.contains("peers at")
+        || text.contains("peer at")
+    {
+        kicker = actor_kicker("QUEEN'S GAZE", actor);
+        tone = BeatTone::Arcane;
+        cue = SfxCue::Peek;
+        hold = 0.95;
+    } else if text.contains("Narrin kosto") && text.contains("fire damage") {
+        kicker = "NARRIN KOSTO".into();
+        tone = BeatTone::Damage;
+        cue = SfxCue::Damage;
+        hold = 0.85;
+    } else if text.contains("fire damage") {
+        let heavy = visual.damage.iter().any(|(_, d)| -*d >= 3);
         kicker = if text.contains("Tulikilpi") {
             "TULIKILPI BACKLASH".into()
         } else {
@@ -602,74 +658,55 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
         };
         tone = if heavy { BeatTone::Danger } else { BeatTone::Damage };
         cue = if heavy { SfxCue::Heavy } else { SfxCue::Damage };
-        hold = if heavy { 1.1 } else { 0.95 };
-    } else if text.contains("plays Joker") || text.contains("The Joker mimics") {
-        kicker = actor_kicker("MASTER VELEHO", actor);
+        hold = if heavy { 1.05 } else { 0.9 };
+    } else if text.contains("Ward absorbs") {
+        kicker = "WARD ABSORBS".into();
+        tone = BeatTone::Ward;
+        cue = SfxCue::Ward;
+        hold = 0.78;
+    } else if text.contains("stokes the flames") || text.contains("stoke the flames") {
+        kicker = actor_kicker("STOKE", actor);
+        tone = BeatTone::Draw;
+        cue = SfxCue::Draw;
+        hold = 0.72;
+    } else if text.contains("Reclaim")
+        || text.contains("reclaim")
+        || text.contains("borrowed Stoke")
+    {
+        kicker = actor_kicker("RECLAIM", actor);
+        tone = BeatTone::Draw;
+        cue = SfxCue::Draw;
+        hold = 0.72;
+    } else if text.contains("bottom of the deck") {
+        kicker = actor_kicker("RECLAIM · RETURN", actor);
         tone = BeatTone::Arcane;
-        cue = SfxCue::Joker;
-        hold = 1.0;
-    } else if text.contains("secretly studies") || text.contains("peers at") || text.contains("glimpses") {
-        kicker = actor_kicker("QUEEN'S GAZE", actor);
-        tone = BeatTone::Arcane;
-        cue = SfxCue::Peek;
-        hold = 0.95;
-    } else if text.contains("Veijariheitto!") || text.contains("swap hand cards") || text.contains("secretly hands a card") {
-        kicker = actor_kicker("ROGUE'S SWITCH", actor);
-        tone = BeatTone::Arcane;
-        cue = SfxCue::Swap;
-        hold = 0.9;
-    } else if text.contains("Pikkupaha strikes") {
-        kicker = "PIKKUPAHA".into();
-        tone = BeatTone::Danger;
-        cue = SfxCue::Heavy;
-        hold = 1.05;
-    } else if text.contains("compare cards") || text.contains("compare hand cards") {
-        if text.contains("lower than") {
-            kicker = "CARD COMPARISON".into();
-            tone = BeatTone::Danger;
-            cue = SfxCue::GuessHit;
-            hold = 1.1;
-        } else {
-            kicker = "CARD COMPARISON".into();
-            tone = BeatTone::Spell;
-            cue = SfxCue::GuessMiss;
-            hold = 0.95;
-        }
-    } else if text.contains("plays ") {
-        kicker = actor_kicker("PLAYS", actor);
-        tone = BeatTone::Play;
-        cue = SfxCue::CardPlay;
-        hold = 0.92;
-    } else if text.contains("draws a card")
-        || text.contains("draws a fresh card")
-        || text.contains("draws a replacement card")
-        || text.contains("from the Ten's boon")
+        cue = SfxCue::Shuffle;
+        hold = 0.78;
+    } else if text.contains("draw a card")
+        || text.contains("draws a card")
+        || text.contains("draw a replacement")
+        || text.contains("draws a replacement")
+        || text.contains("draw a fresh card")
     {
         kicker = actor_kicker("DRAW", actor);
         tone = BeatTone::Draw;
         cue = SfxCue::Draw;
-        hold = 0.56;
-    } else if text.contains("bottom of the deck") {
-        kicker = "TEN'S RETURN".into();
-        tone = BeatTone::Arcane;
-        cue = SfxCue::Shuffle;
-        hold = 0.85;
-    } else if text.contains("shuffled back") || text.contains("scatters") || text.contains("have been played") {
-        kicker = "RESHUFFLE".into();
-        tone = BeatTone::System;
-        cue = SfxCue::Shuffle;
-        hold = 0.85;
-    } else if text.contains("has no safe legal play") || text.contains("decline the vengeful guess") {
-        kicker = actor_kicker("PASS", actor);
-        tone = BeatTone::Neutral;
-        cue = SfxCue::Deny;
-        hold = 0.65;
+        hold = 0.54;
     } else if text.contains("fades") {
         kicker = "WARD FADES".into();
         tone = BeatTone::Neutral;
         cue = SfxCue::TurnStart;
-        cue_delay = 0.0;
-        hold = 0.5;
+        hold = 0.48;
+    } else if text.contains("no legal play") {
+        kicker = actor_kicker("PASS", actor);
+        tone = BeatTone::Neutral;
+        cue = SfxCue::Deny;
+        hold = 0.62;
+    } else if text.contains("plays ") || text.contains("play ") {
+        kicker = actor_kicker("PLAYS", actor);
+        tone = BeatTone::Play;
+        cue = SfxCue::CardPlay;
+        hold = 0.86;
     } else {
         let (k, t, c, h) = match log.kind {
             LogKind::Info => ("OMEN", BeatTone::Draw, SfxCue::Draw, 0.62),
@@ -687,13 +724,12 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
 
     // Fine-tune timing from what actually happened in this beat.
     if !visual.eliminated.is_empty() && cue != SfxCue::Eliminate && cue != SfxCue::Victory && cue != SfxCue::Defeat {
-        hold = hold.max(1.1);
+        hold = hold.max(1.05);
     }
-    if visual.played.is_empty() && visual.fireball_cast && actor == visual.target {
-        cue_delay = 0.0;
-    }
-    // Slow the whole rhythm down a notch: +28% per beat, with a sane floor.
-    hold = (hold * PACE).max(0.78);
+    hold = (hold * PACE).max(0.72);
+
+    let _ = cue_delay;
+    cue_delay = 0.0;
 
     Beat {
         text,
@@ -748,7 +784,7 @@ pub enum FxRequest {
         tone: BeatTone,
         style: PopupStyle,
     },
-    /// A scrolling toast card in the three-slot feed near the top of the board.
+    /// A floating toast card in the right-side feed.
     Toast {
         delay: f32,
         kicker: String,
@@ -955,7 +991,7 @@ pub fn sync_visuals(ui: &mut UiState) {
     ui.pending_fx.clear();
     ui.pending_sounds.clear();
     ui.ai_pending_serial = None;
-    ui.ai_timer = 1.2;
+    ui.ai_timer = 1.0;
     ui.ai_wait_fx = 0.0;
     for pid in 0..4 {
         ui.hp_display[pid] = ui.game.players[pid].hp as f32;
@@ -1027,7 +1063,7 @@ fn finish_ai_presentation(ui: &mut UiState) {
     ui.shown_game = None;
     ui.presentation.clear();
     ui.ai_pending_serial = None;
-    ui.ai_timer = 1.2;
+    ui.ai_timer = 1.0;
     ui.dirty = true;
 
     if ui.game.phase == Phase::HumanTurn && ui.game.awaiting.is_none() {
@@ -1121,15 +1157,13 @@ fn render_beat_fx(
         }
     }
 
-    // Public cards that were played fly from the actor to the discard pile.
-    if let Some(actor) = visual.actor {
-        for (i, card_id) in visual.played.iter().enumerate() {
-            ui.pending_fx.push(FxRequest::CardFly {
-                delay: base_delay + 0.03 + i as f32 * 0.10,
-                card_id: *card_id,
-                actor,
-            });
-        }
+    // Public cards that were played fly from their owner's hand to the discard pile.
+    for (i, (card_id, owner)) in visual.played_by.iter().take(4).enumerate() {
+        ui.pending_fx.push(FxRequest::CardFly {
+            delay: base_delay + 0.03 + i as f32 * 0.10,
+            card_id: *card_id,
+            actor: *owner,
+        });
     }
 
     // A fireball hurtles toward its target before the damage beat lands.
@@ -1149,10 +1183,28 @@ fn render_beat_fx(
         }
     }
 
+    // Healing numbers and soothing rings.
+    for (pid, delta) in &visual.heal {
+        ui.pending_fx.push(FxRequest::Float {
+            delay: base_delay + 0.06,
+            pid: *pid,
+            text: format!("+{} HP", delta),
+            color: Color::srgb_u8(140, 238, 160),
+            big: *delta >= 4,
+            life: 1.55,
+        });
+        ui.pending_fx.push(FxRequest::Burst {
+            delay: base_delay + 0.06,
+            pid: *pid,
+            color: Color::srgb_u8(120, 228, 150),
+            radius: 118.0,
+        });
+    }
+
     // Floating damage numbers, impact rings and screen tints.
     for (pid, delta) in &visual.damage {
         let amount = -*delta;
-        let heavy = amount >= 2;
+        let heavy = amount >= 3;
         let color = if *pid == HUMAN {
             Color::srgb_u8(255, 146, 126)
         } else {
@@ -1260,7 +1312,6 @@ fn render_beat_fx(
 fn accent_for_ward(label: &str) -> Color {
     match label {
         "TULIKILPI" => Color::srgb_u8(255, 146, 76),
-        "BUBBLE SHIELD" => Color::srgb_u8(118, 200, 255),
         "HOVIN TURVA" => Color::srgb_u8(170, 150, 255),
         _ => Color::srgb_u8(138, 232, 250),
     }
@@ -2139,21 +2190,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn beats_capture_play_damage_and_elimination() {
-        // Morvan: A♠ + 3♣, Selene: 4♦ (dies to guessed Jack or fireball? use Ace on low HP)
+    fn beats_capture_cast_damage_and_elimination() {
+        // Morvan: A♠ + 3♣... ; Selene at 2 HP dies to a 2-damage Fireball.
         let mut g = Game::new_game(11);
         for p in &mut g.players {
             p.hand.clear();
             p.alive = true;
             p.hp = MAX_HP;
+            p.ward = 0;
+            p.fire_shield = false;
+            p.court_ward = false;
         }
+        g.heat = 0;
         g.current = 1;
         g.phase = Phase::AiTurn;
-        g.players[1].hand = vec![Card::from_id(0), Card::from_id(41)]; // A♠, 3♣
-        g.players[2].hand = vec![Card::from_id(29)]; // 4♦
-        g.players[2].hp = 1;
+        g.players[1].hand = vec![Card::from_id(0), Card::from_id(41), Card::from_id(4), Card::from_id(18)]; // A♠, 3♣...
+        g.players[2].hand = vec![Card::from_id(29), Card::from_id(28), Card::from_id(16)]; // 4♦...
+        g.players[2].hp = 2;
         g.discard.clear();
         g.awaiting = None;
+        g.log.clear();
         let before = g.clone();
         let start = before.log.len();
         g.begin_log_capture();
@@ -2177,12 +2233,12 @@ mod tests {
             .iter()
             .find(|b| b.text.contains("fire damage"))
             .expect("damage beat");
-        assert_eq!(dmg.visual.damage, vec![(2, -1)]);
+        assert_eq!(dmg.visual.damage, vec![(2, -2)]);
         assert!(dmg.visual.eliminated.is_empty(), "the knockout is its own beat");
 
         let out = beats
             .iter()
-            .find(|b| b.text.contains("is out of the ritual"))
+            .find(|b| b.text.contains("out of the ritual"))
             .expect("elimination beat");
         assert_eq!(out.visual.eliminated, vec![2]);
         assert_eq!(out.cue, SfxCue::Eliminate);
@@ -2190,12 +2246,53 @@ mod tests {
     }
 
     #[test]
+    fn duel_and_heal_beats_classify() {
+        // Human 2♥ + K♠ vs Morvan 3♣: duel reveal, win, damage, then Morvan's
+        // turn draw beat; and separately a Bubble Shield heal beat.
+        let mut ui = UiState::default();
+        ui.start_new_game();
+        ui.game.players[HUMAN].hand = vec![Card::from_id(14), Card::from_id(12), Card::from_id(29), Card::from_id(5)];
+        ui.game.players[1].hand = vec![Card::from_id(41), Card::from_id(16), Card::from_id(18), Card::from_id(19)];
+        ui.game.players[2].hand = vec![Card::from_id(33), Card::from_id(34)];
+        ui.game.players[3].hand = vec![Card::from_id(48), Card::from_id(49)];
+        ui.game.discard.clear();
+        ui.game.awaiting = None;
+        ui.selected_card = Some(0);
+        dispatch_action(&mut ui, Action::TargetPlayer(1));
+        assert!(matches!(ui.game.awaiting, Some(Await::Wager { .. })));
+        assert!(ui.pending_sounds.iter().any(|(c, _)| *c == SfxCue::Guess), "duel challenge sound");
+        let hand: Vec<Card> = ui.game.players[HUMAN].hand.clone();
+        let k_idx = hand.iter().position(|c| c.id == 12).unwrap();
+        ui.pending_sounds.clear();
+        dispatch_action(&mut ui, Action::ChooseWager(k_idx));
+        assert_eq!(ui.game.players[1].hp, MAX_HP - 2);
+        assert!(ui.pending_sounds.iter().any(|(c, _)| *c == SfxCue::GuessHit), "duel win sound");
+        assert!(ui.pending_sounds.iter().any(|(c, _)| *c == SfxCue::Damage), "duel damage sound");
+        let toast_texts: Vec<String> = ui
+            .pending_fx
+            .iter()
+            .filter_map(|f| match f {
+                FxRequest::Toast { kicker, .. } => Some(kicker.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(toast_texts.iter().any(|k| k.contains("WAGERS REVEALED")), "{toast_texts:?}");
+        assert!(toast_texts.iter().any(|k| k.contains("DUEL · WON")), "{toast_texts:?}");
+        assert!(toast_texts.iter().any(|k| k.contains("FIRE DAMAGE")), "{toast_texts:?}");
+        assert!(!ui.is_presenting());
+        assert!(ui.game.log_snapshots.is_none(), "capture buffer must not leak");
+    }
+
+    #[test]
     fn human_dispatch_schedules_sounds_and_leaves_no_snapshot_buffers() {
         let mut ui = UiState::default();
         ui.start_new_game();
-        ui.game.players[HUMAN].hand = vec![Card::from_id(0), Card::from_id(41)]; // A♠, 3♣
-        ui.game.players[1].hand = vec![Card::from_id(25)]; // K♥
+        ui.game.players[HUMAN].hand = vec![Card::from_id(0), Card::from_id(41), Card::from_id(29), Card::from_id(4)];
+        ui.game.players[1].hand = vec![Card::from_id(25), Card::from_id(19), Card::from_id(16)];
+        ui.game.players[2].hand = vec![Card::from_id(33), Card::from_id(34)];
+        ui.game.players[3].hand = vec![Card::from_id(48), Card::from_id(49)];
         ui.game.discard.clear();
+        ui.game.awaiting = None;
         ui.overlay = None;
         ui.selected_card = Some(0);
         dispatch_action(&mut ui, Action::TargetPlayer(1));
@@ -2203,7 +2300,7 @@ mod tests {
         assert!(ui.pending_sounds.iter().any(|(c, _)| *c == SfxCue::Fireball));
         assert!(ui.pending_sounds.iter().any(|(c, _)| *c == SfxCue::Damage));
         assert!(!ui.is_presenting());
-        assert!(ui.game.players[1].hp == MAX_HP - 1);
+        assert!(ui.game.players[1].hp == MAX_HP - 2);
     }
 
     #[test]
@@ -2211,8 +2308,8 @@ mod tests {
         let mut ui = UiState::default();
         ui.start_new_game();
         ui.screen = Screen::Game;
-        // Make sure Morvan has a simple playable card.
-        ui.game.players[1].hand = vec![Card::from_id(41), Card::from_id(4)]; // 3♣, 5♠
+        // Make sure Morvan has a simple playable hand.
+        ui.game.players[1].hand = vec![Card::from_id(41), Card::from_id(4), Card::from_id(33), Card::from_id(20)];
         ui.game.current = 1;
         ui.game.phase = Phase::AiTurn;
         ui.game.awaiting = None;
@@ -2244,7 +2341,7 @@ mod tests {
         let mut ui = UiState::default();
         ui.start_new_game();
         ui.screen = Screen::Game;
-        ui.game.players[1].hand = vec![Card::from_id(41), Card::from_id(4)]; // 3♣, 5♠
+        ui.game.players[1].hand = vec![Card::from_id(41), Card::from_id(4), Card::from_id(33), Card::from_id(20)];
         ui.game.current = 1;
         ui.game.phase = Phase::AiTurn;
         ui.game.awaiting = None;
