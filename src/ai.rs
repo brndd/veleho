@@ -1,10 +1,12 @@
 //! Heuristic AI for the three CPU wizards in VELEHO 3.0.
 //!
 //! The AI only uses public information plus cards it has genuinely seen and
-//! remembers (Queen's Gaze, duel wagers, King's Gifts, plunder, peeks). It
-//! weighs every legal play against a common value scale (damage, self-harm,
-//! wards, information, card advantage) and solves the simultaneous duel
-//! wager subgame with a simple mixed-strategy opponent model.
+//! remembers (Queen's Gaze, King's Ransom, duel wagers, King's Gifts, plunder).
+//! It weighs every legal play — including all eleven playable court cards —
+//! against a common value scale (damage, self-harm, wards, information, card
+//! advantage) and solves the simultaneous duel wager and gift subgames with a
+//! simple mixed-strategy opponent model. Queen's Command targets pick the
+//! lesser of yielding their highest card and taking the fire damage.
 #![allow(dead_code)]
 
 use std::collections::HashSet;
@@ -19,12 +21,31 @@ enum AiMove {
     Ten(usize),
     Ace(usize, usize),
     Two(usize, usize),
-    Jack(usize, usize, Guess),
-    Queen(usize, usize),
-    King(usize, usize),
-    JokerCopy(usize, CopySpell, Option<usize>, Option<Guess>),
+    JokerCopy(usize, CopySpell, Option<usize>),
     BlackPair(BlackSpell, Vec<usize>),
     RedPair(RedSpell),
+    /// J♠ · Jack's Guess
+    Guess(usize, usize, Guess),
+    /// J♥ · Jack's Vow
+    Vow(usize),
+    /// J♦ · Jack's Windfall
+    Windfall(usize),
+    /// J♣ · Jack's Shakedown
+    Shakedown(usize, usize),
+    /// Q♥ · Queen's Mercy
+    Mercy(usize),
+    /// Q♦ · Queen's Gaze
+    Gaze(usize, usize),
+    /// Q♣ · Queen's Command
+    Command(usize, usize),
+    /// K♠ · King's Hex
+    Hex(usize, usize),
+    /// K♥ · King's Gift
+    Gift(usize, usize),
+    /// K♦ · King's Ransom
+    Ransom(usize, usize),
+    /// K♣ · King's Standard
+    Standard(usize),
 }
 
 /// Intrinsic value of holding a card (used for gifting, bottoming, stoking,
@@ -34,6 +55,21 @@ fn keep_value(card: Card) -> f32 {
         30.0
     } else if card.is_joker() {
         94.0
+    } else if let Some(court) = card.court() {
+        match court {
+            CourtCard::JackOfSpades => 52.0,
+            CourtCard::QueenOfSpades => 30.0,
+            CourtCard::KingOfSpades => 58.0,
+            CourtCard::JackOfHearts => 64.0,
+            CourtCard::QueenOfHearts => 54.0,
+            CourtCard::KingOfHearts => 44.0,
+            CourtCard::JackOfDiamonds => 74.0,
+            CourtCard::QueenOfDiamonds => 50.0,
+            CourtCard::KingOfDiamonds => 68.0,
+            CourtCard::JackOfClubs => 52.0,
+            CourtCard::QueenOfClubs => 68.0,
+            CourtCard::KingOfClubs => 76.0,
+        }
     } else {
         match card.rank {
             Rank::Ace => 70.0,
@@ -46,10 +82,7 @@ fn keep_value(card: Card) -> f32 {
             Rank::Eight => 56.0,
             Rank::Nine => 58.0,
             Rank::Ten => 72.0,
-            Rank::Jack => 50.0,
-            Rank::Queen => 54.0,
-            Rank::King => 42.0,
-            Rank::Joker => 94.0,
+            Rank::Jack | Rank::Queen | Rank::King | Rank::Joker => 50.0,
         }
     }
 }
@@ -134,20 +167,33 @@ impl Game {
 
     fn persona_bias(persona: AiPersona, mv: &AiMove) -> f32 {
         match (persona, mv) {
+            // Ember: fire, pressure and clubs.
             (AiPersona::Ember, AiMove::Ace(..)) => 7.0,
             (AiPersona::Ember, AiMove::BlackPair(BlackSpell::CursedFireball, _)) => 7.0,
             (AiPersona::Ember, AiMove::BlackPair(BlackSpell::LesserEvil, _)) => 4.0,
             (AiPersona::Ember, AiMove::Two(..)) => 6.0,
-            (AiPersona::Ember, AiMove::Queen(..)) => -2.0,
+            (AiPersona::Ember, AiMove::Shakedown(..)) => 5.0,
+            (AiPersona::Ember, AiMove::Standard(..)) => 6.0,
+            (AiPersona::Ember, AiMove::Command(..)) => 3.0,
+            (AiPersona::Ember, AiMove::Gaze(..)) => -2.0,
+            (AiPersona::Ember, AiMove::Mercy(..)) => -1.5,
             (AiPersona::Ember, AiMove::RedPair(RedSpell::MendingBubble)) => -2.0,
-            (AiPersona::Moon, AiMove::Queen(..)) => 6.0,
+            // Moon: healing, wards and knowledge.
+            (AiPersona::Moon, AiMove::Vow(..)) => 2.5,
+            (AiPersona::Moon, AiMove::Mercy(..)) => 2.0,
+            (AiPersona::Moon, AiMove::Gaze(..)) => 2.5,
+            (AiPersona::Moon, AiMove::Gift(..)) => 1.0,
             (AiPersona::Moon, AiMove::BlackPair(BlackSpell::CursedFireball, _)) => -4.0,
-            (AiPersona::Moon, AiMove::RedPair(RedSpell::FireShield)) => 5.0,
-            (AiPersona::Moon, AiMove::RedPair(RedSpell::MendingBubble)) => 5.0,
-            (AiPersona::Moon, AiMove::RedPair(RedSpell::CourtWard)) => 4.0,
-            (AiPersona::Moon, AiMove::Eight(..)) => 3.0,
+            (AiPersona::Moon, AiMove::RedPair(RedSpell::FireShield)) => 2.5,
+            (AiPersona::Moon, AiMove::RedPair(RedSpell::MendingBubble)) => 2.5,
+            (AiPersona::Moon, AiMove::RedPair(RedSpell::CourtWard)) => 2.0,
+            (AiPersona::Moon, AiMove::Eight(..)) => 1.5,
+            // Veil: chaos, tricks and curses.
             (AiPersona::Veil, AiMove::JokerCopy(..)) => 4.0,
-            (AiPersona::Veil, AiMove::King(..)) => 3.0,
+            (AiPersona::Veil, AiMove::Hex(..)) => 6.0,
+            (AiPersona::Veil, AiMove::Command(..)) => 4.0,
+            (AiPersona::Veil, AiMove::Ransom(..)) => 4.0,
+            (AiPersona::Veil, AiMove::Gift(..)) => 3.0,
             (AiPersona::Veil, AiMove::Two(..)) => 3.0,
             (AiPersona::Veil, AiMove::BlackPair(BlackSpell::RoguesHeist, _)) => 4.0,
             _ => 0.0,
@@ -511,8 +557,9 @@ impl Game {
                     Guess::Ace => 42.0,
                     Guess::Ten => 42.0,
                     Guess::Two => 38.0,
-                    Guess::Nine | Guess::Eight | Guess::Queen => 32.0,
-                    Guess::King => 26.0,
+                    Guess::King => 56.0,
+                    Guess::Queen => 52.0,
+                    Guess::Nine | Guess::Eight => 34.0,
                     Guess::Seven | Guess::Six | Guess::Five | Guess::Four | Guess::Three => 20.0,
                     Guess::CursedQueen => 0.0,
                 };
@@ -631,6 +678,187 @@ impl Game {
             score = 4.0;
         }
         score
+    }
+
+    // ---- unique court card scoring ------------------------------------------
+
+    /// Would a CPU target of Queen's Command rather take the damage than
+    /// discard their highest card? `incoming` is the card-scaled damage before
+    /// any King's Hex bonus. Fire Shield and Cursed Queen always favor taking
+    /// the hit (Fire Shield reflects it; Cursed Queen must never be discarded).
+    fn command_target_takes_damage(&self, target: usize, incoming: i32) -> bool {
+        let Some(highest) = highest_card_in(&self.players[target].hand) else {
+            return true;
+        };
+        if highest.is_cursed_queen() || self.players[target].fire_shield {
+            return true;
+        }
+        let mut dmg = incoming;
+        if self.hex.map(|h| h.target == target).unwrap_or(false) {
+            dmg += HEX_BONUS;
+        }
+        self.self_harm_cost(target, dmg) <= keep_value(highest) + 4.0
+    }
+
+    /// CPU choice when targeted by Queen's Command.
+    pub(crate) fn ai_choose_command_take_damage(
+        &self,
+        target: usize,
+        _caster: usize,
+        damage: i32,
+    ) -> bool {
+        self.command_target_takes_damage(target, damage)
+    }
+
+    fn score_command(&self, pid: usize, target: usize) -> f32 {
+        let incoming = self.card_damage(COMMAND_DAMAGE);
+        let hexed = self.hex.map(|h| h.target == target).unwrap_or(false);
+        let effective = incoming + if hexed { HEX_BONUS } else { 0 };
+        let dmg_pay = self.damage_payoff(pid, target, effective);
+        if self.players[target].hand.is_empty() {
+            return dmg_pay + 6.0;
+        }
+        if hand_fully_known(self, pid, target) {
+            let known = self.ai_known(pid, target);
+            let Some(highest) = highest_card_in(&known) else {
+                return dmg_pay + 6.0;
+            };
+            if self.command_target_takes_damage(target, incoming) {
+                // A Cursed Queen holder will always take the hit; the extra
+                // damage is safe and does not risk the curse.
+                dmg_pay + 6.0 + if highest.is_cursed_queen() { 4.0 } else { 0.0 }
+            } else {
+                keep_value(highest) + 8.0
+            }
+        } else {
+            // Unknown hand: usually a healthy target prefers 2 damage to
+            // losing a champion. A Fire Shield target certainly takes the hit
+            // (and reflects it), which damage_payoff already prices in.
+            let p_take = if self.players[target].fire_shield {
+                1.0
+            } else {
+                0.58
+            };
+            p_take * (dmg_pay + 6.0) + (1.0 - p_take) * 48.0
+        }
+    }
+
+    fn score_shakedown(&self, pid: usize, target: usize) -> f32 {
+        let dmg = self.card_damage(SHAKEDOWN_DAMAGE);
+        let dmg_pay = self.damage_payoff(pid, target, dmg);
+        if hand_fully_known(self, pid, target) {
+            let known = self.ai_known(pid, target);
+            match lowest_card_in(&known) {
+                Some(low) if low.is_cursed_queen() => 185.0,
+                Some(low) => dmg_pay + keep_value(low) + 7.0,
+                None => dmg_pay,
+            }
+        } else {
+            dmg_pay + 25.0
+        }
+    }
+
+    fn score_vow(&self, pid: usize) -> f32 {
+        let p = &self.players[pid];
+        let heal = VOW_HEAL.min(p.max_hp - p.hp).max(0);
+        let mut s = heal as f32 * 8.5 + VOW_WARD as f32 * 8.0;
+        if p.hp <= 5 && heal > 0 {
+            s += 6.0;
+        }
+        if p.ward >= 6 {
+            s -= 4.0;
+        }
+        s
+    }
+
+    fn score_mercy(&self, pid: usize) -> f32 {
+        let p = &self.players[pid];
+        let self_heal = MERCY_HEAL.min(p.max_hp - p.hp).max(0);
+        let mut s = self_heal as f32 * 9.0;
+        if p.hp <= 5 && self_heal > 0 {
+            s += 7.0;
+        }
+        // Every point given to a rival is real value lost, though less than
+        // healing yourself (rivals also fight each other).
+        for t in self.other_alive(pid) {
+            let tp = &self.players[t];
+            let rival_heal = MERCY_RIVAL_HEAL.min(tp.max_hp - tp.hp).max(0);
+            s -= rival_heal as f32 * 3.5;
+        }
+        s
+    }
+
+    fn score_windfall(&self, pid: usize) -> f32 {
+        let hand_len = self.players[pid].hand.len();
+        let avg = self.avg_unseen_keep(pid);
+        let mut s = 34.0 + (avg - 44.0) * 0.25;
+        if hand_len <= 2 {
+            s += 4.0;
+        }
+        if hand_len >= 7 {
+            s -= 4.0;
+        }
+        s
+    }
+
+    fn score_hex(&self, pid: usize, target: usize) -> f32 {
+        if self
+            .hex
+            .map(|h| h.caster == pid && h.target == target)
+            .unwrap_or(false)
+        {
+            return -8.0; // already hexed by us; do not refresh for nothing
+        }
+        let rivals = self.other_alive(pid).len();
+        let mut s = 16.0
+            + 5.0 * rivals.saturating_sub(1) as f32
+            + self.threat_of(pid, target) * 0.18;
+        // Known black low cards suggest the target may hurt themselves.
+        let known = self.ai_known(pid, target);
+        let black_lows = known
+            .iter()
+            .filter(|c| c.magic_color() == Some(PairColor::Black))
+            .count()
+            .min(3);
+        s += black_lows as f32 * 2.5;
+        // A second hex on someone else replaces the old one, wasting any
+        // remaining duration; price in a small loss when another hex is live.
+        if self.hex.map(|h| h.target != target).unwrap_or(false) {
+            s -= 4.0;
+        }
+        s
+    }
+
+    fn score_ransom(&self, pid: usize, target: usize) -> f32 {
+        let best = self.steal_best_value(pid, target);
+        best + 12.0 + self.threat_of(pid, target) * 0.04
+    }
+
+    fn score_standard(&self, pid: usize) -> f32 {
+        let targets = self.other_alive(pid);
+        if targets.is_empty() {
+            return -999.0;
+        }
+        let dmg = self.card_damage(STANDARD_DAMAGE);
+        let mut s = 10.0;
+        let mut ward_gain = 0;
+        for t in targets {
+            let effective = dmg
+                + if self.hex.map(|h| h.target == t).unwrap_or(false) {
+                    HEX_BONUS
+                } else {
+                    0
+                };
+            s += self.damage_payoff(pid, t, effective);
+            if !self.players[t].fire_shield {
+                ward_gain += 1;
+            }
+        }
+        s += ward_gain as f32 * 6.5;
+        if self.players[pid].hp <= 5 {
+            s += 3.0;
+        }
+        s
     }
 
     fn strip_value(&self, pid: usize, target: usize) -> f32 {
@@ -859,48 +1087,25 @@ impl Game {
                 // Copy 3–7 Stoke (cycle the Joker) is almost never right.
                 cands.push((
                     4.0 + (avg - keep_value(card)).max(-50.0) * 0.1,
-                    AiMove::JokerCopy(idx, CopySpell::Stoke, None, None),
+                    AiMove::JokerCopy(idx, CopySpell::Stoke, None),
                 ));
                 cands.push((
                     self.score_eight(pid) + 3.0,
-                    AiMove::JokerCopy(idx, CopySpell::Eight, None, None),
+                    AiMove::JokerCopy(idx, CopySpell::Eight, None),
                 ));
                 cands.push((
                     self.score_nine(pid) + 3.0,
-                    AiMove::JokerCopy(idx, CopySpell::Nine, None, None),
+                    AiMove::JokerCopy(idx, CopySpell::Nine, None),
                 ));
                 cands.push((
                     self.score_ten(pid) + 3.0,
-                    AiMove::JokerCopy(idx, CopySpell::Ten, None, None),
+                    AiMove::JokerCopy(idx, CopySpell::Ten, None),
                 ));
-                let two_targets = self.valid_targets(pid, TargetKind::Duel);
                 if n >= 2 {
-                    for t in two_targets {
+                    for t in self.valid_targets(pid, TargetKind::Duel) {
                         cands.push((
                             self.duel_action_score(pid, t) + 3.0,
-                            AiMove::JokerCopy(idx, CopySpell::Two, Some(t), None),
-                        ));
-                    }
-                }
-                for t in self.valid_targets(pid, TargetKind::Jack) {
-                    let (g, ev) = self.ai_best_guess(pid, t);
-                    cands.push((
-                        ev + 11.0,
-                        AiMove::JokerCopy(idx, CopySpell::Jack, Some(t), Some(g)),
-                    ));
-                }
-                for t in self.valid_targets(pid, TargetKind::Queen) {
-                    cands.push((
-                        self.score_queen(pid, t) + 3.0,
-                        AiMove::JokerCopy(idx, CopySpell::Queen, Some(t), None),
-                    ));
-                }
-                let king_targets = self.valid_targets(pid, TargetKind::King);
-                if n >= 2 {
-                    for t in king_targets {
-                        cands.push((
-                            self.score_king(pid, t) + 3.0,
-                            AiMove::JokerCopy(idx, CopySpell::King, Some(t), None),
+                            AiMove::JokerCopy(idx, CopySpell::Two, Some(t)),
                         ));
                     }
                 }
@@ -908,8 +1113,73 @@ impl Game {
                     let s = self.damage_payoff(pid, t, self.card_damage(FIREBALL_DAMAGE)) + 18.0;
                     cands.push((
                         s,
-                        AiMove::JokerCopy(idx, CopySpell::Ace, Some(t), None),
+                        AiMove::JokerCopy(idx, CopySpell::Ace, Some(t)),
                     ));
+                }
+                continue;
+            }
+            if let Some(court) = card.court() {
+                match court {
+                    CourtCard::QueenOfSpades => {}
+                    CourtCard::JackOfSpades => {
+                        for t in self.valid_targets(pid, TargetKind::Guess) {
+                            let (g, ev) = self.ai_best_guess(pid, t);
+                            cands.push((
+                                ev + 9.0 + self.threat_of(pid, t) * 0.06,
+                                AiMove::Guess(idx, t, g),
+                            ));
+                        }
+                    }
+                    CourtCard::KingOfSpades => {
+                        for t in self.valid_targets(pid, TargetKind::Hex) {
+                            cands.push((self.score_hex(pid, t), AiMove::Hex(idx, t)));
+                        }
+                    }
+                    CourtCard::JackOfHearts => {
+                        cands.push((self.score_vow(pid), AiMove::Vow(idx)));
+                    }
+                    CourtCard::QueenOfHearts => {
+                        cands.push((self.score_mercy(pid), AiMove::Mercy(idx)));
+                    }
+                    CourtCard::KingOfHearts => {
+                        if n >= 2 {
+                            for t in self.valid_targets(pid, TargetKind::Gift) {
+                                cands.push((self.score_king(pid, t), AiMove::Gift(idx, t)));
+                            }
+                        }
+                    }
+                    CourtCard::JackOfDiamonds => {
+                        cands.push((self.score_windfall(pid), AiMove::Windfall(idx)));
+                    }
+                    CourtCard::QueenOfDiamonds => {
+                        for t in self.valid_targets(pid, TargetKind::Gaze) {
+                            cands.push((self.score_queen(pid, t), AiMove::Gaze(idx, t)));
+                        }
+                    }
+                    CourtCard::KingOfDiamonds => {
+                        for t in self.valid_targets(pid, TargetKind::Ransom) {
+                            cands.push((self.score_ransom(pid, t), AiMove::Ransom(idx, t)));
+                        }
+                    }
+                    CourtCard::JackOfClubs => {
+                        for t in self.valid_targets(pid, TargetKind::Shakedown) {
+                            cands.push((
+                                self.score_shakedown(pid, t),
+                                AiMove::Shakedown(idx, t),
+                            ));
+                        }
+                    }
+                    CourtCard::QueenOfClubs => {
+                        for t in self.valid_targets(pid, TargetKind::Command) {
+                            cands.push((
+                                self.score_command(pid, t),
+                                AiMove::Command(idx, t),
+                            ));
+                        }
+                    }
+                    CourtCard::KingOfClubs => {
+                        cands.push((self.score_standard(pid), AiMove::Standard(idx)));
+                    }
                 }
                 continue;
             }
@@ -943,42 +1213,14 @@ impl Game {
                 Rank::Ten => {
                     cands.push((self.score_ten(pid), AiMove::Ten(idx)));
                 }
-                Rank::Jack => {
-                    for t in self.valid_targets(pid, TargetKind::Jack) {
-                        let (g, ev) = self.ai_best_guess(pid, t);
-                        cands.push((
-                            ev + 9.0 + self.threat_of(pid, t) * 0.06,
-                            AiMove::Jack(idx, t, g),
-                        ));
-                    }
-                }
-                Rank::Queen => {
-                    for t in self.valid_targets(pid, TargetKind::Queen) {
-                        cands.push((self.score_queen(pid, t), AiMove::Queen(idx, t)));
-                    }
-                }
-                Rank::King => {
-                    if n >= 2 {
-                        for t in self.valid_targets(pid, TargetKind::King) {
-                            cands.push((self.score_king(pid, t), AiMove::King(idx, t)));
-                        }
-                    }
-                }
-                Rank::Joker => {}
+                _ => {}
             }
         }
 
         // Moon values shields and information, Ember loves damage, Veil is chaos.
-        if self.players[pid].persona == AiPersona::Moon {
-            for (score, mv) in cands.iter_mut() {
-                if let AiMove::JokerCopy(_, CopySpell::Queen, ..) = mv {
-                    *score += 3.0;
-                }
-            }
-        }
         if low_hp {
             for (score, mv) in cands.iter_mut() {
-                if matches!(mv, AiMove::Queen(..)) {
+                if matches!(mv, AiMove::Gaze(..)) {
                     *score -= 4.0;
                 }
             }
@@ -986,8 +1228,8 @@ impl Game {
 
         let persona = self.players[pid].persona;
         let jitter_amt = match persona {
-            AiPersona::Veil => 5.5,
-            AiPersona::Ember => 4.5,
+            AiPersona::Veil => 3.2,
+            AiPersona::Ember => 3.8,
             AiPersona::Moon => 3.5,
             // The human seat is never AI-driven in play; these jitters only
             // keep engine-level AI simulations fair and non-positional.
@@ -1023,12 +1265,20 @@ impl Game {
             AiMove::Ten(idx) => self.play_ten(pid, idx),
             AiMove::Ace(idx, t) => self.play_ace(pid, idx, t),
             AiMove::Two(idx, t) => self.play_two(pid, idx, t),
-            AiMove::Jack(idx, t, g) => self.play_jack(pid, idx, t, g),
-            AiMove::Queen(idx, t) => self.play_queen(pid, idx, t),
-            AiMove::King(idx, t) => self.play_king(pid, idx, t),
-            AiMove::JokerCopy(idx, copy, t, g) => self.play_joker_copy(pid, idx, copy, t, g),
+            AiMove::JokerCopy(idx, copy, t) => self.play_joker_copy(pid, idx, copy, t),
             AiMove::BlackPair(spell, targets) => self.play_black_pair(pid, spell, &targets),
             AiMove::RedPair(spell) => self.play_red_pair(pid, spell),
+            AiMove::Guess(idx, t, g) => self.play_court(pid, idx, Some(t), Some(g)),
+            AiMove::Vow(idx) => self.play_court(pid, idx, None, None),
+            AiMove::Windfall(idx) => self.play_court(pid, idx, None, None),
+            AiMove::Shakedown(idx, t) => self.play_court(pid, idx, Some(t), None),
+            AiMove::Mercy(idx) => self.play_court(pid, idx, None, None),
+            AiMove::Gaze(idx, t) => self.play_court(pid, idx, Some(t), None),
+            AiMove::Command(idx, t) => self.play_court(pid, idx, Some(t), None),
+            AiMove::Hex(idx, t) => self.play_court(pid, idx, Some(t), None),
+            AiMove::Gift(idx, t) => self.play_court(pid, idx, Some(t), None),
+            AiMove::Ransom(idx, t) => self.play_court(pid, idx, Some(t), None),
+            AiMove::Standard(idx) => self.play_court(pid, idx, None, None),
         }
     }
 }

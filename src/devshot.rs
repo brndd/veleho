@@ -44,6 +44,10 @@ const SHOT_NAMES: &[&str] = &[
     "21_discard_pile.png",
     "22_secret_exchange.png",
     "23_cursed_fireball_volley.png",
+    "24_rules_spades_hearts.png",
+    "25_rules_diamonds_clubs.png",
+    "26_queens_command.png",
+    "27_kings_hex.png",
 ];
 
 fn card(id: u8) -> Card {
@@ -72,6 +76,7 @@ fn base_fixture() -> Game {
     g.current = HUMAN;
     g.turn_number = 6;
     g.heat = 0;
+    g.hex = None;
     g.winners.clear();
     g.end_reason = None;
     g.ai_memory = vec![AiMemory::default(); 4];
@@ -275,14 +280,14 @@ fn scene_reclaim_return() -> UiState {
 /// Human played Queen's Gaze: Morvan's whole hand is revealed.
 fn scene_reveal() -> UiState {
     let hands = [
-        vec![24, 30, 5, 49, 28], // Q♥ first
+        vec![37, 30, 5, 49, 28], // Q♦ (Queen's Gaze) first
         vec![25, 45, 46, 11],    // K♥, 7♣, 8♣, Cursed Queen
         vec![32, 16, 47, 10],
         vec![26, 4, 40, 18],
     ];
     let mut g = plain_game(hands, &[13, 14, 2, 33]);
     g.turn_number = 9;
-    g.play_queen(HUMAN, 0, 1);
+    g.play_court(HUMAN, 0, Some(1), None);
     ui_with_game(g)
 }
 
@@ -450,8 +455,8 @@ fn discard_fixture() -> Game {
 /// shown for contrast. The chronicle never leaks the exchanged cards.
 fn secret_exchange_fixture() -> Game {
     let mut g = base_fixture();
-    g.players[0].hand = vec![card(50), card(25), card(8), card(40), card(17)];
-    g.players[1].hand = vec![card(12), card(1), card(44), card(46)]; // K♠, 2♠, 6♣, 8♣
+    g.players[0].hand = vec![card(50), card(12), card(8), card(40), card(17)];
+    g.players[1].hand = vec![card(25), card(1), card(44), card(46)]; // K♥, 2♠, 6♣, 8♣
     g.players[2].hand = vec![card(38), card(5), card(19), card(28)]; // K♦, 6♠, 7♥, 3♦
     g.players[3].hand = vec![card(26), card(4), card(22), card(6)]; // A♦, 5♠, 10♥, 7♠
     g.discard = vec![card(13), card(9), card(33), card(2)];
@@ -473,8 +478,64 @@ fn secret_exchange_fixture() -> Game {
     g.current = 1;
     g.phase = Phase::AiTurn;
     g.turn_number = 7;
-    g.play_king(1, 0, 2);
+    g.play_court(1, 0, Some(2), None);
     g
+}
+
+/// Morvan's Queen's Command has just hit the human: the edict modal asks
+/// whether to yield the highest card or take 2 fire damage.
+fn scene_queens_command() -> UiState {
+    let hands = [
+        vec![25, 37, 10, 42, 38], // K♥ (highest), Q♦, J♠, 4♣, K♦
+        vec![50, 17, 46, 39, 1],  // Q♣, 5♥, 8♣, A♣, 2♠
+        vec![22, 47, 6, 33],      // 10♥, 9♣, 7♠, 8♦
+        vec![40, 41, 28, 16],     // 2♣, 3♣, 3♦, 4♥
+    ];
+    let mut g = plain_game(hands, &[13, 14, 2, 31]);
+    g.turn_number = 8;
+    g.heat = 1;
+    g.players[HUMAN].hp = 8;
+    g.players[1].hp = 6;
+    g.players[2].hp = 9;
+    g.players[3].hp = 7;
+    g.players[2].ward = 2;
+    g.players[3].fire_shield = true;
+    g.current = 1;
+    g.phase = Phase::AiTurn;
+    g.play_court(1, 0, Some(HUMAN), None); // Queen's Command -> Await::Command
+    ui_with_game(g)
+}
+
+/// King's Hex is live on Selene; the human is back on turn with four unique
+/// face cards in hand (K♣ Standard selected) and a Hexed rival on the board.
+fn scene_kings_hex() -> UiState {
+    let hands = [
+        vec![51, 25, 38, 12, 37], // K♣, K♥, K♦, K♠, Q♦
+        vec![50, 23, 46, 30, 1],  // Q♣, J♥, 8♣, 5♦, 2♠
+        vec![24, 49, 22, 47, 6],  // Q♥, J♣, 10♥, 9♣, 7♠
+        vec![40, 41, 28, 33, 16], // 2♣, 3♣, 3♦, 8♦, 4♥
+    ];
+    let mut g = plain_game(hands, &[13, 14, 2, 31, 32]);
+    g.turn_number = 9;
+    g.heat = 1;
+    g.players[HUMAN].hp = 8;
+    g.players[1].hp = 6;
+    g.players[2].hp = 6;
+    g.players[3].hp = 7;
+    g.players[HUMAN].ward = 2;
+    // Cast King's Hex on Selene (index 3 is K♠).
+    g.play_court(HUMAN, 3, Some(2), None);
+    // Present the next human turn while the Hex is still live on Selene.
+    g.current = HUMAN;
+    g.phase = Phase::HumanTurn;
+    g.turn_number = 13;
+    g.awaiting = None;
+    g.queue.clear();
+    g.players[2].ward = 2;
+    g.players[1].court_ward = true;
+    let mut ui = ui_with_game(g);
+    ui.selected_card = Some(0); // K♣ King's Standard
+    ui
 }
 
 fn apply_scene(ui: &mut UiState, scene: usize) {
@@ -536,7 +597,7 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
         7 => {
             ui.screen = Screen::Game;
             ui.overlay = Some(Overlay::Rules {
-                page: 3,
+                page: 4,
                 from: RulesFrom::Game,
             });
             ui.game = showcase_board();
@@ -560,7 +621,7 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
         11 => {
             ui.screen = Screen::Game;
             ui.overlay = Some(Overlay::Rules {
-                page: 5,
+                page: 6,
                 from: RulesFrom::End,
             });
             ui.game = end_fixture();
@@ -698,6 +759,34 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
             ui.sync_visuals_to_game();
             presentation::apply_human_beats(ui, &beats);
             return;
+        }
+        23 => {
+            // Rules: the unique spades & hearts courts.
+            ui.screen = Screen::Game;
+            ui.overlay = Some(Overlay::Rules {
+                page: 2,
+                from: RulesFrom::Game,
+            });
+            ui.game = showcase_board();
+        }
+        24 => {
+            // Rules: the unique diamonds & clubs courts.
+            ui.screen = Screen::Game;
+            ui.overlay = Some(Overlay::Rules {
+                page: 3,
+                from: RulesFrom::Game,
+            });
+            ui.game = showcase_board();
+        }
+        25 => {
+            // Queen's Command targets the human: yield the highest card or take 2.
+            let s = scene_queens_command();
+            *ui = s;
+        }
+        26 => {
+            // King's Hex on Selene + four unique face cards in the human hand.
+            let s = scene_kings_hex();
+            *ui = s;
         }
         _ => {}
     }

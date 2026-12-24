@@ -124,6 +124,8 @@ pub enum Action {
     PlayEight(usize),
     PlayNine(usize),
     PlayTen(usize),
+    /// Play a self-cast or global court card (Vow, Windfall, Mercy, Standard).
+    PlayCourt(usize),
     OpenBlackSpells,
     OpenRedSpells,
     OpenJokerChooser(usize),
@@ -138,6 +140,8 @@ pub enum Action {
     ChooseWager(usize),
     ChooseSteal(usize),
     ChooseGift(usize),
+    CommandDiscard,
+    CommandTakeDamage,
     PassTurn,
 }
 
@@ -692,7 +696,7 @@ pub fn hp_color(hp: i32, max_hp: i32) -> Color {
     }
 }
 
-pub fn status_chips(player: &Player) -> Vec<(String, Color, Color)> {
+pub fn status_chips(player: &Player, hexed: bool) -> Vec<(String, Color, Color)> {
     let mut chips = Vec::new();
     if !player.alive {
         chips.push((
@@ -701,6 +705,13 @@ pub fn status_chips(player: &Player) -> Vec<(String, Color, Color)> {
             Color::srgb_u8(255, 190, 170),
         ));
         return chips;
+    }
+    if hexed {
+        chips.push((
+            "HEXED · +1 DMG".to_string(),
+            Color::srgba_u8(80, 28, 108, 235),
+            Color::srgb_u8(238, 190, 255),
+        ));
     }
     if player.ward > 0 {
         chips.push((
@@ -726,8 +737,14 @@ pub fn status_chips(player: &Player) -> Vec<(String, Color, Color)> {
     chips
 }
 
-pub fn spawn_chips(p: &mut ChildSpawnerCommands, player: &Player, show_none: bool, font: &Handle<Font>) {
-    let chips = status_chips(player);
+pub fn spawn_chips(
+    p: &mut ChildSpawnerCommands,
+    player: &Player,
+    hexed: bool,
+    show_none: bool,
+    font: &Handle<Font>,
+) {
+    let chips = status_chips(player, hexed);
     if chips.is_empty() {
         if show_none && player.alive {
             p.spawn((
@@ -765,36 +782,31 @@ pub fn spawn_chips(p: &mut ChildSpawnerCommands, player: &Player, show_none: boo
 // Card text helpers
 // ---------------------------------------------------------------------------
 pub fn card_title(card: Card) -> String {
-    if card.is_cursed_queen() {
-        "CURSED QUEEN".to_string()
-    } else if card.is_joker() {
-        "MASTER VELEHO".to_string()
-    } else {
-        match card.rank {
-            Rank::Ace => "FIREBALL".to_string(),
-            Rank::Two => "DUEL".to_string(),
-            Rank::Three | Rank::Four | Rank::Five | Rank::Six | Rank::Seven => {
-                if card.is_black() {
-                    "BLACK MAGIC".to_string()
-                } else {
-                    "PROTECTION MAGIC".to_string()
-                }
+    if let Some(court) = card.court() {
+        return court.name().to_uppercase();
+    }
+    match card.rank {
+        Rank::Ace => "FIREBALL".to_string(),
+        Rank::Two => "DUEL".to_string(),
+        Rank::Three | Rank::Four | Rank::Five | Rank::Six | Rank::Seven => {
+            if card.is_black() {
+                "BLACK MAGIC".to_string()
+            } else {
+                "PROTECTION MAGIC".to_string()
             }
-            Rank::Eight => "OCTET WARD".to_string(),
-            Rank::Nine => "NINTH WAVE".to_string(),
-            Rank::Ten => "RECLAIM".to_string(),
-            Rank::Jack => "JACK'S GUESS".to_string(),
-            Rank::Queen => "QUEEN'S GAZE".to_string(),
-            Rank::King => "KING'S GIFT".to_string(),
-            Rank::Joker => "MASTER VELEHO".to_string(),
         }
+        Rank::Eight => "OCTET WARD".to_string(),
+        Rank::Nine => "NINTH WAVE".to_string(),
+        Rank::Ten => "RECLAIM".to_string(),
+        Rank::Joker => "MASTER VELEHO".to_string(),
+        _ => card.name().to_uppercase(),
     }
 }
 
 pub fn card_tagline(card: Card) -> String {
     let s = card.strength();
-    if card.is_cursed_queen() {
-        return format!("Strength {} · Cursed trump", s);
+    if let Some(court) = card.court() {
+        return format!("Strength {} · {}", s, court.tagline());
     }
     match card.rank {
         Rank::Ace => format!("Strength {} · 2 fire damage", s),
@@ -809,16 +821,14 @@ pub fn card_tagline(card: Card) -> String {
         Rank::Eight => format!("Strength {} · Gain 3 Ward", s),
         Rank::Nine => format!("Strength {} · Hits every rival", s),
         Rank::Ten => format!("Strength {} · Draw 2, bottom 1", s),
-        Rank::Jack => format!("Strength {} · Priced guess", s),
-        Rank::Queen => format!("Strength {} · Full hand peek", s),
-        Rank::King => format!("Strength {} · Secret swap", s),
-        Rank::Joker => format!("Strength {} · Copies any spell", s),
+        Rank::Joker => format!("Strength {} · Copies a basic spell", s),
+        _ => format!("Strength {}", s),
     }
 }
 
 pub fn card_description(card: Card) -> &'static str {
-    if card.is_cursed_queen() {
-        return "Cannot be played. Wins every duel, but if it is discarded from your hand you are eliminated. Bottom it with a 10 or gift it with a King.";
+    if let Some(court) = card.court() {
+        return court.description();
     }
     match card.rank {
         Rank::Ace => "Deal 2 fire damage to any rival. Straightforward pressure — but an Ace is the weakest card to wager in a duel.",
@@ -833,10 +843,8 @@ pub fn card_description(card: Card) -> &'static str {
         Rank::Eight => "Gain 3 Ward. Ward absorbs any damage, 1 for 1, from any source — including self-damage costs — until spent.",
         Rank::Nine => "Deal 1 fire damage to every rival — or 2 if only one rival remains. Court Ward cannot stop it; Ward absorbs it.",
         Rank::Ten => "Draw 2 cards, then put 1 card from your hand on the bottom of the deck. Safe way to bury Cursed Queen and grow your hand.",
-        Rank::Jack => "Name a rank against a rival (never Jack; Cursed Queen and Joker need their own guess). Hit: they discard it and take 2 fire damage. Miss: you take 1 fire damage (Fool's Revenge).",
-        Rank::Queen => "Secretly view the target's whole hand. Every card is marked SEEN on their panel until it leaves their hand.",
-        Rank::King => "You and the target each secretly give one card, then swap. A safe way to pass Cursed Queen — if they do not pass it to you.",
-        Rank::Joker => "Play as any spell: Stoke, 2, 8, 9, 10, J, Q, K or A. Or pair it with any 3–7 as a 3-pip partner. Strength 14 in duels.",
+        Rank::Joker => "Play as a basic spell: Stoke, Duel, Octet Ward, Ninth Wave, Reclaim or Fireball. Or pair it with any 3–7 as a 3-pip partner. Strength 14 in duels.",
+        _ => "",
     }
 }
 
@@ -847,10 +855,43 @@ pub fn copy_blurb(copy: CopySpell) -> &'static str {
         CopySpell::Eight => "Gain 3 Ward (absorbs any damage, 1 for 1).",
         CopySpell::Nine => "Deal 1 fire damage to every rival — or 2 if only one rival remains.",
         CopySpell::Ten => "Draw 2 cards, then put 1 card from your hand on the bottom of the deck.",
-        CopySpell::Jack => "Open Jack's Guess: hit = they discard the named rank and take 2 fire damage; miss = you take 1 fire damage (Fool's Revenge).",
-        CopySpell::Queen => "Secretly view the target's whole hand; remembered as SEEN.",
-        CopySpell::King => "You and the target each secretly give one card, then swap.",
         CopySpell::Ace => "Deal 2 fire damage to any rival.",
+    }
+}
+
+/// Primary button caption for a self-cast or global court card.
+pub fn court_action_label(court: CourtCard) -> &'static str {
+    match court {
+        CourtCard::JackOfHearts => "INVOKE JACK'S VOW · HEAL 2 + 2 WARD",
+        CourtCard::QueenOfHearts => "CALL QUEEN'S MERCY · HEAL 3 + 1 EACH",
+        CourtCard::JackOfDiamonds => "CAST JACK'S WINDFALL · DRAW 2",
+        CourtCard::KingOfClubs => "RAISE KING'S STANDARD · RALLY",
+        _ => "PLAY COURT CARD",
+    }
+}
+
+/// Short reminder under a court card's primary button.
+pub fn court_action_hint(court: CourtCard) -> &'static str {
+    match court {
+        CourtCard::JackOfHearts => "Restore 2 HP and gain 2 Ward.",
+        CourtCard::QueenOfHearts => "Every living rival also restores 1 HP.",
+        CourtCard::JackOfDiamonds => "Draw 2 cards; the deck may rise in stakes.",
+        CourtCard::KingOfClubs => "1 fire damage to each rival; gain 1 Ward for each struck.",
+        _ => "",
+    }
+}
+
+/// Target-prompt verb for a targeted court card.
+pub fn court_target_verb(court: CourtCard) -> &'static str {
+    match court {
+        CourtCard::JackOfSpades => "GUESS",
+        CourtCard::QueenOfDiamonds => "PEEK AT",
+        CourtCard::QueenOfClubs => "COMMAND",
+        CourtCard::KingOfSpades => "HEX",
+        CourtCard::KingOfHearts => "GIFT WITH",
+        CourtCard::KingOfDiamonds => "RANSOM FROM",
+        CourtCard::JackOfClubs => "SHAKEDOWN",
+        _ => "TARGET",
     }
 }
 
@@ -1072,11 +1113,11 @@ pub fn animate_hover_zoom(
 }
 
 fn target_kind_for_card(card: Card) -> Option<TargetKind> {
+    if let Some(court) = card.court() {
+        return court.target_kind();
+    }
     match card.rank {
         Rank::Two => Some(TargetKind::Duel),
-        Rank::Jack => Some(TargetKind::Jack),
-        Rank::Queen if !card.is_cursed_queen() => Some(TargetKind::Queen),
-        Rank::King => Some(TargetKind::King),
         Rank::Ace => Some(TargetKind::Fireball),
         _ => None,
     }
@@ -1158,11 +1199,8 @@ fn execute_plan(ui: &mut UiState, plan: TargetPlan) {
             after_engine(ui);
         }
         PlaySource::JokerCopy { idx, copy } => match (copy.target_kind(), target) {
-            (Some(TargetKind::Jack), Some(t)) => {
-                open_guess_for_target(ui, PlaySource::JokerCopy { idx, copy }, t);
-            }
             (Some(_), Some(t)) => {
-                ui.game.play_joker_copy(HUMAN, idx, copy, Some(t), None);
+                ui.game.play_joker_copy(HUMAN, idx, copy, Some(t));
                 after_engine(ui);
             }
             _ => {}
@@ -1474,6 +1512,20 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
                 after_engine(ui);
             }
         }
+        Action::PlayCourt(idx) => {
+            if selected_ready(ui, idx) {
+                let playable_self = ui.game.players[HUMAN]
+                    .hand
+                    .get(idx)
+                    .and_then(|c| c.court())
+                    .map(|court| court.target_kind().is_none() && court != CourtCard::QueenOfSpades)
+                    .unwrap_or(false);
+                if playable_self {
+                    ui.game.play_court(HUMAN, idx, None, None);
+                    after_engine(ui);
+                }
+            }
+        }
         Action::OpenBlackSpells => {
             if ui.game.phase == Phase::HumanTurn
                 && ui.overlay.is_none()
@@ -1533,17 +1585,16 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
                 if !allowed {
                     return;
                 }
-                if matches!(
-                    plan.source,
-                    PlaySource::JokerCopy {
-                        copy: CopySpell::Jack,
-                        ..
-                    }
-                ) {
-                    if plan.chosen.is_empty() {
-                        // The plan stays alive so cancelling the guess modal
-                        // returns to target selection.
-                        open_guess_for_target(ui, plan.source.clone(), pid);
+                if matches!(plan.source, PlaySource::JokerCopy { .. }) {
+                    // Joker copies only basic spells; its targets resolve
+                    // directly once enough have been chosen.
+                    plan.chosen.push(pid);
+                    if plan.chosen.len() >= plan.need {
+                        ui.plan = None;
+                        execute_plan(ui, plan);
+                    } else {
+                        ui.plan = Some(plan);
+                        ui.dirty = true;
                     }
                     return;
                 }
@@ -1565,25 +1616,23 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
                 if !ui.game.target_allowed(HUMAN, pid, kind) {
                     return;
                 }
-                match card.rank {
-                    Rank::Two => {
-                        ui.game.play_two(HUMAN, idx, pid);
-                        after_engine(ui);
+                if card.court() == Some(CourtCard::JackOfSpades) {
+                    open_guess_for_target(ui, PlaySource::Card(idx), pid);
+                } else if card.court().is_some() {
+                    ui.game.play_court(HUMAN, idx, Some(pid), None);
+                    after_engine(ui);
+                } else {
+                    match card.rank {
+                        Rank::Two => {
+                            ui.game.play_two(HUMAN, idx, pid);
+                            after_engine(ui);
+                        }
+                        Rank::Ace => {
+                            ui.game.play_ace(HUMAN, idx, pid);
+                            after_engine(ui);
+                        }
+                        _ => {}
                     }
-                    Rank::Jack => open_guess_for_target(ui, PlaySource::Card(idx), pid),
-                    Rank::Queen => {
-                        ui.game.play_queen(HUMAN, idx, pid);
-                        after_engine(ui);
-                    }
-                    Rank::King => {
-                        ui.game.play_king(HUMAN, idx, pid);
-                        after_engine(ui);
-                    }
-                    Rank::Ace => {
-                        ui.game.play_ace(HUMAN, idx, pid);
-                        after_engine(ui);
-                    }
-                    _ => {}
                 }
             }
         }
@@ -1618,12 +1667,11 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
                     ui.overlay = None;
                     match copy.target_kind() {
                         None => {
-                            ui.game.play_joker_copy(HUMAN, idx, copy, None, None);
+                            ui.game.play_joker_copy(HUMAN, idx, copy, None);
                             after_engine(ui);
                         }
                         Some(kind) => {
-                            let needs_partner =
-                                matches!(copy, CopySpell::Two | CopySpell::King);
+                            let needs_partner = matches!(copy, CopySpell::Two);
                             if needs_partner && hand.len() < 2 {
                                 return;
                             }
@@ -1645,22 +1693,9 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
         Action::Guess(guess) => {
             if let Some(Overlay::Guess { source, target }) = ui.overlay.clone() {
                 ui.overlay = None;
-                match source {
-                    PlaySource::Card(idx) => {
-                        ui.game.play_jack(HUMAN, idx, target, guess);
-                        after_engine(ui);
-                    }
-                    PlaySource::JokerCopy { idx, .. } => {
-                        ui.game.play_joker_copy(
-                            HUMAN,
-                            idx,
-                            CopySpell::Jack,
-                            Some(target),
-                            Some(guess),
-                        );
-                        after_engine(ui);
-                    }
-                    PlaySource::BlackPair(_) => {}
+                if let PlaySource::Card(idx) = source {
+                    ui.game.play_court(HUMAN, idx, Some(target), Some(guess));
+                    after_engine(ui);
                 }
             }
         }
@@ -1710,6 +1745,18 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
                 && idx < ui.game.players[HUMAN].hand.len()
             {
                 ui.game.submit_king_gift(idx);
+                after_engine(ui);
+            }
+        }
+        Action::CommandDiscard => {
+            if matches!(&ui.game.awaiting, Some(Await::Command { .. })) {
+                ui.game.submit_command_discard();
+                after_engine(ui);
+            }
+        }
+        Action::CommandTakeDamage => {
+            if matches!(&ui.game.awaiting, Some(Await::Command { .. })) {
+                ui.game.submit_command_take_damage();
                 after_engine(ui);
             }
         }
@@ -1981,19 +2028,19 @@ fn spawn_menu(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, _ui: &UiState)
     .with_children(|s| {
         label(
             s,
-            "CINDER GAMBIT  ·  HIDDEN WAGERS  ·  FIREBALLS  ·  SHIFTING FORTUNE",
+            "CINDER GAMBIT  ·  TWELVE UNIQUE COURT CARDS  ·  HIDDEN WAGERS  ·  RISING STAKES",
             &f.heading_bold,
             19.0,
             Color::srgba_u8(236, 214, 166, 235),
         );
     });
 
-    // Showcase the four iconic pieces of the ritual.
+    // Showcase one unique court card from each suit.
     let showcase = [
-        (1usize, "THE DUELS", "Wager hidden cards"),
-        (0usize, "THE ACES", "Unleash a Fireball"),
         (11usize, "CURSED QUEEN", "Cursed duel trump"),
-        (52usize, "THE JOKERS", "Any spell you need"),
+        (24usize, "QUEEN'S MERCY", "Heal 3, rivals 1"),
+        (38usize, "KING'S RANSOM", "Take a card, they draw"),
+        (51usize, "KING'S STANDARD", "Hit all, gain Ward"),
     ];
     p.spawn(Node {
         position_type: PositionType::Absolute,
@@ -2002,14 +2049,14 @@ fn spawn_menu(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, _ui: &UiState)
         width: Val::Px(1600.0),
         justify_content: JustifyContent::Center,
         align_items: AlignItems::FlexStart,
-        column_gap: Val::Px(26.0),
+        column_gap: Val::Px(16.0),
         ..default()
     })
     .with_children(|cards| {
         for (id, cap, sub) in showcase {
             cards
                 .spawn(Node {
-                    width: Val::Px(182.0),
+                    width: Val::Px(210.0),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
                     row_gap: Val::Px(8.0),
@@ -2034,8 +2081,8 @@ fn spawn_menu(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, _ui: &UiState)
                             ..default()
                         },
                     ));
-                    label(col, cap, &f.heading_bold, 16.0, GOLD_BRIGHT);
-                    label_w(col, sub, &f.body_italic, 16.5, MUTED, 182.0, Justify::Center);
+                    label(col, cap, &f.heading_bold, 15.5, GOLD_BRIGHT);
+                    label_w(col, sub, &f.body_italic, 16.5, MUTED, 210.0, Justify::Center);
                 });
         }
     });
@@ -2124,7 +2171,7 @@ fn spawn_menu(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, _ui: &UiState)
     .with_children(|r| {
         label_w(
             r,
-            "Best-of-five duels. Wager hidden cards, build pair magic and read your rivals. First to three round wins takes the match.",
+            "Best-of-five duels. Command the Court, wager hidden cards, build pair magic and read your rivals. First to three round wins takes the match.",
             &f.body_italic,
             20.0,
             Color::srgba_u8(240, 226, 196, 235),
@@ -2618,7 +2665,13 @@ fn spawn_opponent_panel(
                     ..default()
                 })
                 .with_children(|chips| {
-                    spawn_chips(chips, player, true, &f.sans_bold);
+                    spawn_chips(
+                        chips,
+                        player,
+                        game.hex_target() == Some(pid),
+                        true,
+                        &f.sans_bold,
+                    );
                 });
             });
 
@@ -3117,16 +3170,22 @@ fn spawn_human_panel(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &Ui
                 ..default()
             })
             .with_children(|chips| {
-                if status_chips(player).is_empty() && alive {
+                if status_chips(player, game.hex_target() == Some(HUMAN)).is_empty() && alive {
                     label(
                         chips,
-                        "No active wards",
+                        "No active effects",
                         &f.body_italic,
                         15.0,
                         Color::srgba_u8(154, 142, 124, 185),
                     );
                 } else {
-                    spawn_chips(chips, player, true, &f.sans_bold);
+                    spawn_chips(
+                        chips,
+                        player,
+                        game.hex_target() == Some(HUMAN),
+                        true,
+                        &f.sans_bold,
+                    );
                 }
             });
 
@@ -3268,6 +3327,8 @@ fn spawn_hand(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState, 
                 ("KING'S GIFT · CHOOSE A CARD TO GIVE".to_string(), Color::srgb_u8(122, 32, 28))
             } else if matches!(game.awaiting, Some(Await::Steal { .. }) | Some(Await::Reveal { .. })) {
                 ("FOLLOW THE PROMPT".to_string(), Color::srgb_u8(122, 32, 28))
+            } else if matches!(game.awaiting, Some(Await::Command { .. })) {
+                ("QUEEN'S COMMAND · ANSWER THE EDICT".to_string(), Color::srgb_u8(122, 32, 28))
             } else if let Some(idx) = ui.selected_card {
                 if let Some(c) = hand.get(idx) {
                     (format!("SELECTED · {}", card_title(*c)), INK)
@@ -3612,12 +3673,13 @@ fn target_button_row(
     panel: &mut ChildSpawnerCommands,
     f: &Fonts,
     game: &Game,
+    card: Card,
     kind: TargetKind,
-    card_rank: Rank,
     verb: &str,
 ) {
     let cands = game.valid_targets(HUMAN, kind);
-    let needs_partner = matches!(card_rank, Rank::Two | Rank::King);
+    let needs_partner =
+        card.rank == Rank::Two || card.court() == Some(CourtCard::KingOfHearts);
     if needs_partner && game.players[HUMAN].hand.len() < 2 {
         label_w(
             panel,
@@ -3660,7 +3722,7 @@ fn target_button_row(
         .with_children(|row| {
             for t in cands {
                 let nm = game.players[t].name.clone();
-                let look = if card_rank == Rank::Ace {
+                let look = if card.rank == Rank::Ace {
                     ButtonLook {
                         radius: 9.0,
                         bg: Color::srgb_u8(126, 54, 24),
@@ -3706,6 +3768,8 @@ fn spawn_selected_card_panel(
     let title = card_title(card);
     let title_col = if card.is_cursed_queen() {
         Color::srgb_u8(255, 122, 108)
+    } else if card.court().map(|c| c.suit().is_black()).unwrap_or(false) {
+        Color::srgb_u8(214, 192, 255)
     } else {
         GOLD_BRIGHT
     };
@@ -3754,7 +3818,7 @@ fn spawn_selected_card_panel(
                     height: Val::Px(40.0),
                     ..default()
                 },
-                "WEAVE A SPELL · A 2 8 9 10 J Q K",
+                "WEAVE A SPELL · STOKE 2 8 9 10 A",
                 &f.heading_black,
                 13.0,
             );
@@ -3804,6 +3868,41 @@ fn spawn_selected_card_panel(
                 label(
                     panel,
                     "Hold two same-colour 3–7s to unlock pair magic.",
+                    &f.sans,
+                    11.0,
+                    MUTED,
+                );
+            }
+            return;
+        }
+
+        if let Some(court) = card.court() {
+            if court == CourtCard::QueenOfSpades {
+                return;
+            }
+            panel.spawn(Node {
+                flex_grow: 1.0,
+                ..default()
+            });
+            if let Some(kind) = court.target_kind() {
+                target_button_row(panel, f, game, card, kind, court_target_verb(court));
+            } else {
+                text_button(
+                    panel,
+                    Action::PlayCourt(idx),
+                    &dark_primary(9.0),
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(44.0),
+                        ..default()
+                    },
+                    court_action_label(court),
+                    &f.heading_black,
+                    13.2,
+                );
+                label(
+                    panel,
+                    court_action_hint(court),
                     &f.sans,
                     11.0,
                     MUTED,
@@ -3889,35 +3988,14 @@ fn spawn_selected_card_panel(
                     flex_grow: 1.0,
                     ..default()
                 });
-                target_button_row(panel, f, game, TargetKind::Duel, Rank::Two, "CHALLENGE");
-            }
-            Rank::Jack => {
-                panel.spawn(Node {
-                    flex_grow: 1.0,
-                    ..default()
-                });
-                target_button_row(panel, f, game, TargetKind::Jack, Rank::Jack, "GUESS");
-            }
-            Rank::Queen => {
-                panel.spawn(Node {
-                    flex_grow: 1.0,
-                    ..default()
-                });
-                target_button_row(panel, f, game, TargetKind::Queen, Rank::Queen, "PEEK AT");
-            }
-            Rank::King => {
-                panel.spawn(Node {
-                    flex_grow: 1.0,
-                    ..default()
-                });
-                target_button_row(panel, f, game, TargetKind::King, Rank::King, "GIFT WITH");
+                target_button_row(panel, f, game, card, TargetKind::Duel, "CHALLENGE");
             }
             Rank::Ace => {
                 panel.spawn(Node {
                     flex_grow: 1.0,
                     ..default()
                 });
-                target_button_row(panel, f, game, TargetKind::Fireball, Rank::Ace, "FIREBALL AT");
+                target_button_row(panel, f, game, card, TargetKind::Fireball, "FIREBALL AT");
             }
             _ => {}
         }
@@ -4167,13 +4245,30 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
             });
             return;
         }
-        Some(Await::Steal { target, .. }) => {
+        Some(Await::Steal {
+            target,
+            replacement,
+            ..
+        }) => {
             panel_shell(p, CYAN_DIM, |panel| {
-                header_row(panel, f, "ROGUE'S HEIST", CYAN, None);
+                header_row(
+                    panel,
+                    f,
+                    if replacement {
+                        "KING'S RANSOM · CHOOSE A CARD"
+                    } else {
+                        "ROGUE'S HEIST · CHOOSE A CARD"
+                    },
+                    CYAN,
+                    None,
+                );
                 let tname = game.players[target].name.clone();
                 label_w(
                     panel,
-                    &format!("Choose a card to steal from {}'s hand in the prompt.", tname),
+                    &format!(
+                        "Choose a card to take from {}'s hand in the prompt.",
+                        tname
+                    ),
                     &f.body_semibold,
                     16.0,
                     BONE,
@@ -4182,7 +4277,50 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
                 );
                 label_w(
                     panel,
-                    "The stolen card joins your hand. Its owner knows what left, but only you see the rest.",
+                    if replacement {
+                        "The card joins your hand; its owner draws a replacement. Only you see the rest of their hand."
+                    } else {
+                        "The stolen card joins your hand. Its owner knows what left, but only you see the rest."
+                    },
+                    &f.sans,
+                    12.4,
+                    Color::srgba_u8(200, 186, 160, 232),
+                    386.0,
+                    Justify::Left,
+                );
+            });
+            return;
+        }
+        Some(Await::Command {
+            caster,
+            damage,
+            highest,
+        }) => {
+            panel_shell(p, CYAN_DIM, |panel| {
+                header_row(panel, f, "QUEEN'S COMMAND · YOUR ANSWER", CYAN, None);
+                let cname = game.players[caster].name.clone();
+                label_w(
+                    panel,
+                    &format!(
+                        "{} commands you to submit. Yield your highest card or take {} fire damage — decide in the prompt.",
+                        cname, damage
+                    ),
+                    &f.body_semibold,
+                    16.0,
+                    BONE,
+                    386.0,
+                    Justify::Left,
+                );
+                let tip = if highest.is_cursed_queen() {
+                    "Your highest card is Cursed Queen: discarding it eliminates you. Taking the damage is the only safe refusal."
+                } else if game.players[HUMAN].fire_shield {
+                    "Your Fire Shield will turn the damage back on the caster if you refuse."
+                } else {
+                    "Yielding avoids the damage. Refusing keeps your card and lets the fire hit you."
+                };
+                label_w(
+                    panel,
+                    tip,
                     &f.sans,
                     12.4,
                     Color::srgba_u8(200, 186, 160, 232),
@@ -4476,6 +4614,9 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
                     ..default()
                 });
                 let mut bits = Vec::new();
+                if game.hex_target() == Some(game.current) {
+                    bits.push("Hexed (+1 damage)".to_string());
+                }
                 if cur.ward > 0 {
                     bits.push(format!("{} Ward", cur.ward));
                 }
@@ -4486,7 +4627,7 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
                     bits.push("Court Ward".to_string());
                 }
                 let status = if bits.is_empty() {
-                    "No active wards.".to_string()
+                    "No active effects.".to_string()
                 } else {
                     format!("Active: {}.", bits.join(" · "))
                 };
@@ -4582,6 +4723,7 @@ mod tests {
         g.current = HUMAN;
         g.turn_number = 4;
         g.heat = 0;
+        g.hex = None;
         g.winners.clear();
         g.end_reason = None;
         g.ai_memory = vec![AiMemory::default(); 4];
@@ -4746,9 +4888,9 @@ mod tests {
 
     #[test]
     fn jack_target_opens_guess_overlay_and_resolves() {
-        // J♣, 4♦, 2♦ | Morvan holds 7♥ among others
+        // J♠, 4♦, 2♦ | Morvan holds 7♥ among others
         let mut ui = ui_for(table(
-            [vec![c(49), c(29), c(27)], vec![c(25), c(19), c(16)], vec![c(33), c(34)], vec![c(48), c(50)]],
+            [vec![c(10), c(29), c(27)], vec![c(25), c(19), c(16)], vec![c(33), c(34)], vec![c(48), c(50)]],
             vec![],
         ));
         dispatch_action(&mut ui, Action::HandCard(0));
@@ -4772,43 +4914,78 @@ mod tests {
     }
 
     #[test]
-    fn joker_copy_jack_with_cancel_and_guess() {
-        // Joker, K♠, 4♦ | Morvan holds K♥, 7♥...
+    fn court_cards_self_cast_and_target_through_ui() {
+        // K♣ King's Standard: Action::PlayCourt deals 1 to every rival and
+        // raises 3 Ward.
         let mut ui = ui_for(table(
-            [vec![c(JOKER_A), c(12), c(29)], vec![c(25), c(19), c(16)], vec![c(33), c(34)], vec![c(48), c(49)]],
+            [vec![c(51), c(29)], vec![c(25), c(19)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
         ));
         dispatch_action(&mut ui, Action::HandCard(0));
         assert_eq!(ui.selected_card, Some(0));
-        dispatch_action(&mut ui, Action::OpenJokerChooser(0));
-        assert!(matches!(ui.overlay, Some(Overlay::JokerSpells { idx: 0 })));
-        dispatch_action(&mut ui, Action::ChooseJokerCopy(CopySpell::Jack));
-        assert!(ui.overlay.is_none());
-        assert!(matches!(
-            ui.plan,
-            Some(TargetPlan {
-                source: PlaySource::JokerCopy { idx: 0, copy: CopySpell::Jack },
-                ..
-            })
+        dispatch_action(&mut ui, Action::PlayCourt(0));
+        assert_eq!(ui.game.players[1].hp, MAX_HP - 1);
+        assert_eq!(ui.game.players[2].hp, MAX_HP - 1);
+        assert_eq!(ui.game.players[3].hp, MAX_HP - 1);
+        assert_eq!(ui.game.players[HUMAN].ward, 3);
+        assert_eq!(ui.game.phase, Phase::AiTurn);
+        assert!(ui.selected_card.is_none() && ui.plan.is_none());
+
+        // J♥ Jack's Vow: heal 2 + 2 Ward as a self-cast court card.
+        let mut ui = ui_for(table(
+            [vec![c(23), c(29)], vec![c(25), c(19)], vec![c(33), c(34)], vec![c(48), c(49)]],
+            vec![],
         ));
+        ui.game.players[HUMAN].hp = 6;
+        dispatch_action(&mut ui, Action::HandCard(0));
+        dispatch_action(&mut ui, Action::PlayCourt(0));
+        assert_eq!(ui.game.players[HUMAN].hp, 8);
+        assert_eq!(ui.game.players[HUMAN].ward, 2);
+
+        // K♠ King's Hex: targeted via the arena panel.
+        let mut ui = ui_for(table(
+            [vec![c(12), c(29)], vec![c(25), c(19)], vec![c(33), c(34)], vec![c(48), c(49)]],
+            vec![],
+        ));
+        dispatch_action(&mut ui, Action::HandCard(0));
+        let tv = compute_target_view(&ui);
+        assert!(tv.candidates.contains(&1) && tv.candidates.contains(&2) && tv.candidates.contains(&3));
+        dispatch_action(&mut ui, Action::TargetPlayer(1));
+        assert_eq!(ui.game.hex_target(), Some(1));
+        assert_eq!(ui.game.phase, Phase::AiTurn);
+
+        // K♥ King's Gift needs a second card in hand; with one it is unselectable.
+        let mut ui = ui_for(table(
+            [vec![c(25)], vec![c(19), c(16)], vec![c(33), c(34)], vec![c(48), c(49)]],
+            vec![],
+        ));
+        assert!(!ui.game.card_action_available(HUMAN, 0));
+        dispatch_action(&mut ui, Action::HandCard(0));
         assert_eq!(ui.selected_card, None);
+        let mut tv = compute_target_view(&ui);
+        assert!(tv.candidates.is_empty());
+        ui.game.players[HUMAN].hand.push(c(29));
+        dispatch_action(&mut ui, Action::HandCard(0));
+        assert_eq!(ui.selected_card, Some(0));
+        tv = compute_target_view(&ui);
+        assert!(tv.candidates.contains(&1));
         dispatch_action(&mut ui, Action::TargetPlayer(1));
-        assert!(matches!(ui.overlay, Some(Overlay::Guess { target: 1, .. })));
-        // Cancelling a Joker-copied guess keeps the target plan.
-        dispatch_action(&mut ui, Action::CancelGuess);
-        assert!(ui.overlay.is_none());
-        assert!(ui.plan.is_some());
+        assert!(matches!(ui.game.awaiting, Some(Await::KingGift { .. })));
+
+        // Q♣ Queen's Command on a healthy AI target: it refuses and takes 2.
+        let mut ui = ui_for(table(
+            [vec![c(50), c(29)], vec![c(25), c(19)], vec![c(33), c(34)], vec![c(48), c(49)]],
+            vec![],
+        ));
+        dispatch_action(&mut ui, Action::HandCard(0));
         dispatch_action(&mut ui, Action::TargetPlayer(1));
-        dispatch_action(&mut ui, Action::Guess(Guess::Seven));
         assert_eq!(ui.game.players[1].hp, MAX_HP - 2);
-        assert!(!ui.game.players[1].hand.contains(&c(19)), "7♥ discarded");
-        assert!(ui.overlay.is_none() && ui.plan.is_none() && ui.selected_card.is_none());
-        assert!(ui.game.players[HUMAN].hand.contains(&c(12)), "K♠ kept, Joker spent");
-        assert_eq!(ui.game.players[HUMAN].hand.len(), 2);
+        assert_eq!(ui.game.players[HUMAN].hand, vec![c(29)]);
+        assert_eq!(ui.game.phase, Phase::AiTurn);
     }
 
     #[test]
-    fn joker_copy_fireball_target_plan_and_reveal_copy() {
+    fn joker_copy_fireball_and_duel_target_plans() {
         // Copy Ace via plan -> target -> damage.
         let mut ui = ui_for(table(
             [vec![c(JOKER_A), c(12), c(29)], vec![c(25), c(19), c(16)], vec![c(33), c(34)], vec![c(48), c(49)]],
@@ -4822,21 +4999,38 @@ mod tests {
         assert_eq!(ui.game.players[2].hp, MAX_HP - 2);
         assert_eq!(ui.game.phase, Phase::AiTurn);
 
-        // Copy Queen via plan -> target -> Await::Reveal; AckReveal finishes.
+        // Copy Two via plan -> target -> Await::Wager; the borrowed duel resolves.
         let mut ui = ui_for(table(
             [vec![c(JOKER_A), c(12), c(29)], vec![c(25), c(19), c(16)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
         ));
         dispatch_action(&mut ui, Action::HandCard(0));
         dispatch_action(&mut ui, Action::OpenJokerChooser(0));
-        dispatch_action(&mut ui, Action::ChooseJokerCopy(CopySpell::Queen));
+        dispatch_action(&mut ui, Action::ChooseJokerCopy(CopySpell::Two));
+        assert!(matches!(
+            ui.plan,
+            Some(TargetPlan {
+                source: PlaySource::JokerCopy { copy: CopySpell::Two, .. },
+                ..
+            })
+        ));
         dispatch_action(&mut ui, Action::TargetPlayer(1));
-        assert!(matches!(ui.game.awaiting, Some(Await::Reveal { .. })));
-        assert!(ui.overlay.is_none(), "reveal is driven by awaiting state");
-        dispatch_action(&mut ui, Action::AckReveal);
+        assert!(matches!(ui.game.awaiting, Some(Await::Wager { human_is_caster: true, .. })));
+        let k_idx = ui.game.players[HUMAN].hand.iter().position(|x| *x == c(12)).unwrap();
+        dispatch_action(&mut ui, Action::ChooseWager(k_idx));
         assert!(ui.game.awaiting.is_none());
-        assert_eq!(ui.game.human_notes.get(&1).cloned().unwrap_or_default().len(), 3);
+        assert!(ui.plan.is_none() && ui.selected_card.is_none());
+        assert!(ui.game.log.iter().any(|l| l.text.contains("wagers")));
         assert_eq!(ui.game.phase, Phase::AiTurn);
+
+        // The Joker's menu offers only the six basic spells.
+        assert_eq!(CopySpell::ALL.len(), 6);
+        for copy in CopySpell::ALL {
+            assert!(!copy.name().contains("Jack"));
+            assert!(!copy.name().contains("Queen"));
+            assert!(!copy.name().contains("King"));
+            assert!(!copy.name().contains("Hex"));
+        }
     }
 
     #[test]
@@ -4946,9 +5140,9 @@ mod tests {
 
     #[test]
     fn king_gift_flow_gives_cursed_queen_safely() {
-        // K♠, Cursed Queen, 4♦, 5♣ | Morvan: 3♣, 7♥...
+        // K♥, Cursed Queen, 4♦, 5♣ | Morvan: 3♣, 7♥...
         let mut ui = ui_for(table(
-            [vec![c(12), c(11), c(29), c(4)], vec![c(41), c(19), c(16)], vec![c(33), c(34)], vec![c(48), c(49)]],
+            [vec![c(25), c(11), c(29), c(4)], vec![c(41), c(19), c(16)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
         ));
         dispatch_action(&mut ui, Action::HandCard(0));
@@ -4972,9 +5166,9 @@ mod tests {
 
     #[test]
     fn queen_gaze_flow_reveals_and_remembers() {
-        // Q♥, 4♦, 5♣ | Morvan: K♥, 7♥, 4♥
+        // Q♦, 4♦, 5♣ | Morvan: K♥, 7♥, 4♥
         let mut ui = ui_for(table(
-            [vec![c(24), c(29), c(4)], vec![c(25), c(19), c(16)], vec![c(33), c(34)], vec![c(48), c(49)]],
+            [vec![c(37), c(29), c(4)], vec![c(25), c(19), c(16)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
         ));
         dispatch_action(&mut ui, Action::HandCard(0));
@@ -5007,7 +5201,7 @@ mod tests {
         assert!(matches!(ui.plan, Some(TargetPlan { need: 1, .. })));
         dispatch_action(&mut ui, Action::TargetPlayer(1));
         let cards = match ui.game.awaiting.clone() {
-            Some(Await::Steal { target: 1, cards }) => cards,
+            Some(Await::Steal { target: 1, cards, replacement: false }) => cards,
             other => panic!("expected steal prompt, got {:?}", other),
         };
         assert_eq!(cards.len(), 4);
@@ -5019,6 +5213,85 @@ mod tests {
         assert_eq!(ui.game.players[1].hand.len(), 4, "3 kept + next turn's draw");
         assert_eq!(ui.game.human_notes.get(&1).cloned().unwrap_or_default().len(), 3);
         assert_eq!(ui.game.phase, Phase::AiTurn);
+    }
+
+    #[test]
+    fn queen_command_on_human_requires_an_answer() {
+        let make = |human: Vec<Card>| {
+            let mut g = table(
+                [
+                    human,
+                    vec![c(50), c(17), c(19)],
+                    vec![c(33), c(34)],
+                    vec![c(48), c(49)],
+                ],
+                vec![],
+            );
+            g.current = 1;
+            g.phase = Phase::AiTurn;
+            g.play_court(1, 0, Some(HUMAN), None);
+            g
+        };
+
+        // Yield: discard the highest card (K♥), take no damage.
+        let mut ui = ui_for(make(vec![c(25), c(29), c(4)]));
+        let Some(Await::Command { caster, highest, damage }) = ui.game.awaiting.clone() else {
+            panic!("expected Queen's Command prompt, got {:?}", ui.game.awaiting);
+        };
+        assert_eq!(caster, 1);
+        assert_eq!(damage, 2);
+        assert_eq!(highest, c(25));
+        assert!(matches!(ui.game.phase, Phase::Resolving));
+        dispatch_action(&mut ui, Action::CommandDiscard);
+        assert!(ui.game.awaiting.is_none());
+        assert_eq!(ui.game.players[HUMAN].hp, MAX_HP);
+        assert!(!ui.game.players[HUMAN].hand.contains(&c(25)));
+        assert!(ui.game.players[HUMAN].alive);
+        assert_eq!(ui.game.phase, Phase::AiTurn);
+        assert_eq!(ui.game.current, 2);
+
+        // Refuse: keep the hand, take 2 fire damage.
+        let mut ui = ui_for(make(vec![c(25), c(29), c(4)]));
+        dispatch_action(&mut ui, Action::CommandTakeDamage);
+        assert!(ui.game.awaiting.is_none());
+        assert_eq!(ui.game.players[HUMAN].hp, MAX_HP - 2);
+        assert!(ui.game.players[HUMAN].hand.contains(&c(25)));
+        assert_eq!(ui.game.phase, Phase::AiTurn);
+        assert_eq!(ui.game.current, 2);
+
+        // Cursed Queen holder yielding is eliminated; the action still resolves.
+        let mut ui = ui_for(make(vec![c(11), c(29), c(4)]));
+        dispatch_action(&mut ui, Action::CommandDiscard);
+        assert!(!ui.game.players[HUMAN].alive);
+        assert!(ui.game.awaiting.is_none());
+        assert!(ui.overlay.is_none() && ui.selected_card.is_none());
+        assert!(ui.game.log.iter().any(|l| l.text.contains("Cursed Queen was forced out by Queen's Command")));
+    }
+
+    #[test]
+    fn king_ransom_flow_takes_a_card_and_leaves_a_replacement() {
+        // K♦, 4♦ | Morvan holds K♥, 7♥, 4♥...
+        let mut ui = ui_for(table(
+            [vec![c(38), c(29)], vec![c(25), c(19), c(16)], vec![c(33), c(34)], vec![c(48), c(49)]],
+            vec![],
+        ));
+        dispatch_action(&mut ui, Action::HandCard(0));
+        assert_eq!(ui.selected_card, Some(0));
+        dispatch_action(&mut ui, Action::TargetPlayer(1));
+        let cards = match ui.game.awaiting.clone() {
+            Some(Await::Steal { target: 1, cards, replacement: true }) => cards,
+            other => panic!("expected King's Ransom picker, got {:?}", other),
+        };
+        assert_eq!(cards, vec![c(25), c(19), c(16)]);
+        let king_pos = cards.iter().position(|x| *x == c(25)).unwrap();
+        let deck_before = ui.game.deck.len();
+        dispatch_action(&mut ui, Action::ChooseSteal(king_pos));
+        assert!(ui.game.players[HUMAN].hand.contains(&c(25)), "King's Gift taken");
+        assert_eq!(ui.game.players[1].hand.len(), 4, "two kept + replacement + Morvan's turn draw");
+        assert_eq!(ui.game.deck.len(), deck_before - 2, "replacement plus Morvan's turn draw");
+        assert!(ui.game.awaiting.is_none() && ui.plan.is_none() && ui.selected_card.is_none());
+        assert_eq!(ui.game.phase, Phase::AiTurn);
+        assert_eq!(ui.game.current, 1);
     }
 
     #[test]
@@ -5288,6 +5561,13 @@ mod tests {
                 let idx = ui.game.ai_choose_gift(HUMAN, opponent);
                 dispatch_action(ui, Action::ChooseGift(idx));
             }
+            Some(Await::Command { caster, damage, .. }) => {
+                if ui.game.ai_choose_command_take_damage(HUMAN, caster, damage) {
+                    dispatch_action(ui, Action::CommandTakeDamage);
+                } else {
+                    dispatch_action(ui, Action::CommandDiscard);
+                }
+            }
             None => {}
         }
     }
@@ -5377,13 +5657,31 @@ mod tests {
                 }
                 return;
             }
+            if let Some(court) = card.court() {
+                if let Some(kind) = court.target_kind() {
+                    let needs_partner = court.needs_own_partner();
+                    if needs_partner && ui.game.players[HUMAN].hand.len() < 2 {
+                        dispatch_action(ui, Action::CancelSelection);
+                        return;
+                    }
+                    let cands = ui.game.valid_targets(HUMAN, kind);
+                    if let Some(&t) = cands.first() {
+                        dispatch_action(ui, Action::TargetPlayer(t));
+                    } else {
+                        dispatch_action(ui, Action::CancelSelection);
+                    }
+                } else {
+                    dispatch_action(ui, Action::PlayCourt(idx));
+                }
+                return;
+            }
             match card.rank {
                 Rank::Eight => dispatch_action(ui, Action::PlayEight(idx)),
                 Rank::Nine => dispatch_action(ui, Action::PlayNine(idx)),
                 Rank::Ten => dispatch_action(ui, Action::PlayTen(idx)),
-                Rank::Two | Rank::Jack | Rank::Queen | Rank::King | Rank::Ace => {
+                Rank::Two | Rank::Ace => {
                     let kind = target_kind_for_card(card).unwrap();
-                    let needs_partner = matches!(card.rank, Rank::Two | Rank::King);
+                    let needs_partner = card.rank == Rank::Two;
                     if needs_partner && ui.game.players[HUMAN].hand.len() < 2 {
                         dispatch_action(ui, Action::CancelSelection);
                         return;

@@ -511,6 +511,28 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
         tone = BeatTone::Danger;
         cue = SfxCue::Eliminate;
         hold = 1.4;
+    } else if text.contains(" wagers ") {
+        // Wager reveals mention card names (including court cards), so this
+        // must be classified before any card-specific branches.
+        kicker = "DUEL · WAGERS REVEALED".into();
+        tone = BeatTone::Arcane;
+        cue = SfxCue::Guess;
+        hold = 0.95;
+    } else if text.contains("to a duel") {
+        kicker = actor_kicker("DUEL CHALLENGE", actor);
+        tone = BeatTone::Spell;
+        cue = SfxCue::Guess;
+        hold = 0.68;
+    } else if text.contains("tie the duel") {
+        kicker = "DUEL · TIE".into();
+        tone = BeatTone::Spell;
+        cue = SfxCue::GuessMiss;
+        hold = 0.9;
+    } else if text.contains("the duel!") {
+        kicker = "DUEL · WON".into();
+        tone = BeatTone::Danger;
+        cue = SfxCue::GuessHit;
+        hold = 0.95;
     } else if text.contains("guessed right") {
         kicker = "JACK'S GUESS · HIT".into();
         tone = BeatTone::Danger;
@@ -521,6 +543,113 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
         tone = BeatTone::Spell;
         cue = SfxCue::GuessMiss;
         hold = 0.95;
+    } else if text.contains("Jack's Guess")
+        && (text.contains(" guesses ") || text.contains(" guess "))
+    {
+        kicker = "JACK'S GUESS".into();
+        tone = BeatTone::Spell;
+        cue = SfxCue::Guess;
+        hold = 0.82;
+    } else if text.contains("Jack's Vow") && text.contains("restore") {
+        kicker = "JACK'S VOW".into();
+        tone = BeatTone::Good;
+        cue = SfxCue::Ward;
+        hold = 0.98;
+    } else if text.contains("Jack's Windfall")
+        && (text.contains("draws") || text.contains(" draw "))
+    {
+        kicker = "JACK'S WINDFALL".into();
+        tone = BeatTone::Draw;
+        cue = SfxCue::Draw;
+        hold = 0.82;
+    } else if text.contains("Jack's Shakedown")
+        && (text.contains("against")
+            || text.contains("gives up")
+            || text.contains("give up")
+            || text.contains("fire damage"))
+    {
+        kicker = "JACK'S SHAKEDOWN".into();
+        tone = if text.contains("fire damage") {
+            BeatTone::Damage
+        } else {
+            BeatTone::Danger
+        };
+        cue = if text.contains("fire damage") {
+            SfxCue::Damage
+        } else {
+            SfxCue::GuessHit
+        };
+        hold = 0.9;
+    } else if text.contains("Queen's Mercy") && text.contains("rival restores") {
+        kicker = "QUEEN'S MERCY".into();
+        tone = BeatTone::Good;
+        cue = SfxCue::Ward;
+        hold = 0.98;
+    } else if text.contains("Queen's Command")
+        && (text.contains("orders")
+            || text.contains(" order ")
+            || text.contains("yields")
+            || text.contains("yield")
+            || text.contains("defies")
+            || text.contains("defy")
+            || text.contains("no card to yield")
+            || text.contains("fire damage from Queen's Command"))
+    {
+        kicker = "QUEEN'S COMMAND".into();
+        let harm = text.contains("fire damage")
+            || text.contains("blow")
+            || text.contains("defies")
+            || text.contains("defy");
+        tone = if harm {
+            BeatTone::Danger
+        } else {
+            BeatTone::Arcane
+        };
+        cue = if harm { SfxCue::Damage } else { SfxCue::Spell };
+        hold = 0.95;
+    } else if text.contains("King's Hex")
+        && (text.contains("a King's Hex on") || text.contains("fades"))
+    {
+        if text.contains("fades") {
+            kicker = "KING'S HEX FADES".into();
+            tone = BeatTone::Neutral;
+            cue = SfxCue::TurnStart;
+            hold = 0.48;
+        } else {
+            kicker = "KING'S HEX".into();
+            tone = BeatTone::Danger;
+            cue = SfxCue::Spell;
+            hold = 0.95;
+        }
+    } else if text.contains("King's Ransom")
+        && (text.contains("looks to")
+            || text.contains(" look to ")
+            || text.contains("under King's Ransom"))
+    {
+        kicker = "KING'S RANSOM".into();
+        tone = BeatTone::Arcane;
+        cue = SfxCue::Swap;
+        hold = 0.95;
+    } else if text.contains("King's Standard")
+        && (text.contains("rallies")
+            || text.contains("rally")
+            || text.contains("Ward from the King's Standard")
+            || text.contains("fire damage from King's Standard"))
+    {
+        kicker = "KING'S STANDARD".into();
+        if text.contains(" Ward") {
+            tone = BeatTone::Ward;
+            cue = SfxCue::Ward;
+            hold = 0.88;
+        } else if text.contains("fire damage") {
+            tone = BeatTone::Damage;
+            cue = SfxCue::Damage;
+            hold = 0.86;
+        } else {
+            tone = BeatTone::Damage;
+            cue = SfxCue::Spell;
+            hold = 0.86;
+        }
     } else if text.contains("Fire Shield flares") {
         kicker = "FIRE SHIELD TURNS IT BACK".into();
         tone = BeatTone::Ward;
@@ -560,26 +689,6 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
         tone = BeatTone::Damage;
         cue = SfxCue::Fireball;
         hold = 0.66;
-    } else if text.contains("to a duel") {
-        kicker = actor_kicker("DUEL CHALLENGE", actor);
-        tone = BeatTone::Spell;
-        cue = SfxCue::Guess;
-        hold = 0.68;
-    } else if text.contains(" wagers ") {
-        kicker = "DUEL · WAGERS REVEALED".into();
-        tone = BeatTone::Arcane;
-        cue = SfxCue::Guess;
-        hold = 0.95;
-    } else if text.contains("tie the duel") {
-        kicker = "DUEL · TIE".into();
-        tone = BeatTone::Spell;
-        cue = SfxCue::GuessMiss;
-        hold = 0.9;
-    } else if text.contains("the duel!") {
-        kicker = "DUEL · WON".into();
-        tone = BeatTone::Danger;
-        cue = SfxCue::GuessHit;
-        hold = 0.95;
     } else if text.contains("Master Veleho") || text.contains("Joker as") {
         kicker = actor_kicker("MASTER VELEHO", actor);
         tone = BeatTone::Arcane;
@@ -622,13 +731,16 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
         cue = SfxCue::Damage;
         hold = 0.82;
     } else if text.contains("King's Gift")
-        && !text.contains("seals")
-        && (text.contains("exchange") || text.contains("gives") || text.contains("give"))
+        && (text.contains("seals a King's Gift")
+            || text.contains("seal a King's Gift")
+            || text.contains("in the King's Gift")
+            || text.contains("under a King's Gift"))
     {
+        let sealing = text.contains("seals") || text.contains("seal");
         kicker = "KING'S GIFT".into();
         tone = BeatTone::Arcane;
-        cue = SfxCue::Swap;
-        hold = 0.95;
+        cue = if sealing { SfxCue::Spell } else { SfxCue::Swap };
+        hold = if sealing { 0.82 } else { 0.95 };
     } else if text.contains("plunder") {
         kicker = actor_kicker("ROGUE'S HEIST", actor);
         tone = BeatTone::Arcane;
@@ -2383,6 +2495,71 @@ mod tests {
         assert!(toast_texts.iter().any(|k| k.contains("FIRE DAMAGE")), "{toast_texts:?}");
         assert!(!ui.is_presenting());
         assert!(ui.game.log_snapshots.is_none(), "capture buffer must not leak");
+    }
+
+    #[test]
+    fn court_card_beats_use_unique_kickers() {
+        let before = Game::new_game(5);
+        let cases: [(&str, &str); 10] = [
+            (
+                "You play Jack's Vow (Jack of Hearts) and restore 2 HP and raise 2 Ward. (9/10 HP, 2 Ward)",
+                "JACK'S VOW",
+            ),
+            (
+                "You play Jack's Windfall (Jack of Diamonds) and draw 2 cards from the deck. (30 left in the deck.)",
+                "JACK'S WINDFALL",
+            ),
+            (
+                "Morvan plays Jack's Shakedown (Jack of Clubs) against You!",
+                "JACK'S SHAKEDOWN",
+            ),
+            (
+                "You play Queen's Mercy (Queen of Hearts) and restore 3 HP; every rival restores 1 HP. (10/10 HP)",
+                "QUEEN'S MERCY",
+            ),
+            (
+                "Morvan plays Queen's Command (Queen of Clubs) and orders You to submit!",
+                "QUEEN'S COMMAND",
+            ),
+            (
+                "You play King's Hex (King of Spades) and lay a King's Hex on Morvan!",
+                "KING'S HEX",
+            ),
+            (
+                "You take King's Gift (King of Hearts) from Morvan's hand under King's Ransom! Morvan draws a replacement.",
+                "KING'S RANSOM",
+            ),
+            (
+                "Morvan plays King's Standard (King of Clubs) and rallies the court!",
+                "KING'S STANDARD",
+            ),
+            (
+                "You wager King's Hex (King of Spades); Morvan wagers Four of Hearts.",
+                "DUEL · WAGERS REVEALED",
+            ),
+            (
+                "You place Jack's Vow (Jack of Hearts) on the bottom of the deck.",
+                "RECLAIM · RETURN · YOU",
+            ),
+        ];
+        let logs: Vec<LogEntry> = cases
+            .iter()
+            .map(|(text, _)| LogEntry {
+                turn: 2,
+                text: (*text).to_string(),
+                kind: LogKind::Spell,
+                projectiles: Vec::new(),
+            })
+            .collect();
+        let snaps = vec![before.clone(); logs.len()];
+        let beats = build_beats(&before, &logs, &snaps);
+        for (i, (text, expected)) in cases.iter().enumerate() {
+            assert_eq!(
+                beats[i].kicker, *expected,
+                "wrong kicker for {text}: got {}",
+                beats[i].kicker
+            );
+        }
     }
 
     #[test]

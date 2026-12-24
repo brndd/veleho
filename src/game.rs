@@ -1,11 +1,13 @@
 //! Core rules engine for VELEHO 3.0 — Cinder Gambit (single-player, three CPU rivals).
 //!
 //! Every wizard holds a hand of cards and 10 HP. On your turn you draw one
-//! card and play one card (or a pair ritual). Cards cover four strategic
-//! axes: pressure (Fireball, Ninth Wave, Black Magic), defence (Octet Ward,
-//! Protection Magic), information (Queen's Gaze, Jack's Guess) and card
-//! advantage (Reclaim, Stoke, duels). Duels and King's Gifts are simultaneous
-//! hidden-choice subgames resolved in the effect queue. See `rules.rs` for the
+//! card and play one card (or a pair ritual). Number cards cover four strategic
+//! axes: pressure (Fireball, Ninth Wave), defence (Octet Ward, Protection
+//! Magic), information and card advantage (Reclaim, Stoke); duels are hidden
+//! wager subgames. Every Jack, Queen and King is a unique court card with its
+//! own effect, and only Cursed Queen is unplayable. Two to four players take
+//! simultaneous hidden choices (duels, King's Gift) and Queen's Command pauses
+//! for a human target's yield-or-burn answer. See `rules.rs` for the
 //! player-facing summary.
 #![allow(dead_code)]
 
@@ -19,6 +21,16 @@ pub const FIREBALL_DAMAGE: i32 = 2;
 pub const DUEL_DAMAGE: i32 = 2;
 pub const JACK_HIT_DAMAGE: i32 = 2;
 pub const JACK_MISS_DAMAGE: i32 = 1;
+pub const SHAKEDOWN_DAMAGE: i32 = 1;
+pub const COMMAND_DAMAGE: i32 = 2;
+pub const HEX_BONUS: i32 = 1;
+pub const VOW_HEAL: i32 = 2;
+pub const VOW_WARD: i32 = 2;
+pub const MERCY_HEAL: i32 = 3;
+pub const MERCY_RIVAL_HEAL: i32 = 1;
+pub const WINDFALL_DRAW: usize = 2;
+pub const STANDARD_DAMAGE: i32 = 1;
+pub const STANDARD_WARD: i32 = 1;
 pub const WAVE_DAMAGE: i32 = 1;
 pub const WAVE_LAST_DAMAGE: i32 = 2;
 pub const CURSED_FIREBALL_DAMAGE: i32 = 3;
@@ -239,6 +251,32 @@ impl Card {
         self.rank == Rank::Queen && self.suit == Some(Suit::Spades)
     }
 
+    /// The unique court card identity for every Jack, Queen and King.
+    pub fn court(self) -> Option<CourtCard> {
+        let suit = self.suit?;
+        match self.rank {
+            Rank::Jack => Some(match suit {
+                Suit::Spades => CourtCard::JackOfSpades,
+                Suit::Hearts => CourtCard::JackOfHearts,
+                Suit::Diamonds => CourtCard::JackOfDiamonds,
+                Suit::Clubs => CourtCard::JackOfClubs,
+            }),
+            Rank::Queen => Some(match suit {
+                Suit::Spades => CourtCard::QueenOfSpades,
+                Suit::Hearts => CourtCard::QueenOfHearts,
+                Suit::Diamonds => CourtCard::QueenOfDiamonds,
+                Suit::Clubs => CourtCard::QueenOfClubs,
+            }),
+            Rank::King => Some(match suit {
+                Suit::Spades => CourtCard::KingOfSpades,
+                Suit::Hearts => CourtCard::KingOfHearts,
+                Suit::Diamonds => CourtCard::KingOfDiamonds,
+                Suit::Clubs => CourtCard::KingOfClubs,
+            }),
+            _ => None,
+        }
+    }
+
     /// Strength for duels and ordering.
     /// Ace = 1, ..., King = 13, Joker = 14, Cursed Queen = 15.
     pub fn strength(self) -> i32 {
@@ -265,8 +303,13 @@ impl Card {
     }
 
     pub fn name(self) -> String {
-        if self.is_cursed_queen() {
-            return "Cursed Queen (Queen of Spades)".to_string();
+        if let Some(court) = self.court() {
+            return format!(
+                "{} ({} of {})",
+                court.name(),
+                self.rank.name(),
+                self.suit.map(|s| s.name()).unwrap_or("")
+            );
         }
         match (self.rank, self.suit) {
             (Rank::Joker, _) => "Joker".to_string(),
@@ -304,6 +347,193 @@ impl Card {
 
     pub fn asset_name(self) -> String {
         format!("generated/cards/card_{:02}.png", self.id)
+    }
+}
+
+/// The twelve unique court cards. Every Jack, Queen and King has its own
+/// effect, named for what it does; only Cursed Queen is unplayable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CourtCard {
+    JackOfSpades,
+    QueenOfSpades,
+    KingOfSpades,
+    JackOfHearts,
+    QueenOfHearts,
+    KingOfHearts,
+    JackOfDiamonds,
+    QueenOfDiamonds,
+    KingOfDiamonds,
+    JackOfClubs,
+    QueenOfClubs,
+    KingOfClubs,
+}
+
+impl CourtCard {
+    pub const ALL: [CourtCard; 12] = [
+        CourtCard::JackOfSpades,
+        CourtCard::QueenOfSpades,
+        CourtCard::KingOfSpades,
+        CourtCard::JackOfHearts,
+        CourtCard::QueenOfHearts,
+        CourtCard::KingOfHearts,
+        CourtCard::JackOfDiamonds,
+        CourtCard::QueenOfDiamonds,
+        CourtCard::KingOfDiamonds,
+        CourtCard::JackOfClubs,
+        CourtCard::QueenOfClubs,
+        CourtCard::KingOfClubs,
+    ];
+
+    pub fn suit(self) -> Suit {
+        match self {
+            CourtCard::JackOfSpades
+            | CourtCard::QueenOfSpades
+            | CourtCard::KingOfSpades => Suit::Spades,
+            CourtCard::JackOfHearts | CourtCard::QueenOfHearts | CourtCard::KingOfHearts => {
+                Suit::Hearts
+            }
+            CourtCard::JackOfDiamonds
+            | CourtCard::QueenOfDiamonds
+            | CourtCard::KingOfDiamonds => Suit::Diamonds,
+            CourtCard::JackOfClubs | CourtCard::QueenOfClubs | CourtCard::KingOfClubs => {
+                Suit::Clubs
+            }
+        }
+    }
+
+    pub fn rank(self) -> Rank {
+        match self {
+            CourtCard::JackOfSpades
+            | CourtCard::JackOfHearts
+            | CourtCard::JackOfDiamonds
+            | CourtCard::JackOfClubs => Rank::Jack,
+            CourtCard::QueenOfSpades
+            | CourtCard::QueenOfHearts
+            | CourtCard::QueenOfDiamonds
+            | CourtCard::QueenOfClubs => Rank::Queen,
+            CourtCard::KingOfSpades
+            | CourtCard::KingOfHearts
+            | CourtCard::KingOfDiamonds
+            | CourtCard::KingOfClubs => Rank::King,
+        }
+    }
+
+    /// The real card in the 54-card deck for this court identity.
+    pub fn card(self) -> Card {
+        let suit_idx = match self.suit() {
+            Suit::Spades => 0u8,
+            Suit::Hearts => 13,
+            Suit::Diamonds => 26,
+            Suit::Clubs => 39,
+        };
+        let rank_idx = match self.rank() {
+            Rank::Jack => 10,
+            Rank::Queen => 11,
+            _ => 12,
+        };
+        Card::from_id(suit_idx + rank_idx)
+    }
+
+    /// Proper card name, e.g. "King's Hex".
+    pub fn name(self) -> &'static str {
+        match self {
+            CourtCard::JackOfSpades => "Jack's Guess",
+            CourtCard::QueenOfSpades => "Cursed Queen",
+            CourtCard::KingOfSpades => "King's Hex",
+            CourtCard::JackOfHearts => "Jack's Vow",
+            CourtCard::QueenOfHearts => "Queen's Mercy",
+            CourtCard::KingOfHearts => "King's Gift",
+            CourtCard::JackOfDiamonds => "Jack's Windfall",
+            CourtCard::QueenOfDiamonds => "Queen's Gaze",
+            CourtCard::KingOfDiamonds => "King's Ransom",
+            CourtCard::JackOfClubs => "Jack's Shakedown",
+            CourtCard::QueenOfClubs => "Queen's Command",
+            CourtCard::KingOfClubs => "King's Standard",
+        }
+    }
+
+    /// One-line tagline without the strength prefix.
+    pub fn tagline(self) -> &'static str {
+        match self {
+            CourtCard::JackOfSpades => "Priced guess",
+            CourtCard::QueenOfSpades => "Cursed trump",
+            CourtCard::KingOfSpades => "Damage curse",
+            CourtCard::JackOfHearts => "Heal 2 + 2 Ward",
+            CourtCard::QueenOfHearts => "Heal 3 + 1 each",
+            CourtCard::KingOfHearts => "Secret swap",
+            CourtCard::JackOfDiamonds => "Draw 2 cards",
+            CourtCard::QueenOfDiamonds => "Full hand peek",
+            CourtCard::KingOfDiamonds => "Steal + replacement",
+            CourtCard::JackOfClubs => "Strip low + 1 dmg",
+            CourtCard::QueenOfClubs => "Discard high or burn",
+            CourtCard::KingOfClubs => "Rally: 1 dmg + Ward",
+        }
+    }
+
+    /// Complete rules text shown on the selected-card panel and in prompts.
+    pub fn description(self) -> &'static str {
+        match self {
+            CourtCard::JackOfSpades => {
+                "Name a rank against a rival (never Jack; Cursed Queen and Joker need their own guess). Hit: they discard it and take 2 fire damage. Miss: you take 1 fire damage (Fool's Revenge)."
+            }
+            CourtCard::QueenOfSpades => {
+                "Cannot be played. Wins every duel, but if discarded from your hand you are eliminated. Bottom it with a 10, gift it with a King, or lose it to a theft to be safe."
+            }
+            CourtCard::KingOfSpades => {
+                "Hex a rival until the end of your next turn. Every time the hexed rival takes damage, they take 1 extra — from any source, including their own cards."
+            }
+            CourtCard::JackOfHearts => {
+                "Restore 2 HP and gain 2 Ward. A steady swing that blunts the next attack."
+            }
+            CourtCard::QueenOfHearts => {
+                "Restore 3 HP to yourself. Every living rival also restores 1 HP."
+            }
+            CourtCard::KingOfHearts => {
+                "You and the target each secretly give one card, then swap. A safe way to pass Cursed Queen — if they do not pass it back."
+            }
+            CourtCard::JackOfDiamonds => {
+                "Draw 2 cards. Pure card advantage — and a nudge toward the next Rising Stakes."
+            }
+            CourtCard::QueenOfDiamonds => {
+                "Secretly view the target's whole hand. Every card is marked SEEN on their panel until it leaves their hand."
+            }
+            CourtCard::KingOfDiamonds => {
+                "Look at a rival's hand and take one card of your choice. That rival draws a replacement from the deck."
+            }
+            CourtCard::JackOfClubs => {
+                "Choose a rival. They discard their lowest-strength card and take 1 fire damage. If Cursed Queen is their only card, it is forced out and claims them."
+            }
+            CourtCard::QueenOfClubs => {
+                "Choose a rival. They either discard their highest-strength card or take 2 fire damage. Discarding Cursed Queen this way eliminates its holder."
+            }
+            CourtCard::KingOfClubs => {
+                "Deal 1 fire damage to every rival and gain 1 Ward for each rival struck. Fire Shield turns a hit back and denies its Ward."
+            }
+        }
+    }
+
+    /// Target filter for court cards that need a rival; None for self-cast or
+    /// global effects.
+    pub fn target_kind(self) -> Option<TargetKind> {
+        match self {
+            CourtCard::JackOfSpades => Some(TargetKind::Guess),
+            CourtCard::QueenOfSpades => None,
+            CourtCard::KingOfSpades => Some(TargetKind::Hex),
+            CourtCard::JackOfHearts => None,
+            CourtCard::QueenOfHearts => None,
+            CourtCard::KingOfHearts => Some(TargetKind::Gift),
+            CourtCard::JackOfDiamonds => None,
+            CourtCard::QueenOfDiamonds => Some(TargetKind::Gaze),
+            CourtCard::KingOfDiamonds => Some(TargetKind::Ransom),
+            CourtCard::JackOfClubs => Some(TargetKind::Shakedown),
+            CourtCard::QueenOfClubs => Some(TargetKind::Command),
+            CourtCard::KingOfClubs => None,
+        }
+    }
+
+    /// Cards that also need another card in the caster's own hand.
+    pub fn needs_own_partner(self) -> bool {
+        matches!(self, CourtCard::KingOfHearts)
     }
 }
 
@@ -410,22 +640,18 @@ pub enum CopySpell {
     Eight,
     Nine,
     Ten,
-    Jack,
-    Queen,
-    King,
     Ace,
 }
 
 impl CopySpell {
-    pub const ALL: [CopySpell; 9] = [
+    /// The Joker copies only the basic (non-court) spells. Court cards are
+    /// unique and cannot be borrowed.
+    pub const ALL: [CopySpell; 6] = [
         CopySpell::Ace,
         CopySpell::Two,
         CopySpell::Eight,
         CopySpell::Nine,
         CopySpell::Ten,
-        CopySpell::Jack,
-        CopySpell::Queen,
-        CopySpell::King,
         CopySpell::Stoke,
     ];
     pub fn name(self) -> &'static str {
@@ -435,9 +661,6 @@ impl CopySpell {
             CopySpell::Eight => "8 · Octet Ward",
             CopySpell::Nine => "9 · Ninth Wave",
             CopySpell::Ten => "10 · Reclaim",
-            CopySpell::Jack => "J · Jack's Guess",
-            CopySpell::Queen => "Q · Queen's Gaze",
-            CopySpell::King => "K · King's Gift",
             CopySpell::Ace => "A · Fireball",
         }
     }
@@ -445,14 +668,8 @@ impl CopySpell {
         match self {
             CopySpell::Ace => Some(TargetKind::Fireball),
             CopySpell::Two => Some(TargetKind::Duel),
-            CopySpell::Jack => Some(TargetKind::Jack),
-            CopySpell::Queen => Some(TargetKind::Queen),
-            CopySpell::King => Some(TargetKind::King),
             CopySpell::Eight | CopySpell::Nine | CopySpell::Ten | CopySpell::Stoke => None,
         }
-    }
-    pub fn needs_guess(self) -> bool {
-        matches!(self, CopySpell::Jack)
     }
 }
 
@@ -566,12 +783,16 @@ impl Guess {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TargetKind {
     Duel,
-    Jack,
-    Queen,
-    King,
+    Guess,
+    Gaze,
+    Gift,
+    Shakedown,
+    Command,
+    Hex,
+    Ransom,
     Fireball,
     BlackMagic,
 }
@@ -715,8 +936,20 @@ pub enum Await {
         cpu_wager: Card,
         human_is_caster: bool,
     },
-    /// Human cast Rogue's Heist: choose a card to steal from `cards`.
-    Steal { target: usize, cards: Vec<Card> },
+    /// Human cast Rogue's Heist or King's Ransom: choose a card from `cards`.
+    /// With `replacement`, the victim draws a card after the theft (Ransom).
+    Steal {
+        target: usize,
+        cards: Vec<Card>,
+        replacement: bool,
+    },
+    /// Human is the target of an AI's Queen's Command and must choose whether
+    /// to discard their highest card (`highest`) or take `damage` fire damage.
+    Command {
+        caster: usize,
+        highest: Card,
+        damage: i32,
+    },
     /// Human is in a King's Gift and must choose a card to give. The other
     /// participant's gift is already committed (hidden) in `cpu_gift`.
     KingGift {
@@ -733,6 +966,41 @@ pub enum Await {
     },
 }
 
+/// An active King's Hex. It amplifies every damage event the target takes
+/// until the end of the caster's next turn (or until either leaves play).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HexMark {
+    pub target: usize,
+    pub caster: usize,
+    /// Turn number on which the Hex was cast. It expires when the caster
+    /// finishes a later turn.
+    pub cast_turn: u32,
+}
+
+/// Highest-strength card in a hand (first on a tie, e.g. two Jokers).
+pub fn highest_card_in(hand: &[Card]) -> Option<Card> {
+    let mut best: Option<(i32, Card)> = None;
+    for &c in hand {
+        let s = c.strength();
+        if best.map(|(bs, _)| s > bs).unwrap_or(true) {
+            best = Some((s, c));
+        }
+    }
+    best.map(|(_, c)| c)
+}
+
+/// Lowest-strength card in a hand (first on a tie).
+pub fn lowest_card_in(hand: &[Card]) -> Option<Card> {
+    let mut best: Option<(i32, Card)> = None;
+    for &c in hand {
+        let s = c.strength();
+        if best.map(|(bs, _)| s < bs).unwrap_or(true) {
+            best = Some((s, c));
+        }
+    }
+    best.map(|(_, c)| c)
+}
+
 #[derive(Clone, Debug)]
 pub enum Step {
     Fireball { caster: usize, target: usize },
@@ -743,6 +1011,10 @@ pub enum Step {
     Peek { viewer: usize, target: usize },
     KingGift { caster: usize, target: usize },
     Plunder { caster: usize, target: usize },
+    Shakedown { caster: usize, target: usize },
+    Command { caster: usize, target: usize },
+    Ransom { caster: usize, target: usize },
+    Standard { caster: usize },
     BottomDraw { caster: usize },
     BottomChoice { caster: usize, count: usize },
     WaveHit { caster: usize, target: usize },
@@ -831,6 +1103,8 @@ pub struct Game {
     /// Rising Stakes: every time the deck is reborn from the discard pile this
     /// rises by one and all card damage dealt to rivals rises with it.
     pub heat: u32,
+    /// Active King's Hex (at most one — there is one King of Spades).
+    pub hex: Option<HexMark>,
     pub winners: Vec<usize>,
     pub end_reason: Option<EndReason>,
     pub ai_memory: Vec<AiMemory>,
@@ -893,6 +1167,7 @@ impl Game {
             log: Vec::new(),
             rng,
             heat: 0,
+            hex: None,
             winners: Vec::new(),
             end_reason: None,
             ai_memory: vec![AiMemory::default(); 4],
@@ -986,6 +1261,18 @@ impl Game {
         if !p.alive || card.is_cursed_queen() {
             return false;
         }
+        if card.is_joker() {
+            return true;
+        }
+        if let Some(court) = card.court() {
+            if court.needs_own_partner() && p.hand.len() < 2 {
+                return false;
+            }
+            return match court.target_kind() {
+                Some(kind) => !self.valid_targets(pid, kind).is_empty(),
+                None => true,
+            };
+        }
         match card.rank {
             Rank::Ace => !self.valid_targets(pid, TargetKind::Fireball).is_empty(),
             Rank::Two => p.hand.len() >= 2 && !self.valid_targets(pid, TargetKind::Duel).is_empty(),
@@ -997,12 +1284,7 @@ impl Game {
             | Rank::Eight
             | Rank::Nine
             | Rank::Ten => true,
-            Rank::Jack => !self.valid_targets(pid, TargetKind::Jack).is_empty(),
-            Rank::Queen => !self.valid_targets(pid, TargetKind::Queen).is_empty(),
-            Rank::King => {
-                p.hand.len() >= 2 && !self.valid_targets(pid, TargetKind::King).is_empty()
-            }
-            Rank::Joker => true,
+            _ => false,
         }
     }
 
@@ -1031,11 +1313,20 @@ impl Game {
             return false;
         }
         match kind {
-            TargetKind::Fireball | TargetKind::BlackMagic => true,
-            TargetKind::Duel | TargetKind::Jack | TargetKind::Queen | TargetKind::King => {
-                !t.hand.is_empty()
+            TargetKind::Fireball | TargetKind::BlackMagic | TargetKind::Command | TargetKind::Hex => {
+                true
             }
+            TargetKind::Duel
+            | TargetKind::Guess
+            | TargetKind::Gaze
+            | TargetKind::Gift
+            | TargetKind::Shakedown
+            | TargetKind::Ransom => !t.hand.is_empty(),
         }
+    }
+
+    pub fn hex_target(&self) -> Option<usize> {
+        self.hex.map(|h| h.target)
     }
 
     /// Targets valid for a specific black-magic spell (ignoring the pair).
@@ -1367,6 +1658,10 @@ impl Game {
         if amount <= 0 || !self.players[target].alive {
             return 0;
         }
+        let mut amount = amount;
+        // Fire Shield checks the incoming damage before any Hex amplification:
+        // a prevented hit is turned back for its printed amount and the hexed
+        // defender never takes it.
         if let Some(rival) = from {
             if rival != target && self.players[target].fire_shield {
                 self.players[target].fire_shield = false;
@@ -1385,6 +1680,11 @@ impl Game {
                 }
                 return 0;
             }
+        }
+        // King's Hex: every damage event against the hexed wizard is +1,
+        // whether from a rival's card, their own card or a reflection.
+        if self.hex.map(|h| h.target == target).unwrap_or(false) {
+            amount += HEX_BONUS;
         }
         let name = self.name_of(target);
         let (absorbed, through, hp, max_hp, ward) = {
@@ -1481,6 +1781,13 @@ impl Game {
             }
             p.final_hp = p.hp.max(0);
         }
+        if self
+            .hex
+            .map(|h| h.caster == pid || h.target == pid)
+            .unwrap_or(false)
+        {
+            self.hex = None;
+        }
         let cards: Vec<Card> = self.players[pid].hand.drain(..).collect();
         for card in &cards {
             self.mem_remove_card(pid, *card);
@@ -1548,8 +1855,21 @@ impl Game {
             self.end_game(EndReason::SoleSurvivor);
             return;
         }
-        // Empty-hand safety net: a wizard who spent their last card draws one.
+        // King's Hex lasts through the caster's next turn, then fades when
+        // that turn finishes (not on the turn it was cast).
         let actor = self.current;
+        if let Some(h) = self.hex {
+            if h.caster == actor && self.turn_number > h.cast_turn {
+                self.hex = None;
+                if actor == HUMAN {
+                    self.log("Your King's Hex fades.", LogKind::Info);
+                } else {
+                    let name = self.name_of(actor);
+                    self.log(format!("{}'s King's Hex fades.", name), LogKind::Info);
+                }
+            }
+        }
+        // Empty-hand safety net: a wizard who spent their last card draws one.
         if self.players[actor].alive && self.players[actor].hand.is_empty() {
             if self.draw_silent(actor).is_some() {
                 let name = self.name_of(actor);
@@ -1575,6 +1895,7 @@ impl Game {
     fn end_game(&mut self, reason: EndReason) {
         self.queue.clear();
         self.awaiting = None;
+        self.hex = None;
         self.end_reason = Some(reason);
         self.phase = Phase::GameOver;
 
@@ -1701,6 +2022,10 @@ impl Game {
             Step::Peek { viewer, target } => self.resolve_peek(viewer, target),
             Step::KingGift { caster, target } => self.resolve_king_step(caster, target),
             Step::Plunder { caster, target } => self.resolve_plunder_step(caster, target),
+            Step::Shakedown { caster, target } => self.resolve_shakedown(caster, target),
+            Step::Command { caster, target } => self.resolve_command(caster, target),
+            Step::Ransom { caster, target } => self.resolve_ransom_step(caster, target),
+            Step::Standard { caster } => self.resolve_standard(caster),
             Step::BottomDraw { caster } => {
                 if !self.players[caster].alive {
                     return;
@@ -2115,7 +2440,11 @@ impl Game {
         }
         if caster == HUMAN {
             let cards = self.players[target].hand.clone();
-            self.awaiting = Some(Await::Steal { target, cards });
+            self.awaiting = Some(Await::Steal {
+                target,
+                cards,
+                replacement: false,
+            });
         } else {
             let idx = self.ai_choose_steal(caster, target);
             let card = self
@@ -2125,6 +2454,286 @@ impl Game {
                 .copied()
                 .unwrap_or(self.players[target].hand[0]);
             self.resolve_plunder(caster, target, card);
+        }
+    }
+
+    // ---- unique court effects -------------------------------------------------
+
+    /// Jack of Clubs · Jack's Shakedown: the target discards their lowest
+    /// card and takes 1 fire damage (a discarded Cursed Queen claims them).
+    fn resolve_shakedown(&mut self, caster: usize, target: usize) {
+        if !self.players[target].alive {
+            return;
+        }
+        let Some(card) = lowest_card_in(&self.players[target].hand) else {
+            self.apply_card_damage(target, SHAKEDOWN_DAMAGE, "Jack's Shakedown", caster);
+            return;
+        };
+        if let Some(idx) = self.players[target].hand.iter().position(|c| *c == card) {
+            self.players[target].hand.remove(idx);
+        }
+        self.discard.push(card);
+        self.mem_remove_card(target, card);
+        let tname = self.name_of(target);
+        self.log(
+            format!(
+                "{} {} up {} to Jack's Shakedown!",
+                tname,
+                verb(target, "gives", "give"),
+                card.name()
+            ),
+            LogKind::Spell,
+        );
+        if card.is_cursed_queen() {
+            self.players[target].final_card = Some(card);
+            self.eliminate(
+                target,
+                "Cursed Queen was forced out by Jack's Shakedown",
+                Some(card),
+            );
+            return;
+        }
+        self.apply_card_damage(target, SHAKEDOWN_DAMAGE, "Jack's Shakedown", caster);
+    }
+
+    /// Queen of Clubs · Queen's Command: the target chooses between discarding
+    /// their highest card and taking 2 fire damage. Humans choose in a modal;
+    /// CPU targets decide with `ai_choose_command_take_damage`.
+    fn resolve_command(&mut self, caster: usize, target: usize) {
+        if !self.players[target].alive {
+            return;
+        }
+        let damage = self.card_damage(COMMAND_DAMAGE);
+        let highest = highest_card_in(&self.players[target].hand);
+        let Some(highest) = highest else {
+            let tname = self.name_of(target);
+            self.log(
+                format!(
+                    "{} {} no card to yield to Queen's Command and takes the blow!",
+                    tname,
+                    verb(target, "has", "have")
+                ),
+                LogKind::Spell,
+            );
+            self.apply_damage(target, damage, "Queen's Command", Some(caster));
+            return;
+        };
+        if target == HUMAN {
+            self.awaiting = Some(Await::Command {
+                caster,
+                highest,
+                damage,
+            });
+            return;
+        }
+        if self.ai_choose_command_take_damage(target, caster, damage) {
+            let tname = self.name_of(target);
+            self.log(
+                format!(
+                    "{} {} Queen's Command and takes the blow!",
+                    tname,
+                    verb(target, "defies", "defy")
+                ),
+                LogKind::Spell,
+            );
+            self.apply_damage(target, damage, "Queen's Command", Some(caster));
+        } else {
+            self.discard_to_command(target, highest);
+        }
+    }
+
+    /// The command target yields their highest card instead of taking damage.
+    fn discard_to_command(&mut self, target: usize, card: Card) {
+        if let Some(idx) = self.players[target].hand.iter().position(|c| *c == card) {
+            self.players[target].hand.remove(idx);
+            self.discard.push(card);
+            self.mem_remove_card(target, card);
+        }
+        let tname = self.name_of(target);
+        self.log(
+            format!(
+                "{} {} {} to Queen's Command!",
+                tname,
+                verb(target, "yields", "yield"),
+                card.name()
+            ),
+            LogKind::Spell,
+        );
+        if card.is_cursed_queen() {
+            self.players[target].final_card = Some(card);
+            self.eliminate(
+                target,
+                "Cursed Queen was forced out by Queen's Command",
+                Some(card),
+            );
+        }
+    }
+
+    /// Human answer to an AI's Queen's Command: yield the highest card.
+    pub fn submit_command_discard(&mut self) {
+        let Some(Await::Command { highest, .. }) = self.awaiting.clone() else {
+            return;
+        };
+        self.awaiting = None;
+        self.discard_to_command(HUMAN, highest);
+        self.drive();
+    }
+
+    /// Human answer to an AI's Queen's Command: refuse and take the damage.
+    pub fn submit_command_take_damage(&mut self) {
+        let Some(Await::Command { caster, damage, .. }) = self.awaiting.clone() else {
+            return;
+        };
+        self.awaiting = None;
+        self.log("You defy Queen's Command and take the blow!", LogKind::Spell);
+        self.apply_damage(HUMAN, damage, "Queen's Command", Some(caster));
+        self.drive();
+    }
+
+    /// King of Diamonds · King's Ransom: if the caster is human, pause for a
+    /// steal choice; otherwise the AI picks the best card and resolves at once.
+    fn resolve_ransom_step(&mut self, caster: usize, target: usize) {
+        if !self.players[caster].alive || !self.players[target].alive {
+            return;
+        }
+        if self.players[target].hand.is_empty() {
+            return;
+        }
+        if caster == HUMAN {
+            let cards = self.players[target].hand.clone();
+            self.awaiting = Some(Await::Steal {
+                target,
+                cards,
+                replacement: true,
+            });
+        } else {
+            let idx = self.ai_choose_steal(caster, target);
+            let card = self
+                .players[target]
+                .hand
+                .get(idx)
+                .copied()
+                .unwrap_or(self.players[target].hand[0]);
+            self.resolve_ransom(caster, target, card);
+        }
+    }
+
+    /// Take `card` from `target`'s hand into `caster`'s hand (open to the
+    /// caster), then `target` draws a replacement from the deck.
+    pub fn resolve_ransom(&mut self, caster: usize, target: usize, card: Card) {
+        if !self.players[caster].alive || !self.players[target].alive {
+            return;
+        }
+        let Some(idx) = self.players[target].hand.iter().position(|c| *c == card) else {
+            return;
+        };
+        let seen_hand = self.players[target].hand.clone();
+        self.players[target].hand.remove(idx);
+        self.players[caster].hand.push(card);
+
+        // The caster sees the hand they picked from; the victim knows what
+        // left. Observers lose track of the victim's hand before the new draw.
+        self.mem_set_hand(caster, target, &seen_hand[..]);
+        self.mem_drop_card(caster, target, card);
+        self.mem_add_card(target, caster, card);
+        for ai in 0..4 {
+            if ai != caster && ai != target {
+                self.ai_memory[ai].known.remove(&target);
+            }
+        }
+        if HUMAN != caster && HUMAN != target {
+            self.human_notes.remove(&target);
+        }
+
+        // The victim draws a replacement from the deck (which may rebuild from
+        // the discard pile and raise Rising Stakes).
+        let replacement = self.draw_silent(target);
+
+        let (nc, nt) = (self.name_of(caster), self.name_of(target));
+        let projectiles = vec![
+            CardProjectile::new(target, caster, ProjectileKind::Arcane),
+            CardProjectile::self_cast(target, ProjectileKind::Draw),
+        ];
+        let log_line = if caster == HUMAN {
+            if replacement.is_some() {
+                format!(
+                    "You take {} from {}'s hand under King's Ransom! {} {} a replacement.",
+                    card.name(),
+                    nt,
+                    nt,
+                    verb(target, "draws", "draw")
+                )
+            } else {
+                format!(
+                    "You take {} from {}'s hand under King's Ransom. No replacement remains.",
+                    card.name(),
+                    nt
+                )
+            }
+        } else if target == HUMAN {
+            if replacement.is_some() {
+                format!(
+                    "{} takes {} from your hand under King's Ransom! You {} a replacement.",
+                    nc,
+                    card.name(),
+                    verb(HUMAN, "draws", "draw")
+                )
+            } else {
+                format!(
+                    "{} takes {} from your hand under King's Ransom. No replacement remains.",
+                    nc,
+                    card.name()
+                )
+            }
+        } else if replacement.is_some() {
+            format!(
+                "{} takes a card from {}'s hand under King's Ransom. {} {} a replacement.",
+                nc,
+                nt,
+                nt,
+                verb(target, "draws", "draw")
+            )
+        } else {
+            format!(
+                "{} takes a card from {}'s hand under King's Ransom. No replacement remains.",
+                nc, nt
+            )
+        };
+        self.log_fx(log_line, LogKind::Spell, projectiles);
+    }
+
+    /// King of Clubs · King's Standard: 1 fire damage to every rival; gain 1
+    /// Ward for each rival actually struck (Fire Shield turns a hit back and
+    /// denies its Ward). The Standard still resolves if the caster falls to a
+    /// reflected hit, but a fallen caster gains no further Ward.
+    fn resolve_standard(&mut self, caster: usize) {
+        let targets = self.other_alive(caster);
+        let mut gained = 0;
+        for t in targets {
+            if !self.players[t].alive {
+                continue;
+            }
+            let shielded = self.players[t].fire_shield;
+            self.apply_card_damage(t, STANDARD_DAMAGE, "King's Standard", caster);
+            if !shielded && self.players[caster].alive {
+                self.players[caster].ward += STANDARD_WARD;
+                gained += 1;
+            }
+        }
+        if gained > 0 && self.players[caster].alive {
+            let name = self.name_of(caster);
+            let ward = self.players[caster].ward;
+            self.log_fx(
+                format!(
+                    "{} {} {} Ward from the King's Standard. ({} Ward)",
+                    name,
+                    verb(caster, "gains", "gain"),
+                    gained,
+                    ward
+                ),
+                LogKind::Spell,
+                vec![CardProjectile::self_cast(caster, ProjectileKind::Ward)],
+            );
         }
     }
 
@@ -2379,107 +2988,308 @@ impl Game {
         self.drive();
     }
 
-    pub fn play_jack(&mut self, pid: usize, idx: usize, target: usize, guess: Guess) {
+    /// Play any of the twelve court cards (Jacks, Queens and Kings).
+    ///
+    /// * `target` is required for targeted court cards and ignored for
+    ///   self-cast/global ones.
+    /// * `guess` is required only for Jack of Spades · Jack's Guess.
+    ///
+    /// Cursed Queen is rejected: it can never be played.
+    pub fn play_court(
+        &mut self,
+        pid: usize,
+        idx: usize,
+        target: Option<usize>,
+        guess: Option<Guess>,
+    ) {
         if !self.can_act() || !self.players[pid].alive {
             return;
         }
         let Some(&card) = self.players[pid].hand.get(idx) else {
             return;
         };
-        if card.rank != Rank::Jack {
+        let Some(court) = card.court() else {
+            return;
+        };
+        if court == CourtCard::QueenOfSpades {
             return;
         }
-        if !self.target_allowed(pid, target, TargetKind::Jack) {
-            return;
-        }
-        self.take_hand_card(pid, idx);
-        let (name, tname) = (self.name_of(pid), self.name_of(target));
-        self.log(
-            format!(
-                "{} {} {} and {} \"{}\" against {}.",
-                name,
-                verb(pid, "plays", "play"),
-                card.name(),
-                verb(pid, "guesses", "guess"),
-                guess.label(),
-                tname
-            ),
-            LogKind::Spell,
-        );
-        self.queue.push_back(Step::JackHit {
-            caster: pid,
-            target,
-            guess,
-        });
-        self.drive();
-    }
 
-    pub fn play_queen(&mut self, pid: usize, idx: usize, target: usize) {
-        if !self.can_act() || !self.players[pid].alive {
-            return;
-        }
-        let Some(&card) = self.players[pid].hand.get(idx) else {
-            return;
-        };
-        if card.rank != Rank::Queen || card.is_cursed_queen() {
-            return;
-        }
-        if !self.target_allowed(pid, target, TargetKind::Queen) {
-            return;
-        }
-        self.take_hand_card(pid, idx);
-        let (name, tname) = (self.name_of(pid), self.name_of(target));
-        let at = if target == HUMAN {
-            "your hand".to_string()
+        // Validate everything before spending the card.
+        let target = if let Some(kind) = court.target_kind() {
+            let Some(t) = target else { return };
+            if !self.target_allowed(pid, t, kind) {
+                return;
+            }
+            Some(t)
         } else {
-            format!("{}'s hand", tname)
+            None
         };
-        self.log_fx(
-            format!(
-                "{} {} {} and {} at {}.",
-                name,
-                verb(pid, "plays", "play"),
-                card.name(),
-                verb(pid, "peers", "peer"),
-                at
-            ),
-            LogKind::Spell,
-            vec![CardProjectile::new(pid, target, ProjectileKind::Arcane)],
-        );
-        self.queue.push_back(Step::Peek {
-            viewer: pid,
-            target,
-        });
-        self.drive();
-    }
+        if court.needs_own_partner() && self.players[pid].hand.len() < 2 {
+            return;
+        }
+        if court == CourtCard::JackOfSpades && guess.is_none() {
+            return;
+        }
 
-    pub fn play_king(&mut self, pid: usize, idx: usize, target: usize) {
-        if !self.can_act() || !self.players[pid].alive {
-            return;
-        }
-        let Some(&card) = self.players[pid].hand.get(idx) else {
-            return;
-        };
-        if card.rank != Rank::King {
-            return;
-        }
-        if self.players[pid].hand.len() < 2 || !self.target_allowed(pid, target, TargetKind::King) {
-            return;
-        }
         self.take_hand_card(pid, idx);
-        let (name, tname) = (self.name_of(pid), self.name_of(target));
-        self.log(
-            format!(
-                "{} {} {} and {} a King's Gift with {}.",
-                name,
-                verb(pid, "plays", "play"),
-                card.name(),
-                verb(pid, "seals", "seal"),
-                tname
-            ),
-            LogKind::Spell,
-        );
-        self.queue.push_back(Step::KingGift { caster: pid, target });
+        let name = self.name_of(pid);
+        let plays = verb(pid, "plays", "play");
+        match court {
+            CourtCard::JackOfSpades => {
+                let t = target.unwrap();
+                let tname = self.name_of(t);
+                let g = guess.unwrap();
+                self.log(
+                    format!(
+                        "{} {} {} and {} \"{}\" against {}.",
+                        name,
+                        plays,
+                        card.name(),
+                        verb(pid, "guesses", "guess"),
+                        g.label(),
+                        tname
+                    ),
+                    LogKind::Spell,
+                );
+                self.queue.push_back(Step::JackHit {
+                    caster: pid,
+                    target: t,
+                    guess: g,
+                });
+            }
+            CourtCard::QueenOfSpades => unreachable!("Cursed Queen cannot be played"),
+            CourtCard::KingOfSpades => {
+                let t = target.unwrap();
+                let tname = self.name_of(t);
+                self.log_fx(
+                    format!(
+                        "{} {} {} and {} a King's Hex on {}!",
+                        name,
+                        plays,
+                        card.name(),
+                        verb(pid, "lays", "lay"),
+                        tname
+                    ),
+                    LogKind::Spell,
+                    vec![CardProjectile::new(pid, t, ProjectileKind::Shadow)],
+                );
+                self.hex = Some(HexMark {
+                    target: t,
+                    caster: pid,
+                    cast_turn: self.turn_number,
+                });
+            }
+            CourtCard::JackOfHearts => {
+                let p = &mut self.players[pid];
+                let healed = VOW_HEAL.min(p.max_hp - p.hp).max(0);
+                p.hp += healed;
+                p.ward += VOW_WARD;
+                let (hp, max_hp, ward) = (p.hp, p.max_hp, p.ward);
+                self.log_fx(
+                    format!(
+                        "{} {} {} and {} {} HP and {} {} Ward. ({}/{} HP, {} Ward)",
+                        name,
+                        plays,
+                        card.name(),
+                        verb(pid, "restores", "restore"),
+                        healed,
+                        verb(pid, "raises", "raise"),
+                        VOW_WARD,
+                        hp,
+                        max_hp,
+                        ward
+                    ),
+                    LogKind::Good,
+                    vec![
+                        CardProjectile::self_cast(pid, ProjectileKind::Heal),
+                        CardProjectile::self_cast(pid, ProjectileKind::Ward),
+                    ],
+                );
+            }
+            CourtCard::QueenOfHearts => {
+                let rivals = self.other_alive(pid);
+                let (healed_self, hp, max_hp) = {
+                    let p = &mut self.players[pid];
+                    let healed = MERCY_HEAL.min(p.max_hp - p.hp).max(0);
+                    p.hp += healed;
+                    (healed, p.hp, p.max_hp)
+                };
+                for &t in &rivals {
+                    let p = &mut self.players[t];
+                    let healed = MERCY_RIVAL_HEAL.min(p.max_hp - p.hp).max(0);
+                    p.hp += healed;
+                }
+                let mut shots = vec![CardProjectile::self_cast(pid, ProjectileKind::Heal)];
+                shots.extend(
+                    rivals
+                        .iter()
+                        .map(|&t| CardProjectile::new(pid, t, ProjectileKind::Heal)),
+                );
+                self.log_fx(
+                    format!(
+                        "{} {} {} and {} {} HP; every rival restores {} HP. ({}/{} HP)",
+                        name,
+                        plays,
+                        card.name(),
+                        verb(pid, "restores", "restore"),
+                        healed_self,
+                        MERCY_RIVAL_HEAL,
+                        hp,
+                        max_hp
+                    ),
+                    LogKind::Good,
+                    shots,
+                );
+            }
+            CourtCard::KingOfHearts => {
+                let t = target.unwrap();
+                let tname = self.name_of(t);
+                self.log(
+                    format!(
+                        "{} {} {} and {} a King's Gift with {}.",
+                        name,
+                        plays,
+                        card.name(),
+                        verb(pid, "seals", "seal"),
+                        tname
+                    ),
+                    LogKind::Spell,
+                );
+                self.queue.push_back(Step::KingGift { caster: pid, target: t });
+            }
+            CourtCard::JackOfDiamonds => {
+                let mut drawn = 0;
+                for _ in 0..WINDFALL_DRAW {
+                    if self.draw_silent(pid).is_some() {
+                        drawn += 1;
+                    }
+                }
+                let n = self.deck.len();
+                self.log_fx(
+                    format!(
+                        "{} {} {} and {} {} card{} from the deck. ({} left in the deck.)",
+                        name,
+                        plays,
+                        card.name(),
+                        verb(pid, "draws", "draw"),
+                        drawn,
+                        if drawn == 1 { "" } else { "s" },
+                        n
+                    ),
+                    LogKind::Good,
+                    vec![CardProjectile::self_cast(pid, ProjectileKind::Draw)],
+                );
+            }
+            CourtCard::QueenOfDiamonds => {
+                let t = target.unwrap();
+                let tname = self.name_of(t);
+                let at = if t == HUMAN {
+                    "your hand".to_string()
+                } else {
+                    format!("{}'s hand", tname)
+                };
+                self.log_fx(
+                    format!(
+                        "{} {} {} and {} at {}.",
+                        name,
+                        plays,
+                        card.name(),
+                        verb(pid, "peers", "peer"),
+                        at
+                    ),
+                    LogKind::Spell,
+                    vec![CardProjectile::new(pid, t, ProjectileKind::Arcane)],
+                );
+                self.queue.push_back(Step::Peek {
+                    viewer: pid,
+                    target: t,
+                });
+            }
+            CourtCard::KingOfDiamonds => {
+                let t = target.unwrap();
+                let tname = self.name_of(t);
+                let possessive = if t == HUMAN {
+                    "your hand".to_string()
+                } else {
+                    format!("{}'s hand", tname)
+                };
+                self.log_fx(
+                    format!(
+                        "{} {} {} and {} to {}.",
+                        name,
+                        plays,
+                        card.name(),
+                        verb(pid, "looks", "look"),
+                        possessive
+                    ),
+                    LogKind::Spell,
+                    vec![CardProjectile::new(pid, t, ProjectileKind::Arcane)],
+                );
+                self.queue.push_back(Step::Ransom {
+                    caster: pid,
+                    target: t,
+                });
+            }
+            CourtCard::JackOfClubs => {
+                let t = target.unwrap();
+                let tname = self.name_of(t);
+                self.log_fx(
+                    format!(
+                        "{} {} {} against {}!",
+                        name,
+                        plays,
+                        card.name(),
+                        tname
+                    ),
+                    LogKind::Spell,
+                    vec![CardProjectile::new(pid, t, ProjectileKind::Fire)],
+                );
+                self.queue.push_back(Step::Shakedown {
+                    caster: pid,
+                    target: t,
+                });
+            }
+            CourtCard::QueenOfClubs => {
+                let t = target.unwrap();
+                let tname = self.name_of(t);
+                self.log_fx(
+                    format!(
+                        "{} {} {} and {} {} to submit!",
+                        name,
+                        plays,
+                        card.name(),
+                        verb(pid, "orders", "order"),
+                        tname
+                    ),
+                    LogKind::Spell,
+                    vec![CardProjectile::new(pid, t, ProjectileKind::Arcane)],
+                );
+                self.queue.push_back(Step::Command {
+                    caster: pid,
+                    target: t,
+                });
+            }
+            CourtCard::KingOfClubs => {
+                let targets = self.other_alive(pid);
+                let shots = targets
+                    .iter()
+                    .map(|&t| CardProjectile::new(pid, t, ProjectileKind::Fire))
+                    .collect();
+                self.log_fx(
+                    format!(
+                        "{} {} {} and {} the court!",
+                        name,
+                        plays,
+                        card.name(),
+                        verb(pid, "rallies", "rally")
+                    ),
+                    LogKind::Spell,
+                    shots,
+                );
+                self.queue.push_back(Step::Standard { caster: pid });
+            }
+        }
         self.drive();
     }
 
@@ -2517,13 +3327,15 @@ impl Game {
         self.drive();
     }
 
+    /// Play a Joker as any basic (non-court) spell: Stoke, Duel, Octet Ward,
+    /// Ninth Wave, Reclaim or Fireball. The Joker is spent; court cards are
+    /// unique and cannot be copied.
     pub fn play_joker_copy(
         &mut self,
         pid: usize,
         joker_idx: usize,
         copy: CopySpell,
         target: Option<usize>,
-        guess: Option<Guess>,
     ) {
         if !self.can_act() || !self.players[pid].alive {
             return;
@@ -2537,23 +3349,17 @@ impl Game {
         // Validate the whole play before spending the Joker.
         match copy {
             CopySpell::Stoke | CopySpell::Eight | CopySpell::Nine | CopySpell::Ten => {}
-            CopySpell::Two | CopySpell::King => {
+            CopySpell::Two => {
                 let Some(t) = target else { return };
-                let kind = copy.target_kind().unwrap();
-                if self.players[pid].hand.len() < 2 || !self.target_allowed(pid, t, kind) {
+                if self.players[pid].hand.len() < 2
+                    || !self.target_allowed(pid, t, TargetKind::Duel)
+                {
                     return;
                 }
             }
-            CopySpell::Ace | CopySpell::Queen => {
+            CopySpell::Ace => {
                 let Some(t) = target else { return };
-                let kind = copy.target_kind().unwrap();
-                if !self.target_allowed(pid, t, kind) {
-                    return;
-                }
-            }
-            CopySpell::Jack => {
-                let Some(t) = target else { return };
-                if guess.is_none() || !self.target_allowed(pid, t, TargetKind::Jack) {
+                if !self.target_allowed(pid, t, TargetKind::Fireball) {
                     return;
                 }
             }
@@ -2635,62 +3441,6 @@ impl Game {
                         vec![CardProjectile::new(pid, t, ProjectileKind::Duel)],
                     );
                     self.queue.push_back(Step::Duel { caster: pid, target: t });
-                }
-            }
-            CopySpell::Jack => {
-                if let (Some(t), Some(g)) = (target, guess) {
-                    self.log(
-                        format!(
-                            "{} {} \"{}\" against {} with the borrowed Jack.",
-                            name,
-                            verb(pid, "guesses", "guess"),
-                            g.label(),
-                            tname
-                        ),
-                        LogKind::Spell,
-                    );
-                    self.queue.push_back(Step::JackHit {
-                        caster: pid,
-                        target: t,
-                        guess: g,
-                    });
-                }
-            }
-            CopySpell::Queen => {
-                if let Some(t) = target {
-                    let at = if t == HUMAN {
-                        "your hand".to_string()
-                    } else {
-                        format!("{}'s hand", tname)
-                    };
-                    self.log_fx(
-                        format!(
-                            "{} {} at {} with the borrowed Queen.",
-                            name,
-                            verb(pid, "peers", "peer"),
-                            at
-                        ),
-                        LogKind::Spell,
-                        vec![CardProjectile::new(pid, t, ProjectileKind::Arcane)],
-                    );
-                    self.queue.push_back(Step::Peek {
-                        viewer: pid,
-                        target: t,
-                    });
-                }
-            }
-            CopySpell::King => {
-                if let Some(t) = target {
-                    self.log(
-                        format!(
-                            "{} {} a King's Gift with {} using the borrowed King.",
-                            name,
-                            verb(pid, "seals", "seal"),
-                            tname
-                        ),
-                        LogKind::Spell,
-                    );
-                    self.queue.push_back(Step::KingGift { caster: pid, target: t });
                 }
             }
             CopySpell::Ace => {
@@ -2950,14 +3700,23 @@ impl Game {
     }
 
     pub fn submit_steal(&mut self, idx: usize) {
-        let Some(Await::Steal { target, cards }) = self.awaiting.clone() else {
+        let Some(Await::Steal {
+            target,
+            cards,
+            replacement,
+        }) = self.awaiting.clone()
+        else {
             return;
         };
         let Some(&card) = cards.get(idx) else {
             return;
         };
         self.awaiting = None;
-        self.resolve_plunder(HUMAN, target, card);
+        if replacement {
+            self.resolve_ransom(HUMAN, target, card);
+        } else {
+            self.resolve_plunder(HUMAN, target, card);
+        }
         self.drive();
     }
 
@@ -3095,6 +3854,7 @@ mod tests {
         g.phase = Phase::HumanTurn;
         g.turn_number = 1;
         g.heat = 0;
+        g.hex = None;
         g.winners.clear();
         g.end_reason = None;
         g.ai_memory = vec![AiMemory::default(); 4];
@@ -3131,6 +3891,13 @@ mod tests {
                 Some(Await::KingGift { opponent, .. }) => {
                     let idx = g.ai_choose_gift(HUMAN, opponent);
                     g.submit_king_gift(idx);
+                }
+                Some(Await::Command { caster, damage, .. }) => {
+                    if g.ai_choose_command_take_damage(HUMAN, caster, damage) {
+                        g.submit_command_take_damage();
+                    } else {
+                        g.submit_command_discard();
+                    }
                 }
                 Some(Await::Reveal { .. }) => g.ack_reveal(),
                 None => break,
@@ -3318,7 +4085,7 @@ mod tests {
         assert_eq!(g.players[1].hand.len(), 2, "one kept card + next turn's draw");
         assert_eq!(g.players[HUMAN].hp, MAX_HP);
         let log = log_text(&g);
-        assert!(log.contains("You wager King of Spades; Morvan wagers"), "reveal logged: {log}");
+        assert!(log.contains("You wager King's Hex (King of Spades); Morvan wagers"), "reveal logged: {log}");
         assert!(g.ai_memory[1].known.get(&HUMAN).map(|v| v.contains(&c("KS"))).unwrap_or(false));
         assert!(g.human_notes.get(&1).map(|v| !v.contains(&cpu_wager)).unwrap_or(true), "loser's wager is gone, not held");
 
@@ -3397,7 +4164,7 @@ mod tests {
             &mut g,
             [vec![c("JS"), c("4D"), c("5C")], vec![c("7H"), c("3C"), c("6D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
-        g.play_jack(HUMAN, 0, 1, Guess::Seven);
+        g.play_court(HUMAN, 0, Some(1), Some(Guess::Seven));
         assert_eq!(g.players[1].hp, MAX_HP - 2);
         assert!(!g.players[1].hand.contains(&c("7H")));
         assert!(g.discard.contains(&c("7H")));
@@ -3410,7 +4177,7 @@ mod tests {
             [vec![c("JS"), c("4D"), c("5C")], vec![c("7H"), c("3C"), c("6D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
         g.players[1].hp = 6;
-        g.play_jack(HUMAN, 0, 1, Guess::King);
+        g.play_court(HUMAN, 0, Some(1), Some(Guess::King));
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1);
         assert_eq!(g.players[1].hp, 6);
         assert!(g.players[1].hand.contains(&c("7H")));
@@ -3424,7 +4191,7 @@ mod tests {
             &mut g,
             [vec![c("JS"), c("4D"), c("5C")], vec![c("QS"), c("3C"), c("6D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
-        g.play_jack(HUMAN, 0, 1, Guess::CursedQueen);
+        g.play_court(HUMAN, 0, Some(1), Some(Guess::CursedQueen));
         assert!(!g.players[1].alive, "Cursed Queen forced out eliminates its holder");
         assert_eq!(g.phase, Phase::AiTurn);
         assert_eq!(g.current, 2, "dead Morvan is skipped");
@@ -3436,7 +4203,7 @@ mod tests {
             &mut g,
             [vec![c("JS"), c("4D"), c("5C")], vec![c("QS"), c("3C"), c("6D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
-        g.play_jack(HUMAN, 0, 1, Guess::Queen);
+        g.play_court(HUMAN, 0, Some(1), Some(Guess::Queen));
         assert!(g.players[1].alive);
         assert!(g.players[HUMAN].hp == MAX_HP - 1, "wrong guess: Queen does not match Cursed Queen");
     }
@@ -3446,10 +4213,15 @@ mod tests {
         let mut g = table();
         deal(
             &mut g,
-            [vec![c("QH"), c("4D"), c("5C")], vec![c("KH"), c("3C"), c("6D"), c("QS")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+            [
+                vec![c("QD"), c("4D"), c("5C")],
+                vec![c("KH"), c("3C"), c("6D"), c("QS")],
+                vec![c("8D"), c("9D")],
+                vec![c("10D"), c("2S")],
+            ],
         );
         let morvan_hand = g.players[1].hand.clone();
-        g.play_queen(HUMAN, 0, 1);
+        g.play_court(HUMAN, 0, Some(1), None);
         let Some(Await::Reveal { cards, .. }) = g.awaiting.clone() else {
             panic!("expected reveal");
         };
@@ -3459,17 +4231,22 @@ mod tests {
         assert!(g.awaiting.is_none());
         assert_eq!(g.phase, Phase::AiTurn);
 
-        // AI Morvan peeks at AI Selene: memory updated, log hides the cards.
+        // AI Morvan peeks at AI Selene with Queen of Diamonds: memory updated,
+        // log hides the cards.
         let mut g = table();
         deal(
             &mut g,
-            [vec![c("QH"), c("4D"), c("5C")], vec![c("QS"), c("3C"), c("6D")], vec![c("KH"), c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+            [
+                vec![c("4H"), c("5C")],
+                vec![c("QD"), c("3C"), c("6D")],
+                vec![c("KH"), c("8D"), c("9D")],
+                vec![c("10D"), c("2S")],
+            ],
         );
-        g.players[1].hand[0] = c("QC"); // non-Cursed Queen
         let selene_hand = g.players[2].hand.clone();
         g.current = 1;
         g.phase = Phase::AiTurn;
-        g.play_queen(1, 0, 2);
+        g.play_court(1, 0, Some(2), None);
         assert_eq!(g.cards_known_by(1, 2), selene_hand);
         assert!(g.human_notes.is_empty());
         let log = log_text(&g);
@@ -3506,13 +4283,18 @@ mod tests {
         let mut g = table();
         deal(
             &mut g,
-            [vec![c("AS"), c("4D"), c("5C")], vec![c("KS"), c("4H"), c("8C"), c("9S")], vec![c("KD"), c("3D"), c("7H"), joker(1)], vec![c("AD"), c("10D"), c("6D")]],
+            [
+                vec![c("AS"), c("4D"), c("5C")],
+                vec![c("KH"), c("4H"), c("8C"), c("9S")],
+                vec![c("KD"), c("3D"), c("7H"), joker(1)],
+                vec![c("AD"), c("10D"), c("6D")],
+            ],
         );
         g.human_notes.insert(2, vec![c("KD"), c("3D")]);
         g.ai_memory[1].known.insert(2, vec![c("KD")]);
         g.current = 1;
         g.phase = Phase::AiTurn;
-        g.play_king(1, 0, 2);
+        g.play_court(1, 0, Some(2), None);
         // Both gifts were chosen: Morvan gives 4♥ (lowest), Selene gives 3♦.
         assert!(g.players[2].hand.contains(&c("4H")));
         assert!(g.players[1].hand.contains(&c("3D")));
@@ -3530,9 +4312,14 @@ mod tests {
         let mut g = table();
         deal(
             &mut g,
-            [vec![c("KS"), c("QS"), c("4D"), c("5C")], vec![c("9H"), c("3C"), c("4C"), c("6D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+            [
+                vec![c("KH"), c("QS"), c("4D"), c("5C")],
+                vec![c("9H"), c("3C"), c("4C"), c("6D")],
+                vec![c("8D"), c("9D")],
+                vec![c("10D"), c("QD")],
+            ],
         );
-        g.play_king(HUMAN, 0, 1);
+        g.play_court(HUMAN, 0, Some(1), None);
         assert!(matches!(g.awaiting, Some(Await::KingGift { opponent: 1, human_is_caster: true, .. })));
         let q_idx = g.players[HUMAN].hand.iter().position(|x| *x == c("QS")).unwrap();
         g.submit_king_gift(q_idx);
@@ -3556,7 +4343,7 @@ mod tests {
         );
         g.play_black_pair(HUMAN, BlackSpell::RoguesHeist, &[1]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "pip 7 costs 1 HP");
-        let Some(Await::Steal { target, cards }) = g.awaiting.clone() else {
+        let Some(Await::Steal { target, cards, .. }) = g.awaiting.clone() else {
             panic!("expected steal prompt, got {:?}", g.awaiting);
         };
         assert_eq!(target, 1);
@@ -3854,14 +4641,14 @@ mod tests {
     }
 
     #[test]
-    fn joker_copies_any_spell_and_pairs_with_a_low_card() {
+    fn joker_copies_basic_spells_and_pairs_with_a_low_card() {
         // Copy Ace
         let mut g = table();
         deal(
             &mut g,
             [vec![joker(0), c("4D"), c("5C")], vec![c("2H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
-        g.play_joker_copy(HUMAN, 0, CopySpell::Ace, Some(1), None);
+        g.play_joker_copy(HUMAN, 0, CopySpell::Ace, Some(1));
         assert_eq!(g.players[1].hp, MAX_HP - 2);
         assert!(g.discard.contains(&joker(0)));
 
@@ -3871,7 +4658,7 @@ mod tests {
             &mut g,
             [vec![joker(0), c("KS"), c("5C")], vec![c("2H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
-        g.play_joker_copy(HUMAN, 0, CopySpell::Two, Some(1), None);
+        g.play_joker_copy(HUMAN, 0, CopySpell::Two, Some(1));
         assert!(matches!(g.awaiting, Some(Await::Wager { .. })));
         g.submit_wager(0); // K♠
         assert_eq!(g.players[1].hp, MAX_HP - 2);
@@ -3882,7 +4669,7 @@ mod tests {
             &mut g,
             [vec![joker(0), c("4D"), c("5C")], vec![c("2H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
-        g.play_joker_copy(HUMAN, 0, CopySpell::Eight, None, None);
+        g.play_joker_copy(HUMAN, 0, CopySpell::Eight, None);
         assert_eq!(g.players[HUMAN].ward, 3);
         assert_eq!(g.phase, Phase::AiTurn);
 
@@ -3892,7 +4679,7 @@ mod tests {
             &mut g,
             [vec![joker(0), c("4D"), c("5C")], vec![c("2H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
-        g.play_joker_copy(HUMAN, 0, CopySpell::Nine, None, None);
+        g.play_joker_copy(HUMAN, 0, CopySpell::Nine, None);
         assert_eq!(g.players[1].hp, MAX_HP - 1);
         assert_eq!(g.players[2].hp, MAX_HP - 1);
         assert_eq!(g.players[3].hp, MAX_HP - 1);
@@ -3903,37 +4690,9 @@ mod tests {
             &mut g,
             [vec![joker(0), c("4D"), c("5C")], vec![c("2H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
-        g.play_joker_copy(HUMAN, 0, CopySpell::Ten, None, None);
+        g.play_joker_copy(HUMAN, 0, CopySpell::Ten, None);
         assert!(matches!(g.awaiting, Some(Await::Bottom { count: 1 })));
         assert_eq!(g.players[HUMAN].hand.len(), 4);
-
-        // Copy Jack with guess
-        let mut g = table();
-        deal(
-            &mut g,
-            [vec![joker(0), c("4D"), c("5C")], vec![c("7H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
-        );
-        g.play_joker_copy(HUMAN, 0, CopySpell::Jack, Some(1), Some(Guess::Seven));
-        assert_eq!(g.players[1].hp, MAX_HP - 2);
-        assert!(!g.players[1].hand.contains(&c("7H")));
-
-        // Copy Queen
-        let mut g = table();
-        deal(
-            &mut g,
-            [vec![joker(0), c("4D"), c("5C")], vec![c("7H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
-        );
-        g.play_joker_copy(HUMAN, 0, CopySpell::Queen, Some(1), None);
-        assert!(matches!(g.awaiting, Some(Await::Reveal { .. })));
-
-        // Copy King
-        let mut g = table();
-        deal(
-            &mut g,
-            [vec![joker(0), c("4D"), c("5C")], vec![c("7H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
-        );
-        g.play_joker_copy(HUMAN, 0, CopySpell::King, Some(1), None);
-        assert!(matches!(g.awaiting, Some(Await::KingGift { .. })));
 
         // Copy Stoke
         let mut g = table();
@@ -3942,7 +4701,7 @@ mod tests {
             [vec![joker(0), c("4D"), c("5C")], vec![c("7H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
         let before = g.players[HUMAN].hand.len();
-        g.play_joker_copy(HUMAN, 0, CopySpell::Stoke, None, None);
+        g.play_joker_copy(HUMAN, 0, CopySpell::Stoke, None);
         assert_eq!(g.players[HUMAN].hand.len(), before, "Joker discarded, one card drawn");
         assert!(g.discard.contains(&joker(0)));
         assert_eq!(g.phase, Phase::AiTurn);
@@ -3985,7 +4744,7 @@ mod tests {
             [vec![c("JS"), c("4D"), c("5C")], vec![c("KH"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
         g.players[HUMAN].ward = 1;
-        g.play_jack(HUMAN, 0, 1, Guess::King); // Morvan holds King: hit! Use Queen to miss.
+        g.play_court(HUMAN, 0, Some(1), Some(Guess::King)); // Morvan holds King: hit! Use Queen to miss.
         assert!(g.players[1].alive);
 
         let mut g = table();
@@ -3994,10 +4753,450 @@ mod tests {
             [vec![c("JS"), c("4D"), c("5C")], vec![c("KH"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
         g.players[HUMAN].fire_shield = true;
-        g.play_jack(HUMAN, 0, 1, Guess::Queen);
+        g.play_court(HUMAN, 0, Some(1), Some(Guess::Queen));
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "own backlash is not reflected");
         assert_eq!(g.players[1].hp, MAX_HP, "Fire Shield did not hurt the target");
         assert!(g.players[HUMAN].fire_shield, "Fire Shield still waits for a rival's card");
+    }
+
+    #[test]
+    fn every_court_card_is_unique() {
+        assert_eq!(CourtCard::ALL.len(), 12);
+        let mut names = HashSet::new();
+        let mut descs = HashSet::new();
+        let mut cards = HashSet::new();
+        for court in CourtCard::ALL {
+            assert!(names.insert(court.name()), "duplicate name {}", court.name());
+            assert!(descs.insert(court.description()), "duplicate description {}", court.name());
+            let c = court.card();
+            assert!(cards.insert(c.id), "duplicate card for {}", court.name());
+            assert_eq!(c.court(), Some(court));
+            assert_eq!(c.rank, court.rank());
+            assert_eq!(c.suit, Some(court.suit()));
+            assert!(c.name().starts_with(court.name()));
+            assert!(court.description().len() > 40, "{} needs real rules text", court.name());
+        }
+        // Only Cursed Queen is unplayable; every other court card is playable
+        // in a fresh four-player table with a stocked rival hand.
+        let mut g = table();
+        let all_others: Vec<Card> = CourtCard::ALL
+            .into_iter()
+            .filter(|c| *c != CourtCard::QueenOfSpades)
+            .map(|c| c.card())
+            .collect();
+        g.players[1].hand = vec![c("4C"), c("5C")];
+        for &card in &all_others {
+            g.current = HUMAN;
+            g.phase = Phase::HumanTurn;
+            g.awaiting = None;
+            g.players[HUMAN].hand = vec![card];
+            let avail = g.card_action_available(HUMAN, 0);
+            if card.court() == Some(CourtCard::KingOfHearts) {
+                assert!(!avail, "King's Gift needs a partner in hand");
+                g.players[HUMAN].hand = vec![card, c("4D")];
+                assert!(g.card_action_available(HUMAN, 0));
+            } else {
+                assert!(avail, "{} should be selectable", card.name());
+            }
+        }
+        g.players[HUMAN].hand = vec![c("QS")];
+        g.players[HUMAN].alive = true;
+        assert!(!g.card_action_available(HUMAN, 0));
+        // Joker only copies the six basic spells.
+        assert_eq!(CopySpell::ALL.len(), 6);
+        assert!(CopySpell::ALL.iter().all(|s| s.name().contains("·")));
+        // Guess still names ranks, with Cursed Queen and Joker as their own guesses.
+        assert!(Guess::CursedQueen.matches(c("QS")));
+        assert!(!Guess::Queen.matches(c("QS")));
+        assert!(Guess::Queen.matches(c("QH")));
+        assert!(Guess::Queen.matches(c("QC")));
+        assert!(Guess::King.matches(c("KC")));
+        assert!(!Guess::from_rank(Rank::Jack).is_some());
+    }
+
+    #[test]
+    fn vow_windfall_mercy_and_standard() {
+        // J♥ Jack's Vow: heal 2 (capped at 10) and gain 2 Ward.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("JH"), c("4C")], vec![c("3C")], vec![c("5D")], vec![c("6D")]],
+        );
+        g.players[HUMAN].hp = 7;
+        g.play_court(HUMAN, 0, None, None);
+        assert_eq!(g.players[HUMAN].hp, 9);
+        assert_eq!(g.players[HUMAN].ward, 2);
+        assert!(log_text(&g).contains("Jack's Vow"));
+
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("JH"), c("4C")], vec![c("3C")], vec![c("5D")], vec![c("6D")]],
+        );
+        g.players[HUMAN].hp = 9;
+        g.play_court(HUMAN, 0, None, None);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP, "healing caps at 10");
+        assert_eq!(g.players[HUMAN].ward, 2);
+
+        // J♦ Jack's Windfall: draw 2 cards.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("JD"), c("4C")], vec![c("3C")], vec![c("5D")], vec![c("6D")]],
+        );
+        g.deck.clear();
+        g.deck.push_back(c("AS"));
+        g.deck.push_back(c("KS"));
+        g.deck.push_back(c("2C"));
+        g.play_court(HUMAN, 0, None, None);
+        assert!(g.players[HUMAN].hand.contains(&c("AS")));
+        assert!(g.players[HUMAN].hand.contains(&c("KS")));
+        assert_eq!(g.players[HUMAN].hand.len(), 3, "kept 4♣ + 2 drawn");
+        assert!(g.discard.contains(&c("JD")), "Windfall itself is in the discard pile");
+
+        // Q♥ Queen's Mercy: self +3, every living rival +1, capped at 10.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("QH"), c("4C")], vec![c("3C")], vec![c("5D")], vec![c("6D")]],
+        );
+        g.players[HUMAN].hp = 4;
+        g.players[1].hp = 8;
+        g.players[2].hp = 10;
+        g.players[3].alive = false;
+        g.players[3].hp = 4;
+        g.play_court(HUMAN, 0, None, None);
+        assert_eq!(g.players[HUMAN].hp, 7);
+        assert_eq!(g.players[1].hp, 9);
+        assert_eq!(g.players[2].hp, 10, "rival healing caps at 10");
+        assert_eq!(g.players[3].hp, 4, "dead rivals are not healed");
+
+        // K♣ King's Standard: 1 fire damage to every rival, +1 Ward per rival
+        // actually struck. Fire Shield turns a hit back and denies its Ward.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("KC"), c("4C")], vec![c("3C")], vec![c("5D")], vec![c("6D")]],
+        );
+        g.players[1].ward = 1; // absorbs the 1 damage, still struck
+        g.players[3].fire_shield = true; // reflects; no Ward from this rival
+        g.play_court(HUMAN, 0, None, None);
+        assert_eq!(g.players[1].hp, MAX_HP, "ward absorbed the Standard hit");
+        assert_eq!(g.players[1].ward, 0);
+        assert_eq!(g.players[2].hp, MAX_HP - 1);
+        assert_eq!(g.players[3].hp, MAX_HP, "Fire Shield prevented its hit");
+        assert!(!g.players[3].fire_shield, "Fire Shield was consumed");
+        // Ward raised from rivals 1 and 2 already sits on the caster, so it
+        // absorbs the 1 reflected back by rival 3 (2 gained - 1 spent = 1).
+        assert_eq!(g.players[HUMAN].hp, MAX_HP, "Ward absorbed the reflected hit");
+        assert_eq!(g.players[HUMAN].ward, 1, "2 Ward gained from rivals 1-2, 1 spent on the reflect");
+
+        // Standard scales with Rising Stakes and Hex.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("KC"), c("4C")], vec![c("3C")], vec![c("5D")], vec![c("6D")]],
+        );
+        g.heat = 1;
+        g.hex = Some(HexMark { target: 2, caster: 3, cast_turn: 1 });
+        g.play_court(HUMAN, 0, None, None);
+        assert_eq!(g.players[1].hp, MAX_HP - 2, "1 + heat 1");
+        assert_eq!(g.players[2].hp, MAX_HP - 3, "1 + heat 1 + hex 1");
+        assert_eq!(g.players[3].hp, MAX_HP - 2);
+        assert_eq!(g.players[HUMAN].ward, 3);
+    }
+
+    #[test]
+    fn shakedown_and_command_offer_distinct_counterplay() {
+        // J♣ Shakedown: discard lowest + 1 fire damage.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("JC"), c("4C")], vec![c("5H"), c("3C"), c("9D")], vec![c("8C")], vec![c("7D")]],
+        );
+        g.play_court(HUMAN, 0, Some(1), None);
+        assert_eq!(g.players[1].hp, MAX_HP - 1);
+        assert!(!g.players[1].hand.contains(&c("3C")), "lowest card discarded");
+        assert!(g.discard.contains(&c("3C")));
+        assert!(g.players[1].hand.contains(&c("5H")) && g.players[1].hand.contains(&c("9D")));
+        assert!(log_text(&g).contains("gives up Three of Clubs to Jack's Shakedown!"));
+
+        // Shakedown on a hand holding only Cursed Queen forces the curse.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("JC"), c("4C")], vec![c("QS")], vec![c("8C")], vec![c("7D")]],
+        );
+        g.play_court(HUMAN, 0, Some(1), None);
+        assert!(!g.players[1].alive);
+        assert_eq!(g.players[1].hp, MAX_HP, "the curse, not damage, eliminates");
+        assert!(log_text(&g).contains("Cursed Queen was forced out by Jack's Shakedown"));
+
+        // Q♣ Command: a healthy AI target refuses to yield a King's Gift and
+        // takes 2 fire damage instead.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("QC"), c("4C")], vec![c("KH"), c("7C")], vec![c("8C")], vec![c("7D")]],
+        );
+        g.play_court(HUMAN, 0, Some(1), None);
+        assert_eq!(g.players[1].hp, MAX_HP - 2);
+        assert!(g.players[1].hand.contains(&c("KH")), "refused to yield King's Gift");
+        assert!(log_text(&g).contains("defies Queen's Command and takes the blow!"));
+
+        // A low-health AI target yields its highest card instead of taking lethal.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("QC"), c("4C")], vec![c("5H"), c("7C")], vec![c("8C")], vec![c("7D")]],
+        );
+        g.players[1].hp = 2;
+        g.play_court(HUMAN, 0, Some(1), None);
+        assert_eq!(g.players[1].hp, 2);
+        assert!(g.players[1].hand.contains(&c("5H")));
+        assert!(!g.players[1].hand.contains(&c("7C")), "yielded highest card");
+        assert!(log_text(&g).contains("yields Seven of Clubs to Queen's Command!"));
+
+        // A Cursed Queen holder refuses (taking damage) rather than discarding
+        // the Queen; with 2 HP that refusal is fatal.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("QC"), c("4C")], vec![c("QS"), c("5H")], vec![c("8C")], vec![c("7D")]],
+        );
+        g.players[1].hp = 2;
+        g.play_court(HUMAN, 0, Some(1), None);
+        assert!(!g.players[1].alive);
+        assert!(g.discard.contains(&c("QS")) && g.discard.contains(&c("5H")), "Cursed Queen stayed in hand and went to discard on knockout");
+        assert!(!log_text(&g).contains("Cursed Queen was forced out by Queen's Command"));
+
+        // An empty-handed rival can only take the damage (scaled by heat).
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("QC"), c("4C")], vec![], vec![c("8C")], vec![c("7D")]],
+        );
+        g.heat = 1;
+        assert!(g.target_allowed(HUMAN, 1, TargetKind::Command));
+        g.play_court(HUMAN, 0, Some(1), None);
+        assert_eq!(g.players[1].hp, MAX_HP - 3, "2 + heat 1");
+        assert!(log_text(&g).contains("has no card to yield to Queen's Command"));
+
+        // Human target: an AI's Queen's Command pauses for a choice, then
+        // discards exactly the highest card.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("KH"), c("4C"), c("2D")], vec![c("QC"), c("5H")], vec![c("8C")], vec![c("7D")]],
+        );
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.play_court(1, 0, Some(HUMAN), None);
+        let Some(Await::Command { caster, highest, damage }) = g.awaiting.clone() else {
+            panic!("expected Queen's Command prompt, got {:?}", g.awaiting);
+        };
+        assert_eq!(caster, 1);
+        assert_eq!(damage, 2);
+        assert_eq!(highest, c("KH"), "King's Gift is the human's highest card");
+        g.submit_command_discard();
+        assert_eq!(g.players[HUMAN].hp, MAX_HP);
+        assert!(!g.players[HUMAN].hand.contains(&c("KH")));
+        assert!(g.players[HUMAN].hand.contains(&c("4C")) && g.players[HUMAN].hand.contains(&c("2D")));
+        assert!(log_text(&g).contains("You yield King's Gift (King of Hearts) to Queen's Command!"));
+
+        // Human target refuses: takes the damage, keeps the card. Fire Shield
+        // turns the refused Command back on the caster.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("KH"), c("4C"), c("2D")], vec![c("QC"), c("5H")], vec![c("8C")], vec![c("7D")]],
+        );
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.play_court(1, 0, Some(HUMAN), None);
+        g.players[HUMAN].fire_shield = true;
+        g.submit_command_take_damage();
+        assert_eq!(g.players[HUMAN].hp, MAX_HP, "Fire Shield prevented the Command damage");
+        assert_eq!(g.players[1].hp, MAX_HP - 2, "and turned 2 back on Morvan");
+        assert!(g.players[HUMAN].hand.contains(&c("KH")), "refusing keeps the highest card");
+        assert!(!g.players[HUMAN].fire_shield);
+
+        // Human Cursed Queen holder who discards to Command is eliminated.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("QS"), c("4C")], vec![c("QC"), c("5H")], vec![c("8C")], vec![c("7D")]],
+        );
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.play_court(1, 0, Some(HUMAN), None);
+        assert!(matches!(g.awaiting, Some(Await::Command { .. })));
+        g.submit_command_discard();
+        assert!(!g.players[HUMAN].alive, "discarding Cursed Queen to Command is lethal");
+        assert!(log_text(&g).contains("Cursed Queen was forced out by Queen's Command"));
+    }
+
+    #[test]
+    fn kings_hex_amplifies_every_hit_and_expires_after_next_turn() {
+        use ProjectileKind::*;
+        // Cast King's Hex, let the three rivals take empty turns, then hit the
+        // hexed rival with Fireball on the next human turn.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("KS"), c("AS"), c("4C")], vec![c("3C"), c("5D")], vec![c("6D"), c("7S")], vec![c("8C"), c("9S")]],
+        );
+        g.players[1].hand.clear(); // keep rivals from having awkward forced draws
+        g.players[2].hand.clear();
+        g.players[3].hand.clear();
+        let at = g.log.len();
+        g.play_court(HUMAN, 0, Some(1), None);
+        assert_eq!(g.hex_target(), Some(1));
+        assert_eq!(g.players[1].hp, MAX_HP, "Hex itself deals no damage");
+        assert_eq!(shots_since(&g, at), vec![(HUMAN, 1, Shadow)]);
+        let cast_turn = g.hex.unwrap().cast_turn;
+        assert_eq!(cast_turn, 1);
+        // Rivals take three empty turns (passing through begin_turn draws).
+        for _ in 0..3 {
+            g.finish_action();
+        }
+        assert_eq!(g.current, HUMAN);
+        assert_eq!(g.hex_target(), Some(1), "Hex survives until the end of the caster's next turn");
+        assert!(g.turn_number > cast_turn);
+        // The kept Ace is the follow-up.
+        let ace_idx = g.players[HUMAN]
+            .hand
+            .iter()
+            .position(|x| *x == c("AS"))
+            .expect("Ace should still be in hand");
+        g.play_ace(HUMAN, ace_idx, 1);
+        assert_eq!(g.players[1].hp, MAX_HP - 3, "Fireball 2 + Hex 1");
+        assert!(g.hex.is_none(), "Hex fades at the end of the caster's next turn");
+        assert!(log_text(&g).contains("Your King's Hex fades."));
+
+        // Self-damage is amplified too: a hexed Cursed Fireball caster pays 2.
+        let mut g2 = table();
+        deal(
+            &mut g2,
+            [vec![c("AS"), c("5C")], vec![c("3C"), c("4C"), c("AH")], vec![c("8D")], vec![c("7D")]],
+        );
+        g2.hex = Some(HexMark { target: 1, caster: HUMAN, cast_turn: 1 });
+        g2.current = 1;
+        g2.phase = Phase::AiTurn;
+        g2.play_black_pair(1, BlackSpell::CursedFireball, &[HUMAN, 2]);
+        assert_eq!(g2.players[1].hp, MAX_HP - 2, "1 self-cost + 1 Hex");
+        assert_eq!(g2.players[HUMAN].hp, MAX_HP - 3, "Cursed Fireball 3");
+        assert_eq!(g2.players[2].hp, MAX_HP - 3);
+
+        // Fire Shield prevents the hit before Hex applies: the hexed target
+        // takes nothing, and the caster suffers the normal 2 reflection.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("AS"), c("4C")], vec![c("3C"), c("5D")], vec![c("8D")], vec![c("7D")]],
+        );
+        g.hex = Some(HexMark { target: 1, caster: HUMAN, cast_turn: 1 });
+        g.players[1].fire_shield = true;
+        g.play_ace(HUMAN, 0, 1);
+        assert_eq!(g.players[1].hp, MAX_HP, "Fire Shield prevented the hit");
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 2, "normal 2 reflected, no Hex bonus on the shielded rival");
+        assert!(!g.players[1].fire_shield);
+
+        // A hexed attacker striking a Fire Shield takes the reflected damage
+        // plus Hex (3 instead of 2).
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("4C")], vec![c("AS"), c("3C")], vec![c("8D")], vec![c("7D")]],
+        );
+        g.hex = Some(HexMark { target: 1, caster: 2, cast_turn: 1 });
+        g.players[HUMAN].fire_shield = true;
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.play_ace(1, 0, HUMAN);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP, "Fire Shield prevented it");
+        assert_eq!(g.players[1].hp, MAX_HP - 3, "reflected 2 + Hex 1");
+        assert!(g.hex.is_some(), "Hex remains after the reflect");
+
+        // Hex ends immediately when its caster (or its target) is eliminated.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("4C")], vec![c("AS"), c("3C")], vec![c("8D")], vec![c("7D")]],
+        );
+        g.hex = Some(HexMark { target: 1, caster: HUMAN, cast_turn: 1 });
+        g.players[HUMAN].hp = 2;
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.play_ace(1, 0, HUMAN);
+        assert!(!g.players[HUMAN].alive);
+        assert!(g.hex.is_none(), "Hex vanishes when its caster falls");
+    }
+
+    #[test]
+    fn kings_ransom_steals_with_replacement_and_stays_fair() {
+        // Human K♦: pick a card from Morvan's revealed hand; Morvan draws a replacement.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("KD"), c("4C")], vec![c("KH"), c("7C"), c("3D")], vec![c("8C")], vec![c("6D")]],
+        );
+        g.play_court(HUMAN, 0, Some(1), None);
+        let Some(Await::Steal { target: 1, cards, replacement: true }) = g.awaiting.clone() else {
+            panic!("expected King's Ransom picker, got {:?}", g.awaiting);
+        };
+        assert_eq!(cards, vec![c("KH"), c("7C"), c("3D")]);
+        let idx = cards.iter().position(|x| *x == c("KH")).unwrap();
+        g.submit_steal(idx);
+        assert!(g.players[HUMAN].hand.contains(&c("KH")));
+        assert!(!g.players[1].hand.contains(&c("KH")));
+        assert_eq!(g.players[1].hand.len(), 4, "2 kept + replacement + Morvan's next-turn draw");
+        assert!(g.players[1].hand.contains(&c("7C")) && g.players[1].hand.contains(&c("3D")));
+        let note = g.human_notes.get(&1).cloned().unwrap_or_default();
+        assert_eq!(note.len(), 2, "thief knows the two kept cards, not the new draw");
+        assert!(note.contains(&c("7C")) && note.contains(&c("3D")) && !note.contains(&c("KH")));
+        assert!(g.ai_memory[1].known.get(&HUMAN).map(|v| v.contains(&c("KH"))).unwrap_or(false), "victim knows what was taken");
+        assert!(log_text(&g).contains("You take King's Gift (King of Hearts) from Morvan's hand under King's Ransom! Morvan draws a replacement."));
+
+        // Stealing Cursed Queen with King's Ransom is safe (the holder draws).
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("KD"), c("4C")], vec![c("QS"), c("7C"), c("3D")], vec![c("8C")], vec![c("6D")]],
+        );
+        g.play_court(HUMAN, 0, Some(1), None);
+        let Some(Await::Steal { cards, replacement: true, .. }) = g.awaiting.clone() else {
+            panic!("expected ransom picker");
+        };
+        let qi = cards.iter().position(|x| x.is_cursed_queen()).unwrap();
+        g.submit_steal(qi);
+        assert!(g.players[HUMAN].alive, "holding Cursed Queen is safe");
+        assert!(g.players[HUMAN].hand.contains(&c("QS")));
+        assert_eq!(g.players[1].hand.len(), 4, "replacement drawn, then Morvan's turn draw");
+
+        // AI vs AI: K♦ takes the best card and the log hides the identity.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("2H"), c("4C")], vec![c("KD"), c("5C")], vec![c("KH"), c("QC"), c("3D")], vec![c("6D"), c("7S")]],
+        );
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.play_court(1, 0, Some(2), None);
+        assert!(g.players[1].hand.contains(&c("QC")), "AI takes Selene's Queen's Command (value 68)");
+        assert!(!g.players[2].hand.contains(&c("QC")));
+        assert_eq!(g.players[2].hand.len(), 4, "stolen card replaced, then Selene's turn draw");
+        let log = log_text(&g);
+        assert!(log.contains("Morvan takes a card from Selene's hand under King's Ransom. Selene draws a replacement."));
+        assert!(!log.contains("Queen's Command (Queen of Clubs)"), "AI-vs-AI ransom must not leak the card: {log}");
+
+        // King's Ransom needs a target with cards; K♥ needs a partner in hand.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("KD"), c("4C")], vec![], vec![], vec![]],
+        );
+        assert!(!g.card_action_available(HUMAN, 0), "no rival has a hand to ransom");
     }
 
     #[test]
@@ -4008,6 +5207,7 @@ mod tests {
         let (mut wins, mut heat_games, mut heat_sum, mut turns_sum, mut fell) =
             ([0u32; 4], 0u32, 0u32, 0u32, 0u32);
         let mut spells: std::collections::BTreeMap<&'static str, u32> = std::collections::BTreeMap::new();
+        let mut court_plays: std::collections::BTreeMap<&'static str, u32> = std::collections::BTreeMap::new();
         let (mut duels, mut jack_hits, mut jack_misses) = (0u32, 0u32, 0u32);
         for seed in 0..n {
             let mut g = Game::new_game(seed.wrapping_mul(104729).wrapping_add(7));
@@ -4056,6 +5256,13 @@ mod tests {
                         }
                     }
                 }
+                if line.contains(" play") || line.contains(" play ") || line.contains("play ") {
+                    for court in CourtCard::ALL {
+                        if line.contains(court.name()) && line.contains("play") {
+                            *court_plays.entry(court.name()).or_insert(0) += 1;
+                        }
+                    }
+                }
             }
         }
         println!(
@@ -4065,6 +5272,7 @@ mod tests {
         );
         println!("duels {duels}, jack hits {jack_hits} / misses {jack_misses}");
         println!("spells {spells:?}");
+        println!("court plays {court_plays:?}");
     }
 
     fn shots_since(g: &Game, from: usize) -> Vec<(usize, usize, ProjectileKind)> {
@@ -4147,7 +5355,7 @@ mod tests {
         g.players[HUMAN].hand = vec![c("JS"), c("4C")];
         g.players[1].hand = vec![c("3C"), c("4D")];
         let at = g.log.len();
-        g.play_jack(HUMAN, 0, 1, Guess::Three);
+        g.play_court(HUMAN, 0, Some(1), Some(Guess::Three));
         assert_eq!(shots_since(&g, at), vec![(HUMAN, 1, Fire)]);
 
         let mut g = table();
@@ -4155,7 +5363,7 @@ mod tests {
         g.players[HUMAN].hand = vec![c("JS"), c("4C")];
         g.players[1].hand = vec![c("4D"), c("5D")];
         let at = g.log.len();
-        g.play_jack(HUMAN, 0, 1, Guess::Three);
+        g.play_court(HUMAN, 0, Some(1), Some(Guess::Three));
         assert_eq!(shots_since(&g, at), vec![(1, HUMAN, Fire)]);
 
         let mut g = table();
@@ -4163,28 +5371,28 @@ mod tests {
         g.players[HUMAN].hand = vec![c("JS"), c("4C")];
         g.players[1].hand = vec![c("QS"), c("4D")];
         let at = g.log.len();
-        g.play_jack(HUMAN, 0, 1, Guess::CursedQueen);
+        g.play_court(HUMAN, 0, Some(1), Some(Guess::CursedQueen));
         assert_eq!(shots_since(&g, at), vec![(HUMAN, 1, Shadow)]);
 
         // Queen's Gaze: an arcane eye-bolt at the hand being read.
         let mut g = table();
         turn_of(&mut g, HUMAN);
-        g.players[HUMAN].hand = vec![c("QH"), c("4C")];
+        g.players[HUMAN].hand = vec![c("QD"), c("4C")];
         g.players[1].hand = vec![c("3C"), c("4D")];
         g.deck.push_back(c("AS"));
         let at = g.log.len();
-        g.play_queen(HUMAN, 0, 1);
+        g.play_court(HUMAN, 0, Some(1), None);
         assert_eq!(shots_since(&g, at), vec![(HUMAN, 1, Arcane)]);
         g.ack_reveal();
 
         // King's Gift: cards fly both ways once the exchange resolves.
         let mut g = table();
         turn_of(&mut g, HUMAN);
-        g.players[HUMAN].hand = vec![c("KS"), c("4C")];
+        g.players[HUMAN].hand = vec![c("KH"), c("4C")];
         g.players[1].hand = vec![c("3C"), c("4D")];
         g.deck.push_back(c("AS"));
         let at = g.log.len();
-        g.play_king(HUMAN, 0, 1);
+        g.play_court(HUMAN, 0, Some(1), None);
         assert!(shots_since(&g, at).is_empty(), "nothing has been exchanged yet");
         g.submit_king_gift(0);
         assert_eq!(
@@ -4247,6 +5455,99 @@ mod tests {
         let at = g.log.len();
         g.play_red_pair(HUMAN, RedSpell::CourtWard);
         assert_eq!(shots_since(&g, at), vec![(HUMAN, HUMAN, Ward)]);
+
+        // ---- unique court cards: every new effect reports its affected players ----
+
+        // J♥ Jack's Vow: heal and ward both land on the caster.
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("JH")];
+        g.players[HUMAN].hp = 6;
+        let at = g.log.len();
+        g.play_court(HUMAN, 0, None, None);
+        assert_eq!(
+            shots_since(&g, at),
+            vec![(HUMAN, HUMAN, Heal), (HUMAN, HUMAN, Ward)]
+        );
+
+        // Q♥ Queen's Mercy: heal lands on the caster and every rival.
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("QH")];
+        g.players[HUMAN].hp = 5;
+        g.players[1].hp = 8;
+        let at = g.log.len();
+        g.play_court(HUMAN, 0, None, None);
+        assert_eq!(
+            shots_since(&g, at),
+            vec![(HUMAN, HUMAN, Heal), (HUMAN, 1, Heal), (HUMAN, 2, Heal), (HUMAN, 3, Heal)]
+        );
+
+        // J♦ Jack's Windfall: draw bolt to the caster themself.
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("JD"), c("4C")];
+        let at = g.log.len();
+        g.play_court(HUMAN, 0, None, None);
+        assert_eq!(shots_since(&g, at), vec![(HUMAN, HUMAN, Draw)]);
+
+        // J♣ Jack's Shakedown: fire bolt at the shaken-down rival.
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("JC")];
+        g.players[1].hand = vec![c("5H"), c("7C")];
+        let at = g.log.len();
+        g.play_court(HUMAN, 0, Some(1), None);
+        assert_eq!(shots_since(&g, at), vec![(HUMAN, 1, Fire)]);
+
+        // Q♣ Queen's Command: arcane order to the target; AI yields without damage.
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("QC")];
+        g.players[1].hand = vec![c("5H"), c("7C")];
+        let at = g.log.len();
+        g.play_court(HUMAN, 0, Some(1), None);
+        assert_eq!(shots_since(&g, at), vec![(HUMAN, 1, Arcane)]);
+
+        // K♠ King's Hex: shadow hex bolt at the target.
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("KS")];
+        let at = g.log.len();
+        g.play_court(HUMAN, 0, Some(1), None);
+        assert_eq!(shots_since(&g, at), vec![(HUMAN, 1, Shadow)]);
+
+        // K♦ King's Ransom: cast look at the hand, then card + draw flow back.
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("KD")];
+        g.players[1].hand = vec![c("3C"), c("4D")];
+        g.deck.push_back(c("AS"));
+        let at = g.log.len();
+        g.play_court(HUMAN, 0, Some(1), None);
+        assert_eq!(shots_since(&g, at), vec![(HUMAN, 1, Arcane)]);
+        let at = g.log.len();
+        g.submit_steal(0);
+        assert_eq!(
+            shots_since(&g, at),
+            vec![(1, HUMAN, Arcane), (1, 1, Draw)]
+        );
+
+        // K♣ King's Standard: fire bolt to every rival, ward bolt back to caster.
+        let mut g = table();
+        turn_of(&mut g, HUMAN);
+        g.players[HUMAN].hand = vec![c("KC")];
+        let at = g.log.len();
+        g.play_court(HUMAN, 0, None, None);
+        assert_eq!(
+            shots_since(&g, at),
+            vec![
+                (HUMAN, 1, Fire),
+                (HUMAN, 2, Fire),
+                (HUMAN, 3, Fire),
+                (HUMAN, HUMAN, Ward)
+            ]
+        );
     }
 
     #[test]
@@ -4263,24 +5564,24 @@ mod tests {
         let mut g = setup(vec![joker(0), c("4C")], vec![]);
         g.deck.push_back(c("AS"));
         let at = g.log.len();
-        g.play_joker_copy(1, 0, CopySpell::Stoke, None, None);
+        g.play_joker_copy(1, 0, CopySpell::Stoke, None);
         assert_eq!(shots_since(&g, at), vec![(1, 1, Draw)]);
 
         let mut g = setup(vec![joker(0), c("KS")], vec![c("3D")]);
         let at = g.log.len();
-        g.play_joker_copy(1, 0, CopySpell::Two, Some(2), None);
+        g.play_joker_copy(1, 0, CopySpell::Two, Some(2));
         let shots = shots_since(&g, at);
         assert_eq!(shots.first(), Some(&(1, 2, Duel)));
         assert!(shots.iter().all(|s| s.2 == Duel));
 
         let mut g = setup(vec![joker(0), c("4C")], vec![]);
         let at = g.log.len();
-        g.play_joker_copy(1, 0, CopySpell::Eight, None, None);
+        g.play_joker_copy(1, 0, CopySpell::Eight, None);
         assert_eq!(shots_since(&g, at), vec![(1, 1, Ward)]);
 
         let mut g = setup(vec![joker(0), c("4C")], vec![]);
         let at = g.log.len();
-        g.play_joker_copy(1, 0, CopySpell::Nine, None, None);
+        g.play_joker_copy(1, 0, CopySpell::Nine, None);
         assert_eq!(
             shots_since(&g, at),
             vec![(1, 0, Wave), (1, 2, Wave), (1, 3, Wave)]
@@ -4289,30 +5590,12 @@ mod tests {
         let mut g = setup(vec![joker(0), c("KS"), c("4C")], vec![]);
         g.deck.extend([c("AS"), c("QS"), c("JS")]);
         let at = g.log.len();
-        g.play_joker_copy(1, 0, CopySpell::Ten, None, None);
+        g.play_joker_copy(1, 0, CopySpell::Ten, None);
         assert_eq!(shots_since(&g, at), vec![(1, 1, Draw)]);
 
         let mut g = setup(vec![joker(0), c("4C")], vec![c("3D"), c("4D")]);
         let at = g.log.len();
-        g.play_joker_copy(1, 0, CopySpell::Jack, Some(2), Some(Guess::Three));
-        assert_eq!(shots_since(&g, at), vec![(1, 2, Fire)]);
-
-        let mut g = setup(vec![joker(0), c("4C")], vec![c("3D"), c("4D")]);
-        let at = g.log.len();
-        g.play_joker_copy(1, 0, CopySpell::Queen, Some(2), None);
-        assert_eq!(shots_since(&g, at), vec![(1, 2, Arcane)]);
-
-        let mut g = setup(vec![joker(0), c("KS")], vec![c("3D"), c("4D")]);
-        let at = g.log.len();
-        g.play_joker_copy(1, 0, CopySpell::King, Some(2), None);
-        assert_eq!(
-            shots_since(&g, at),
-            vec![(1, 2, Arcane), (2, 1, Arcane)]
-        );
-
-        let mut g = setup(vec![joker(0), c("4C")], vec![c("3D"), c("4D")]);
-        let at = g.log.len();
-        g.play_joker_copy(1, 0, CopySpell::Ace, Some(2), None);
+        g.play_joker_copy(1, 0, CopySpell::Ace, Some(2));
         assert_eq!(shots_since(&g, at), vec![(1, 2, Fire)]);
     }
 

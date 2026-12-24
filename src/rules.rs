@@ -22,7 +22,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Four Roads to Victory",
-                "Every card is a trade-off: pressure (Fireball, Ninth Wave, black magic), defence (wards, protection), information (peeks, guesses) or card advantage (Reclaim, Stoke).",
+                "Every card is a trade-off: pressure (Fireball, Ninth Wave, black magic, Clubs), defence (wards, healing, protection), information (Gaze, Guess, Ransom) or card advantage (Reclaim, Windfall, Rogue's Heist).",
             ),
             (
                 "Knockouts",
@@ -30,7 +30,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Card Strength",
-                "For duels: Cursed Queen (15) > Joker (14) > K (13) > Q (12) > J (11) > 10 … 2 > Ace (1). Suits never break ties. Strength is separate from a card's spell.",
+                "For duels: Cursed Queen (15) > Joker (14) > K (13) > Q (12) > J (11) > 10 … 2 > Ace (1). Suits never break ties. Strength is separate from a card's effect.",
             ),
             (
                 "Rising Stakes",
@@ -39,9 +39,13 @@ pub const RULES: &[RulePage] = &[
         ],
     },
     RulePage {
-        kicker: "VELEHO 3.0 · NUMBER CARDS",
-        title: "Two through Ten",
+        kicker: "VELEHO 3.0 · ACES & NUMBER CARDS",
+        title: "Ace Through Ten",
         sections: &[
+            (
+                "A · Fireball",
+                "Deal 2 fire damage to any rival. Simple, direct and always useful — though an Ace is the weakest card to wager in a duel.",
+            ),
             (
                 "2 · Duel",
                 "Both wager a card face down; higher strength wins. The loser discards their wager and takes 2 fire damage. Ties do nothing. Wagers are revealed, and the winner keeps theirs.",
@@ -62,69 +66,95 @@ pub const RULES: &[RulePage] = &[
                 "10 · Reclaim",
                 "Draw 2 cards, then put 1 card from your hand on the bottom of the deck. Cursed Queen returned there is safe, and your hand grows by one.",
             ),
+        ],
+    },
+    RulePage {
+        kicker: "VELEHO 3.0 · THE COURT OF SPADES & HEARTS",
+        title: "Every Face Card Is Unique",
+        sections: &[
             (
-                "Pairs at a Glance",
-                "The two lowest-pip cards of the pair colour are spent (a Joker fills in only when one literal partner is held). Spells are detailed on page 4.",
+                "Jack of Spades · Jack's Guess",
+                "Name a rank against a rival (never Jack; Cursed Queen and Joker each need their own guess). Hit: they discard one and take 2 fire damage. Miss: you take 1 fire damage (Fool's Revenge).",
+            ),
+            (
+                "Queen of Spades · Cursed Queen",
+                "The strongest card (15), and unplayable. If it is discarded from your hand — by Guess, Lesser Evil, Shakedown or a forced Command — you are eliminated. Bottom it, gift it, or lose it to theft to be safe.",
+            ),
+            (
+                "King of Spades · King's Hex",
+                "Hex a rival until the end of your next turn. Every time the hexed rival takes damage, they take 1 extra — from any source, including their own self-costs and reflected hits. Fire Shield prevents the hit before the Hex applies. Ends early if either wizard falls.",
+            ),
+            (
+                "Jack of Hearts · Jack's Vow",
+                "Restore 2 HP and gain 2 Ward. A simple, reliable swing that blunts the next attack.",
+            ),
+            (
+                "Queen of Hearts · Queen's Mercy",
+                "Restore 3 HP to yourself; every living rival also restores 1 HP. A strong rescue when you are low, weaker when rivals are already healthy.",
+            ),
+            (
+                "King of Hearts · King's Gift",
+                "You and the target each secretly choose one card to give; both are swapped. Dump Cursed Queen on someone — or beware a rival dumping it on you.",
             ),
         ],
     },
     RulePage {
-        kicker: "VELEHO 3.0 · COURT & CURSED QUEEN",
-        title: "Jacks, Queens, Kings & Aces",
+        kicker: "VELEHO 3.0 · THE COURT OF DIAMONDS & CLUBS",
+        title: "Fortune and Iron",
         sections: &[
             (
-                "J · Jack's Guess",
-                "Name a rank (never Jack; Cursed Queen and Joker each need their own guess). If the target holds it, they discard one and take 2 fire damage. If not, you take 1 fire damage.",
+                "Jack of Diamonds · Jack's Windfall",
+                "Draw 2 cards. Pure card advantage — and a fast way to reach the next Rising Stakes if the deck is thin.",
             ),
             (
-                "Q · Queen's Gaze",
+                "Queen of Diamonds · Queen's Gaze",
                 "Secretly look at the target's whole hand. Every card is marked SEEN on their panel and remembered for you until it leaves their hand.",
             ),
             (
-                "K · King's Gift",
-                "You and the target each secretly choose one card to give; both are swapped. Dump a curse on someone — or beware a rival dumping Cursed Queen on you.",
+                "King of Diamonds · King's Ransom",
+                "Look at a rival's hand and take one card of your choice into yours. That rival then draws a replacement from the deck. Stealing Cursed Queen is safe for you.",
             ),
             (
-                "Cursed Queen · Queen of Spades",
-                "The strongest card (15). It cannot be played. If it is discarded from your hand (Lesser Evil, Jack's Guess) you are eliminated. Bottom it with 10, gift it, or lose it to a theft to be safe.",
+                "Jack of Clubs · Jack's Shakedown",
+                "Choose a rival. They discard their lowest-strength card and take 1 fire damage. If Cursed Queen is their only card it is the lowest — forced out, and its curse claims them.",
             ),
             (
-                "Cursed Queen in Duels",
-                "Cursed Queen may be wagered in a duel. It always wins and returns to your hand, so its holder cannot lose a duel — but it clogs a hand slot and invites guess attacks.",
+                "Queen of Clubs · Queen's Command",
+                "Choose a rival. They must either discard their highest-strength card or take 2 fire damage. If you are targeted, you choose in a prompt. A Cursed Queen holder who yields is eliminated; refusing keeps the card but takes the hit.",
             ),
             (
-                "A · Fireball",
-                "Deal 2 fire damage to any rival. Simple, direct and always useful — though an Ace is the weakest card to wager in a duel.",
+                "King of Clubs · King's Standard",
+                "Deal 1 fire damage to every rival and gain 1 Ward for each rival struck. Fire Shield turns a hit back on you and denies that rival's Ward. The Standard still hits the others if you fall.",
             ),
         ],
     },
     RulePage {
-        kicker: "VELEHO 3.0 · PAIR MAGIC",
+        kicker: "VELEHO 3.0 · PAIR MAGIC & TIMING",
         title: "Black & Protection Magic",
         sections: &[
+            (
+                "Pairs at a Glance",
+                "A pair is two 3–7s of one colour (Spades/Clubs = Black, Hearts/Diamonds = Protection). With several, the pair spends the two lowest-pip cards; a Joker fills in (as 3 pips) only when exactly one literal partner is held.",
+            ),
             (
                 "Black Magic · Spades & Clubs",
                 "CURSED FIREBALL: take 1 damage; deal 3 fire damage to each of two different rivals. LESSER EVIL: take 1–3 damage; one rival discards their highest card and takes 2 fire damage.",
             ),
             (
-                "ROGUE'S HEIST · PIP-SUM THEFT",
-                "Take 1–3 damage. Look at a rival's hand and steal one card of your choice into yours. Costs no damage to the victim, but wins card quality and information.",
+                "Rogue's Heist · Pip-Sum Theft",
+                "Take 1–3 damage. Look at a rival's hand and steal one card of your choice into yours. The victim keeps the rest and loses the card; costs no damage to the victim.",
             ),
             (
                 "Protection · Hearts & Diamonds",
-                "FIRE SHIELD: the next damage a rival's card deals you is prevented and dealt to them (ends when triggered or at your next turn).",
-            ),
-            (
-                "Mending Bubble & Court Ward",
-                "MENDING BUBBLE restores 4 HP (up to 10). COURT WARD: until your next turn rivals cannot target you with any card.",
+                "FIRE SHIELD: the next damage a rival's card deals you is prevented and dealt to them (ends when triggered or at your next turn). MENDING BUBBLE: restore 4 HP. COURT WARD: until your next turn rivals cannot target you with any card.",
             ),
             (
                 "Pip-Sum Self-Damage",
                 "Black spells use the pair's printed pips (Joker = 3): 6–8 pips cost 1 HP, 9–11 cost 2 HP, 12–14 cost 3 HP. Ward absorbs this cost. Cursed Fireball always costs 1.",
             ),
             (
-                "Timing",
-                "Self-damage is paid first, but the spell still resolves if the caster falls. Ward, not Fire Shield, absorbs self-damage and failed guesses.",
+                "Ward, Timing & Fire Shield",
+                "Ward absorbs any damage 1-for-1 and never expires. Fire Shield reflects any rival card damage — including duel losses, Standard hits and a refused Command — but not self-costs or Fool's Revenge. Self-costs are paid first; spells still resolve if the caster falls.",
             ),
         ],
     },
@@ -134,7 +164,7 @@ pub const RULES: &[RulePage] = &[
         sections: &[
             (
                 "Joker · Master Veleho",
-                "Play the Joker as any spell: Stoke, 2, 8, 9, 10, J, Q, K or A — or pair it with any 3–7 as a 3-pip partner. In a duel it is strength 14, losing only to Cursed Queen.",
+                "Play the Joker as any basic spell: Stoke, 2, 8, 9, 10 or A — or pair it with any 3–7 as a 3-pip partner. It cannot copy court cards. In a duel it is strength 14, losing only to Cursed Queen.",
             ),
             (
                 "Wager Wars",
@@ -142,19 +172,19 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Guessing Wisely",
-                "Jack's Guess is a priced bet. A blind guess risks 1 damage for 2 plus a discarded card. Peek with Q first, or guess a card a rival just revealed and kept.",
+                "Jack's Guess is a priced bet. A blind guess risks 1 damage for 2 plus a discarded card. Peek with Queen's Gaze or King's Ransom first, or guess a card a rival just revealed and kept.",
             ),
             (
                 "What Reveals",
-                "Played and discarded cards are public. Duel wagers, gifts received and stolen cards are seen by the wizards involved — and by you when you are one of them.",
+                "Played and discarded cards are public. Duel wagers, gifts received, King's Ransom picks and stolen cards are seen by the wizards involved — and by you when you are one of them.",
             ),
             (
                 "SEEN Notes",
                 "Cards you have seen in a rival's hand stay face-up on their panel until they leave that hand. A rival's hand count is always visible as card backs.",
             ),
             (
-                "Reading Cursed Queen",
-                "Someone who suddenly grows confident in duels may hold Cursed Queen. If you know they do, guess Cursed Queen with a Jack, strip it with Lesser Evil, or simply decline the duel.",
+                "Reading Cursed Queen & Hexes",
+                "A rival who grows bold in duels may hold Cursed Queen. Guess it, strip it with Lesser Evil, Shakedown or Command, or steal it safely with King's Ransom. Hex a rival before a damage spell or when rivals are likely to fight each other.",
             ),
         ],
     },
@@ -171,20 +201,20 @@ pub const RULES: &[RulePage] = &[
                 "3–7: Stoke (discard, draw 1) or pair ritual. 8: gain 3 Ward. 10: draw 2, put 1 card on the bottom of the deck.",
             ),
             (
-                "J · Q · K",
-                "J: name a rank; hit = 2 damage + discard, miss = 1 damage to you. Q: secretly view a whole hand. K: simultaneous secret card swap.",
+                "Spades Court",
+                "Spades: Jack's Guess names a rank; hit = discard + 2 damage, miss = 1 self-damage. Cursed Queen is unplayable 15; discarded = eliminated. King's Hex gives the target +1 damage per hit until the end of your next turn.",
             ),
             (
-                "Joker · Cursed Queen",
-                "Joker copies any spell or pairs as a 3. Cursed Queen cannot be played; it wins every duel, is safely bottomed or gifted, and eliminates its holder if forced out.",
+                "Hearts Court",
+                "Hearts: Jack's Vow restores 2 HP and gains 2 Ward. Queen's Mercy restores 3 HP; each rival restores 1. King's Gift is a simultaneous secret swap of one card each.",
             ),
             (
-                "Rising Stakes",
-                "Each time the deck is rebuilt from the discard pile, all card damage dealt to rivals increases by 1. Self-damage costs and Fool's Revenge are never increased.",
+                "Diamonds & Clubs",
+                "Diamonds: Windfall draws 2; Gaze views a whole hand; Ransom takes a card and the victim draws a replacement. Clubs: Shakedown discards lowest + 1 damage; Command discards highest or takes 2 damage; Standard deals 1 to each rival and gives 1 Ward per hit.",
             ),
             (
-                "Edge Cases",
-                "Targets must be living, have cards when the effect needs them, and not behind Court Ward. No legal play shows PASS. An empty hand draws one fresh card after acting.",
+                "Joker · Statuses · Edges",
+                "Joker copies Stoke, 2, 8, 9, 10 or A (never court cards) or pairs as a 3. Cursed Queen cannot be played. Court Ward blocks targeted cards; global effects still hit. No legal play shows PASS.",
             ),
         ],
     },

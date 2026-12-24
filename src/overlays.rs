@@ -34,8 +34,20 @@ pub fn spawn_overlays(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui
                 spawn_wager_modal(board, f, art, ui, *opponent, *human_is_caster);
                 return;
             }
-            Some(Await::Steal { target, cards }) => {
-                spawn_steal_modal(board, f, art, ui, *target, cards);
+            Some(Await::Steal {
+                target,
+                cards,
+                replacement,
+            }) => {
+                spawn_steal_modal(board, f, art, ui, *target, cards, *replacement);
+                return;
+            }
+            Some(Await::Command {
+                caster,
+                highest,
+                damage,
+            }) => {
+                spawn_command_modal(board, f, art, ui, *caster, *highest, *damage);
                 return;
             }
             Some(Await::KingGift {
@@ -1206,7 +1218,7 @@ fn spawn_joker_spells(
     let game = ui.view();
     let hand = &game.players[HUMAN].hand;
     spawn_backdrop(board, 200, |b| {
-        b.spawn(modal_node(960.0, 704.0)).with_children(|m| {
+        b.spawn(modal_node(960.0, 492.0)).with_children(|m| {
             m.spawn(Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
@@ -1215,10 +1227,10 @@ fn spawn_joker_spells(
             })
             .with_children(|h| {
                 label(h, "MASTER VELEHO · JOKER", &f.heading_bold, 12.5, GOLD);
-                label(h, "WEAVE ANY SPELL", &f.title, 36.0, GOLD_BRIGHT);
+                label(h, "WEAVE ANY BASIC SPELL", &f.title, 36.0, GOLD_BRIGHT);
                 label_w(
                     h,
-                    "Play the Joker as any spell below. It is spent as a Joker. Pair options are on the card panel.",
+                    "Play the Joker as any basic spell below — court cards are unique and cannot be borrowed. It is spent as a Joker. Pair options are on the card panel.",
                     &f.body_italic,
                     15.2,
                     Color::srgba_u8(212, 196, 168, 238),
@@ -1245,17 +1257,13 @@ fn spawn_joker_spells(
                         | CopySpell::Eight
                         | CopySpell::Nine
                         | CopySpell::Ten => true,
-                        CopySpell::Two | CopySpell::King => {
+                        CopySpell::Two => {
                             hand.len() >= 2
-                                && copy
-                                    .target_kind()
-                                    .map(|k| !game.valid_targets(HUMAN, k).is_empty())
-                                    .unwrap_or(false)
+                                && !game.valid_targets(HUMAN, TargetKind::Duel).is_empty()
                         }
-                        _ => copy
-                            .target_kind()
-                            .map(|k| !game.valid_targets(HUMAN, k).is_empty())
-                            .unwrap_or(true),
+                        CopySpell::Ace => {
+                            !game.valid_targets(HUMAN, TargetKind::Fireball).is_empty()
+                        }
                     };
                     let name = copy.name();
                     let desc = copy_blurb(copy);
@@ -1552,6 +1560,7 @@ fn spawn_steal_modal(
     ui: &UiState,
     target: usize,
     cards: &[Card],
+    replacement: bool,
 ) {
     let game = ui.view();
     let tname = game.players[target].name.clone();
@@ -1559,6 +1568,21 @@ fn spawn_steal_modal(
     let w = picker_card_width(n);
     let total_w = n as f32 * w + (n.saturating_sub(1)) as f32 * 10.0;
     let modal_w = (total_w + 120.0).clamp(760.0, 1240.0);
+    let (kicker, title, subtitle, footer) = if replacement {
+        (
+            "KING'S RANSOM · OPEN THEFT",
+            format!("TAKE FROM {}'S HAND", tname.to_uppercase()),
+            "The King names his price from their open hand. Choose one card to take into your own hand; its owner then draws a replacement from the deck.",
+            "Stealing Cursed Queen is safe — you hold it, and they draw a replacement.",
+        )
+    } else {
+        (
+            "ROGUE'S HEIST · PIP-SUM THEFT",
+            format!("STEAL FROM {}'S HAND", tname.to_uppercase()),
+            "The heist reveals their whole hand to you. Choose one card to take into your own hand — the rest stay with them.",
+            "Stealing Cursed Queen makes you its holder — safe, but it clogs your hand and cannot be played.",
+        )
+    };
     spawn_backdrop(board, 212, |b| {
         b.spawn(modal_node(modal_w, 700.0)).with_children(|m| {
             m.spawn(Node {
@@ -1569,17 +1593,11 @@ fn spawn_steal_modal(
                 ..default()
             })
             .with_children(|h| {
-                label(h, "ROGUE'S HEIST · PIP-SUM THEFT", &f.heading_bold, 13.0, GOLD);
-                label(
-                    h,
-                    &format!("STEAL FROM {}'S HAND", tname.to_uppercase()),
-                    &f.title,
-                    38.0,
-                    GOLD_BRIGHT,
-                );
+                label(h, kicker, &f.heading_bold, 13.0, GOLD);
+                label(h, &title, &f.title, 38.0, GOLD_BRIGHT);
                 label_w(
                     h,
-                    "The heist reveals their whole hand to you. Choose one card to take into your own hand — the rest stay with them.",
+                    subtitle,
                     &f.body,
                     17.0,
                     Color::srgba_u8(228, 214, 188, 242),
@@ -1600,6 +1618,8 @@ fn spawn_steal_modal(
                 for (idx, card) in cards.iter().copied().enumerate() {
                     let cap = if card.is_cursed_queen() {
                         "CURSED QUEEN · CURSE RISK".to_string()
+                    } else if replacement {
+                        format!("{} · STR {}", truncate_chars(&card.name(), 12).to_uppercase(), card.strength())
                     } else {
                         truncate_chars(&card.name(), 16).to_uppercase()
                     };
@@ -1625,9 +1645,239 @@ fn spawn_steal_modal(
             .with_children(|foot| {
                 label(
                     foot,
-                    "Stealing Cursed Queen makes you its holder — safe, but it clogs your hand and cannot be played.",
+                    footer,
                     &f.sans,
                     12.6,
+                    MUTED,
+                );
+            });
+        });
+    });
+}
+
+/// Queen of Clubs · Queen's Command targeting the human: choose between
+/// yielding the highest card and taking fire damage.
+fn spawn_command_modal(
+    board: &mut ChildSpawnerCommands,
+    f: &Fonts,
+    art: &Art,
+    ui: &UiState,
+    caster: usize,
+    highest: Card,
+    damage: i32,
+) {
+    let game = ui.view();
+    let cname = game.players[caster].name.clone();
+    let hname = card_title(highest);
+    let card_w = 170.0;
+    let card_h = card_w * 1.4;
+    spawn_backdrop(board, 214, |b| {
+        b.spawn(modal_node(940.0, 716.0)).with_children(|m| {
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(2.0),
+                ..default()
+            })
+            .with_children(|h| {
+                label(h, "QUEEN OF CLUBS · AN EDICT", &f.heading_bold, 13.0, GOLD);
+                label(h, "QUEEN'S COMMAND", &f.title, 38.0, GOLD_BRIGHT);
+                label_w(
+                    h,
+                    &format!(
+                        "{} commands you to submit. Yield your highest card, or refuse and take {} fire damage.",
+                        cname, damage
+                    ),
+                    &f.body,
+                    17.0,
+                    Color::srgba_u8(228, 214, 188, 242),
+                    820.0,
+                    Justify::Center,
+                );
+            });
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                column_gap: Val::Px(12.0),
+                ..default()
+            })
+            .with_children(|row| {
+                // Their highest card is shown so the price is clear.
+                row.spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    row_gap: Val::Px(6.0),
+                    width: Val::Px(card_w + 40.0),
+                    ..default()
+                })
+                .with_children(|col| {
+                    col.spawn((
+                        Node {
+                            width: Val::Px(card_w),
+                            height: Val::Px(card_h),
+                            border: UiRect::all(Val::Px(2.4)),
+                            overflow: Overflow::clip(),
+                            border_radius: BorderRadius::all(Val::Px(12.0)),
+                            ..default()
+                        },
+                        BorderColor::all(if highest.is_cursed_queen() {
+                            Color::srgb_u8(255, 150, 180)
+                        } else {
+                            CYAN
+                        }),
+                        BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
+                        ImageNode {
+                            image: art.cards[highest.id as usize].clone(),
+                            image_mode: NodeImageMode::Stretch,
+                            ..default()
+                        },
+                    ));
+                    label(col, "YOUR HIGHEST CARD", &f.heading_bold, 11.8, CYAN);
+                    label(
+                        col,
+                        &hname,
+                        &f.heading_black,
+                        15.5,
+                        if highest.is_cursed_queen() {
+                            Color::srgb_u8(255, 150, 180)
+                        } else {
+                            CYAN
+                        },
+                    );
+                    label(
+                        col,
+                        &format!("STR {}", highest.strength()),
+                        &f.sans_bold,
+                        12.2,
+                        MUTED,
+                    );
+                });
+
+                // The two possible answers.
+                row.spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Stretch,
+                    row_gap: Val::Px(10.0),
+                    width: Val::Px(384.0),
+                    ..default()
+                })
+                .with_children(|col| {
+                    let discard_cursed = highest.is_cursed_queen();
+                    let discard_look = if discard_cursed {
+                        ButtonLook {
+                            bg: Color::srgb_u8(74, 24, 34),
+                            hover_bg: Color::srgb_u8(116, 36, 48),
+                            border: Color::srgb_u8(222, 108, 120),
+                            hover_border: Color::srgb_u8(255, 186, 190),
+                            text: Color::srgb_u8(255, 226, 226),
+                            radius: 10.0,
+                            border_w: 2.0,
+                        }
+                    } else {
+                        ButtonLook {
+                            radius: 10.0,
+                            ..ButtonLook::secondary()
+                        }
+                    };
+                    text_button(
+                        col,
+                        Action::CommandDiscard,
+                        &discard_look,
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Px(58.0),
+                            ..default()
+                        },
+                        if discard_cursed {
+                            "YIELD CURSED QUEEN · ELIMINATED"
+                        } else {
+                            "YIELD · DISCARD YOUR HIGHEST CARD"
+                        },
+                        &f.heading_black,
+                        14.0,
+                    );
+                    label_w(
+                        col,
+                        if discard_cursed {
+                            "Discarding Cursed Queen triggers its curse: you are eliminated. Refuse instead."
+                        } else {
+                            "Safe: no fire damage, but you lose the card shown on the left."
+                        },
+                        &f.sans_bold,
+                        12.0,
+                        if discard_cursed {
+                            Color::srgb_u8(255, 156, 156)
+                        } else {
+                            MUTED
+                        },
+                        384.0,
+                        Justify::Left,
+                    );
+                    text_button(
+                        col,
+                        Action::CommandTakeDamage,
+                        &ButtonLook {
+                            radius: 10.0,
+                            bg: Color::srgb_u8(118, 46, 22),
+                            hover_bg: Color::srgb_u8(168, 72, 30),
+                            border: Color::srgb_u8(238, 158, 82),
+                            hover_border: Color::srgb_u8(255, 228, 176),
+                            text: Color::srgb_u8(255, 242, 218),
+                            border_w: 2.0,
+                        },
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Px(58.0),
+                            ..default()
+                        },
+                        &format!("REFUSE · TAKE {} FIRE DAMAGE", damage),
+                        &f.heading_black,
+                        15.0,
+                    );
+                    let mut tip = format!(
+                        "Keeps your hand intact. Fire Shield can turn this {} fire damage back; King's Hex adds 1 if you are hexed.",
+                        damage
+                    );
+                    if game.players[HUMAN].fire_shield {
+                        tip = format!(
+                            "Your Fire Shield will prevent the {} fire damage and turn it back on {}!",
+                            damage, cname
+                        );
+                    } else if game.hex_target() == Some(HUMAN) {
+                        tip = format!(
+                            "You are Hexed: the {} fire damage becomes {}!",
+                            damage,
+                            damage + HEX_BONUS
+                        );
+                    }
+                    label_w(
+                        col,
+                        &tip,
+                        &f.sans_bold,
+                        12.0,
+                        MUTED,
+                        384.0,
+                        Justify::Left,
+                    );
+                });
+            });
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(38.0),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            })
+            .with_children(|foot| {
+                label(
+                    foot,
+                    "A refused Queen's Command lets the damage resolve through Ward, Fire Shield and King's Hex as usual.",
+                    &f.sans,
+                    12.0,
                     MUTED,
                 );
             });
@@ -1735,20 +1985,14 @@ fn spawn_guess_modal(
     f: &Fonts,
     art: &Art,
     ui: &UiState,
-    source: &PlaySource,
+    _source: &PlaySource,
     target: usize,
 ) {
     let game = ui.view();
     let name = game.players[target].name.clone();
-    let is_joker = matches!(source, PlaySource::JokerCopy { .. });
-    let kicker = if is_joker {
-        "THE JOKER BORROWS JACK'S EYE"
-    } else {
-        "JACK'S GUESS · NAME A RANK"
-    };
+    let kicker = "JACK OF SPADES · NAME A RANK";
     let subtitle = format!(
-        "{}Name a card {} may hold. Hit: they discard it and take 2 fire damage. Miss: you take 1 fire damage (Fool's Revenge). No Jacks; the Cursed Queen and Joker each need their own guess.",
-        if is_joker { "Joker copies Jack. " } else { "" },
+        "Name a card {} may hold. Hit: they discard it and take 2 fire damage. Miss: you take 1 fire damage (Fool's Revenge). No Jacks; the Cursed Queen and Joker each need their own guess.",
         name
     );
     let known = game.human_notes.get(&target).cloned().unwrap_or_default();
@@ -1882,7 +2126,7 @@ fn spawn_guess_modal(
                     label(
                         panel,
                         &format!(
-                            "No cards from {}'s hand are known yet. Use Queen's Gaze, a duel wager, King's Gift or Rogue's Heist to learn them.",
+                            "No cards from {}'s hand are known yet. Use Queen's Gaze, King's Ransom, a duel wager, King's Gift or Rogue's Heist to learn them.",
                             name
                         ),
                         &f.body_italic,
@@ -2051,8 +2295,8 @@ fn spawn_reveal(
                                     ..default()
                                 },
                             ));
-                            let caption = if card.is_cursed_queen() {
-                                "Cursed Queen".to_string()
+                            let caption = if let Some(court) = card.court() {
+                                court.name().to_string()
                             } else {
                                 truncate_chars(&card.name(), 18)
                             };
