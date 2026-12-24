@@ -1,6 +1,5 @@
-//! Player-facing rules for VELEHO 3.0 — Cinder Gambit, in English, with the
-//! Finnish spell names kept as flavour. Every page is laid out as short
-//! sections in two columns.
+//! Player-facing rules for VELEHO 3.0 — Cinder Gambit, in plain English.
+//! Every page is laid out as short sections in two columns.
 
 pub struct RulePage {
     pub kicker: &'static str,
@@ -31,11 +30,11 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Card Strength",
-                "For duels: Pata Q (15) > Joker (14) > K (13) > Q (12) > J (11) > 10 … 2 > Ace (1). Suits never break ties. Strength is separate from a card's spell.",
+                "For duels: Cursed Queen (15) > Joker (14) > K (13) > Q (12) > J (11) > 10 … 2 > Ace (1). Suits never break ties. Strength is separate from a card's spell.",
             ),
             (
-                "Cinder Age",
-                "When the deck runs dry, shuffle the discard pile back in and raise the Cinder Age. Each Age adds +1 to all card damage dealt to rivals, so rounds always end.",
+                "Rising Stakes",
+                "When the deck runs dry, shuffle the discard pile back in and the stakes rise. Each Rising Stakes level adds +1 to all card damage dealt to rivals, so rounds always end.",
             ),
         ],
     },
@@ -57,11 +56,11 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "9 · Ninth Wave",
-                "Deal 1 fire damage to every rival — or 2 if only one rival remains. It cannot be dodged by Hovin turva, though Ward still absorbs it.",
+                "Deal 1 fire damage to every rival — or 2 if only one rival remains. It cannot be dodged by Court Ward, though Ward still absorbs it.",
             ),
             (
                 "10 · Reclaim",
-                "Draw 2 cards, then put 1 card from your hand on the bottom of the deck. Pata Q returned there is safe, and your hand grows by one.",
+                "Draw 2 cards, then put 1 card from your hand on the bottom of the deck. Cursed Queen returned there is safe, and your hand grows by one.",
             ),
             (
                 "Pairs at a Glance",
@@ -75,7 +74,7 @@ pub const RULES: &[RulePage] = &[
         sections: &[
             (
                 "J · Jack's Guess",
-                "Name a rank (never Jack; Pata Q and Joker each need their own guess). If the target holds it, they discard one and take 2 fire damage. If not, you take 1 fire damage.",
+                "Name a rank (never Jack; Cursed Queen and Joker each need their own guess). If the target holds it, they discard one and take 2 fire damage. If not, you take 1 fire damage.",
             ),
             (
                 "Q · Queen's Gaze",
@@ -83,15 +82,15 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "K · King's Gift",
-                "You and the target each secretly choose one card to give; both are swapped. Dump a curse on someone — or beware a rival dumping Pata Q on you.",
+                "You and the target each secretly choose one card to give; both are swapped. Dump a curse on someone — or beware a rival dumping Cursed Queen on you.",
             ),
             (
-                "Pata Q · Cursed Queen",
-                "The strongest card (15). It cannot be played. If it is discarded from your hand (Pikkupaha, Jack's Guess) you are eliminated. Bottom it with 10, gift it, or lose it to a theft to be safe.",
+                "Cursed Queen · Queen of Spades",
+                "The strongest card (15). It cannot be played. If it is discarded from your hand (Lesser Evil, Jack's Guess) you are eliminated. Bottom it with 10, gift it, or lose it to a theft to be safe.",
             ),
             (
-                "Pata Q in Duels",
-                "Pata Q may be wagered in a duel. It always wins and returns to your hand, so its holder cannot lose a duel — but it clogs a hand slot and invites guess attacks.",
+                "Cursed Queen in Duels",
+                "Cursed Queen may be wagered in a duel. It always wins and returns to your hand, so its holder cannot lose a duel — but it clogs a hand slot and invites guess attacks.",
             ),
             (
                 "A · Fireball",
@@ -105,27 +104,27 @@ pub const RULES: &[RulePage] = &[
         sections: &[
             (
                 "Black Magic · Spades & Clubs",
-                "KIROTTU FIREBALL: take 1 damage; deal 3 fire damage to each of two different rivals. PIKKUPAHA: take 1–3 damage; one rival discards their highest card and takes 2 fire damage.",
+                "CURSED FIREBALL: take 1 damage; deal 3 fire damage to each of two different rivals. LESSER EVIL: take 1–3 damage; one rival discards their highest card and takes 2 fire damage.",
             ),
             (
-                "VEIJARIHEITTO · Rogue's Heist",
+                "ROGUE'S HEIST · PIP-SUM THEFT",
                 "Take 1–3 damage. Look at a rival's hand and steal one card of your choice into yours. Costs no damage to the victim, but wins card quality and information.",
             ),
             (
                 "Protection · Hearts & Diamonds",
-                "TULIKILPI: the next damage a rival's card deals you is prevented and dealt to them (ends when triggered or at your next turn).",
+                "FIRE SHIELD: the next damage a rival's card deals you is prevented and dealt to them (ends when triggered or at your next turn).",
             ),
             (
-                "Bubble Shield & Hovin turva",
-                "BUBBLE SHIELD restores 4 HP (up to 10). HOVIN TURVA: until your next turn rivals cannot target you with any card.",
+                "Mending Bubble & Court Ward",
+                "MENDING BUBBLE restores 4 HP (up to 10). COURT WARD: until your next turn rivals cannot target you with any card.",
             ),
             (
                 "Pip-Sum Self-Damage",
-                "Black spells use the pair's printed pips (Joker = 3): 6–8 pips cost 1 HP, 9–11 cost 2 HP, 12–14 cost 3 HP. Ward absorbs this cost. Kirottu always costs 1.",
+                "Black spells use the pair's printed pips (Joker = 3): 6–8 pips cost 1 HP, 9–11 cost 2 HP, 12–14 cost 3 HP. Ward absorbs this cost. Cursed Fireball always costs 1.",
             ),
             (
                 "Timing",
-                "Self-damage is paid first, but the spell still resolves if the caster falls. Ward, not Tulikilpi, absorbs self-damage and failed guesses.",
+                "Self-damage is paid first, but the spell still resolves if the caster falls. Ward, not Fire Shield, absorbs self-damage and failed guesses.",
             ),
         ],
     },
@@ -135,7 +134,7 @@ pub const RULES: &[RulePage] = &[
         sections: &[
             (
                 "Joker · Master Veleho",
-                "Play the Joker as any spell: Stoke, 2, 8, 9, 10, J, Q, K or A — or pair it with any 3–7 as a 3-pip partner. In a duel it is strength 14, losing only to Pata Q.",
+                "Play the Joker as any spell: Stoke, 2, 8, 9, 10, J, Q, K or A — or pair it with any 3–7 as a 3-pip partner. In a duel it is strength 14, losing only to Cursed Queen.",
             ),
             (
                 "Wager Wars",
@@ -154,8 +153,8 @@ pub const RULES: &[RulePage] = &[
                 "Cards you have seen in a rival's hand stay face-up on their panel until they leave that hand. A rival's hand count is always visible as card backs.",
             ),
             (
-                "Reading Pata Q",
-                "Someone who suddenly grows confident in duels may hold Pata Q. If you know they do, guess Pata Q with a Jack, strip it with Pikkupaha, or simply decline the duel.",
+                "Reading Cursed Queen",
+                "Someone who suddenly grows confident in duels may hold Cursed Queen. If you know they do, guess Cursed Queen with a Jack, strip it with Lesser Evil, or simply decline the duel.",
             ),
         ],
     },
@@ -176,16 +175,16 @@ pub const RULES: &[RulePage] = &[
                 "J: name a rank; hit = 2 damage + discard, miss = 1 damage to you. Q: secretly view a whole hand. K: simultaneous secret card swap.",
             ),
             (
-                "Joker · Pata Q",
-                "Joker copies any spell or pairs as a 3. Pata Q cannot be played; it wins every duel, is safely bottomed or gifted, and eliminates its holder if forced out.",
+                "Joker · Cursed Queen",
+                "Joker copies any spell or pairs as a 3. Cursed Queen cannot be played; it wins every duel, is safely bottomed or gifted, and eliminates its holder if forced out.",
             ),
             (
-                "Cinder Age",
-                "Each time the deck is rebuilt from the discard pile, all card damage dealt to rivals increases by 1. Self-damage costs and Narrin kosto are never increased.",
+                "Rising Stakes",
+                "Each time the deck is rebuilt from the discard pile, all card damage dealt to rivals increases by 1. Self-damage costs and Fool's Revenge are never increased.",
             ),
             (
                 "Edge Cases",
-                "Targets must be living, have cards when the effect needs them, and not behind Hovin turva. No legal play shows PASS. An empty hand draws one fresh card after acting.",
+                "Targets must be living, have cards when the effect needs them, and not behind Court Ward. No legal play shows PASS. An empty hand draws one fresh card after acting.",
             ),
         ],
     },

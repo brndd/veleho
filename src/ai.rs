@@ -30,7 +30,7 @@ enum AiMove {
 /// Intrinsic value of holding a card (used for gifting, bottoming, stoking,
 /// losing a wager and estimating the value of stripping an opponent's card).
 fn keep_value(card: Card) -> f32 {
-    if card.is_pata_q() {
+    if card.is_cursed_queen() {
         30.0
     } else if card.is_joker() {
         94.0
@@ -54,9 +54,9 @@ fn keep_value(card: Card) -> f32 {
     }
 }
 
-/// Value of a card to someone who just stole it (Pata Q is a liability first).
+/// Value of a card to someone who just stole it (Cursed Queen is a liability first).
 fn steal_keep(card: Card) -> f32 {
-    if card.is_pata_q() {
+    if card.is_cursed_queen() {
         24.0
     } else {
         keep_value(card)
@@ -135,21 +135,21 @@ impl Game {
     fn persona_bias(persona: AiPersona, mv: &AiMove) -> f32 {
         match (persona, mv) {
             (AiPersona::Ember, AiMove::Ace(..)) => 7.0,
-            (AiPersona::Ember, AiMove::BlackPair(BlackSpell::KirottuFireball, _)) => 7.0,
-            (AiPersona::Ember, AiMove::BlackPair(BlackSpell::Pikkupaha, _)) => 4.0,
+            (AiPersona::Ember, AiMove::BlackPair(BlackSpell::CursedFireball, _)) => 7.0,
+            (AiPersona::Ember, AiMove::BlackPair(BlackSpell::LesserEvil, _)) => 4.0,
             (AiPersona::Ember, AiMove::Two(..)) => 6.0,
             (AiPersona::Ember, AiMove::Queen(..)) => -2.0,
-            (AiPersona::Ember, AiMove::RedPair(RedSpell::BubbleShield)) => -2.0,
+            (AiPersona::Ember, AiMove::RedPair(RedSpell::MendingBubble)) => -2.0,
             (AiPersona::Moon, AiMove::Queen(..)) => 6.0,
-            (AiPersona::Moon, AiMove::BlackPair(BlackSpell::KirottuFireball, _)) => -4.0,
-            (AiPersona::Moon, AiMove::RedPair(RedSpell::Tulikilpi)) => 5.0,
-            (AiPersona::Moon, AiMove::RedPair(RedSpell::BubbleShield)) => 5.0,
-            (AiPersona::Moon, AiMove::RedPair(RedSpell::HovinTurva)) => 4.0,
+            (AiPersona::Moon, AiMove::BlackPair(BlackSpell::CursedFireball, _)) => -4.0,
+            (AiPersona::Moon, AiMove::RedPair(RedSpell::FireShield)) => 5.0,
+            (AiPersona::Moon, AiMove::RedPair(RedSpell::MendingBubble)) => 5.0,
+            (AiPersona::Moon, AiMove::RedPair(RedSpell::CourtWard)) => 4.0,
             (AiPersona::Moon, AiMove::Eight(..)) => 3.0,
             (AiPersona::Veil, AiMove::JokerCopy(..)) => 4.0,
             (AiPersona::Veil, AiMove::King(..)) => 3.0,
             (AiPersona::Veil, AiMove::Two(..)) => 3.0,
-            (AiPersona::Veil, AiMove::BlackPair(BlackSpell::Veijariheitto, _)) => 4.0,
+            (AiPersona::Veil, AiMove::BlackPair(BlackSpell::RoguesHeist, _)) => 4.0,
             _ => 0.0,
         }
     }
@@ -191,7 +191,7 @@ impl Game {
     }
 
     /// Value of dealing `amount` damage to `target` (including lethal
-    /// bonuses and the Tulikilpi reflection danger).
+    /// bonuses and the Fire Shield reflection danger).
     fn damage_payoff(&self, source: usize, target: usize, amount: i32) -> f32 {
         if amount <= 0 {
             return 0.0;
@@ -219,9 +219,9 @@ impl Game {
         pool.iter().map(|c| keep_value(*c)).sum::<f32>() / pool.len() as f32
     }
 
-    /// Estimated chance that `target` currently holds Pata Q, from `viewer`'s
+    /// Estimated chance that `target` currently holds Cursed Queen, from `viewer`'s
     /// information only.
-    fn pata_q_chance(&self, viewer: usize, target: usize) -> f32 {
+    fn cursed_queen_chance(&self, viewer: usize, target: usize) -> f32 {
         let qs = Card::from_id(11);
         if self.players[viewer].hand.contains(&qs) || self.discard.contains(&qs) {
             return 0.0;
@@ -363,12 +363,12 @@ impl Game {
         // Winning: deal damage and strip their wager.
         let mut win_pay = self.damage_payoff(viewer, target, dmg);
         win_pay += if self.players[viewer].fire_shield && !self.players[target].fire_shield {
-            // Their shield burned off by our Tulikilpi is already in payoff.
+            // Their shield burned off by our Fire Shield is already in payoff.
             10.0
         } else {
             16.0
         };
-        // Losing: discard our wager and take damage (unless our Tulikilpi
+        // Losing: discard our wager and take damage (unless our Fire Shield
         // turns it back).
         let lose_pay = if self.players[viewer].fire_shield && !self.players[target].fire_shield {
             -(keep_value(own)) + self.damage_payoff(viewer, target, dmg) - 3.0
@@ -409,14 +409,14 @@ impl Game {
 
     // ---- King's Gift and plunder -------------------------------------------
 
-    /// Choose which card (hand index) to give in a King's Gift. Pata Q is
+    /// Choose which card (hand index) to give in a King's Gift. Cursed Queen is
     /// always dumped; otherwise the least valuable card is given.
     pub(crate) fn ai_choose_gift(&self, chooser: usize, _opponent: usize) -> usize {
         let hand = &self.players[chooser].hand;
         if hand.is_empty() {
             return 0;
         }
-        if let Some(i) = hand.iter().position(|c| c.is_pata_q()) {
+        if let Some(i) = hand.iter().position(|c| c.is_cursed_queen()) {
             return i;
         }
         let mut best = (f32::MAX, 0usize);
@@ -502,8 +502,8 @@ impl Game {
         let mut best = (Guess::Ace, f32::MIN);
         for g in Guess::ALL {
             let p = self.guess_hit_chance(guesser, target, g);
-            let hit_pay = if g == Guess::PataQ {
-                // Pata Q is discarded and its curse eliminates the holder.
+            let hit_pay = if g == Guess::CursedQueen {
+                // Cursed Queen is discarded and its curse eliminates the holder.
                 170.0 + self.threat_of(guesser, target) * 0.1
             } else {
                 let strip = match g {
@@ -514,7 +514,7 @@ impl Game {
                     Guess::Nine | Guess::Eight | Guess::Queen => 32.0,
                     Guess::King => 26.0,
                     Guess::Seven | Guess::Six | Guess::Five | Guess::Four | Guess::Three => 20.0,
-                    Guess::PataQ => 0.0,
+                    Guess::CursedQueen => 0.0,
                 };
                 self.damage_payoff(guesser, target, self.card_damage(JACK_HIT_DAMAGE)) + strip + 6.0
             };
@@ -536,13 +536,13 @@ impl Game {
         Some(self.ai_best_guess(guesser, target).0)
     }
 
-    /// Choose which cards to put on the bottom of the deck (Reclaim). Pata Q
+    /// Choose which cards to put on the bottom of the deck (Reclaim). Cursed Queen
     /// is always bottomed first, then the least valuable cards.
     pub(crate) fn ai_choose_bottom(&self, pid: usize, count: usize) -> Vec<usize> {
         let hand = &self.players[pid].hand;
         let mut order: Vec<usize> = (0..hand.len()).collect();
         let sort_key = |c: Card| -> f32 {
-            if c.is_pata_q() {
+            if c.is_cursed_queen() {
                 -100.0
             } else {
                 keep_value(c)
@@ -608,12 +608,12 @@ impl Game {
 
     fn score_ten(&self, pid: usize) -> f32 {
         let hand = &self.players[pid].hand;
-        let has_pata = hand.iter().any(|c| c.is_pata_q());
+        let has_cursed_queen = hand.iter().any(|c| c.is_cursed_queen());
         let avg = self.avg_unseen_keep(pid);
         // Two fresh cards, then bottom the worst: a steady card-advantage play.
         let mut score = 40.0 + (avg - 44.0).max(-6.0);
-        if has_pata {
-            // Reclaim can safely bury Pata Q.
+        if has_cursed_queen {
+            // Reclaim can safely bury Cursed Queen.
             score += 16.0;
         }
         if hand.len() >= 6 {
@@ -639,8 +639,8 @@ impl Game {
         if hand_len == 0 {
             return 0.0;
         }
-        if known.iter().any(|c| c.is_pata_q()) {
-            // Pikkupaha discards the highest card: Pata Q is always highest.
+        if known.iter().any(|c| c.is_cursed_queen()) {
+            // Lesser Evil discards the highest card: Cursed Queen is always highest.
             return 185.0;
         }
         if hand_fully_known(self, pid, target) {
@@ -649,7 +649,7 @@ impl Game {
             }
         }
         // Unknown hand: the highest card is usually a premium card.
-        40.0 + 6.0 * self.pata_q_chance(pid, target)
+        40.0 + 6.0 * self.cursed_queen_chance(pid, target)
     }
 
     fn score_king(&self, pid: usize, target: usize) -> f32 {
@@ -659,16 +659,16 @@ impl Game {
         }
         let give_idx = self.ai_choose_gift(pid, target);
         let give_card = hand[give_idx];
-        // Giving Pata Q away is a liberty; otherwise we lose the card's value.
-        let give_cost = if give_card.is_pata_q() {
+        // Giving Cursed Queen away is a liberty; otherwise we lose the card's value.
+        let give_cost = if give_card.is_cursed_queen() {
             -26.0
         } else {
             keep_value(give_card) * 0.75
         };
         let known = self.ai_known(pid, target);
-        let p_pata = self.pata_q_chance(pid, target);
+        let p_cursed_queen = self.cursed_queen_chance(pid, target);
         let receive_value: f32 = if hand_fully_known(self, pid, target) {
-            if p_pata > 0.5 {
+            if p_cursed_queen > 0.5 {
                 -26.0
             } else if let Some(worst) = known.iter().min_by_key(|c| keep_value(**c) as i32) {
                 keep_value(*worst) * 0.85
@@ -676,9 +676,9 @@ impl Game {
                 0.0
             }
         } else {
-            // They will usually give their worst card, unless they dump Pata Q.
+            // They will usually give their worst card, unless they dump Cursed Queen.
             let base = 27.0;
-            base * (1.0 - p_pata) - 26.0 * p_pata
+            base * (1.0 - p_cursed_queen) - 26.0 * p_cursed_queen
         };
         let _ = known;
         9.0 + receive_value - give_cost
@@ -688,7 +688,7 @@ impl Game {
         let hp = self.players[pid].hp;
         let eff_self = self.players[pid].hp + self.players[pid].ward;
         let cost = match spell {
-            BlackSpell::KirottuFireball => KIROTTU_SELF_DAMAGE,
+            BlackSpell::CursedFireball => CURSED_FIREBALL_SELF_DAMAGE,
             _ => pip_cost,
         };
         // Self-knockout is almost never worth it.
@@ -696,25 +696,25 @@ impl Game {
             return -240.0;
         }
         let mut score = match spell {
-            BlackSpell::KirottuFireball => {
-                let dmg = self.card_damage(KIROTTU_DAMAGE);
+            BlackSpell::CursedFireball => {
+                let dmg = self.card_damage(CURSED_FIREBALL_DAMAGE);
                 let mut s = 14.0;
                 for &t in targets {
                     s += self.damage_payoff(pid, t, dmg);
                 }
                 s
             }
-            BlackSpell::Pikkupaha => {
+            BlackSpell::LesserEvil => {
                 if let Some(&t) = targets.first() {
                     if self.players[t].hand.is_empty() {
                         return -999.0;
                     }
                     let mut s = self.strip_value(pid, t)
-                        + self.damage_payoff(pid, t, self.card_damage(PIKKUPAHA_DAMAGE))
+                        + self.damage_payoff(pid, t, self.card_damage(LESSER_EVIL_DAMAGE))
                         + 14.0;
-                    // Pikkupaha discarding Pata Q eliminates before damage;
+                    // Lesser Evil discarding Cursed Queen eliminates before damage;
                     // strip_value already carries the lethal value.
-                    if self.pata_q_chance(pid, t) > 0.99 {
+                    if self.cursed_queen_chance(pid, t) > 0.99 {
                         s = 185.0 + 10.0;
                     }
                     s
@@ -722,7 +722,7 @@ impl Game {
                     -999.0
                 }
             }
-            BlackSpell::Veijariheitto => {
+            BlackSpell::RoguesHeist => {
                 if let Some(&t) = targets.first() {
                     if self.players[t].hand.is_empty() {
                         return -999.0;
@@ -744,7 +744,7 @@ impl Game {
         let p = &self.players[pid];
         let hp = p.hp;
         let mut score = match spell {
-            RedSpell::Tulikilpi => {
+            RedSpell::FireShield => {
                 let mut s = 22.0;
                 if hp <= 6 {
                     s += 14.0;
@@ -754,8 +754,8 @@ impl Game {
                 }
                 s
             }
-            RedSpell::BubbleShield => {
-                let heal = BUBBLE_HEAL.min(p.max_hp - hp).max(0);
+            RedSpell::MendingBubble => {
+                let heal = MENDING_HEAL.min(p.max_hp - hp).max(0);
                 let mut s = heal as f32 * 8.0;
                 if hp <= 5 && heal > 0 {
                     s += 6.0;
@@ -765,7 +765,7 @@ impl Game {
                 }
                 s
             }
-            RedSpell::HovinTurva => {
+            RedSpell::CourtWard => {
                 let mut s = 26.0;
                 if hp <= 5 {
                     s += 10.0;
@@ -805,7 +805,7 @@ impl Game {
             let cost = pip_sum_damage(info.pip_sum);
             match color {
                 PairColor::Black => {
-                    let bm = self.black_spell_targets(pid, BlackSpell::KirottuFireball);
+                    let bm = self.black_spell_targets(pid, BlackSpell::CursedFireball);
                     if bm.len() >= 2 {
                         let mut best: Option<(f32, Vec<usize>)> = None;
                         for i in 0..bm.len() {
@@ -815,7 +815,7 @@ impl Game {
                                 // broken symmetrically, never by seat order.
                                 let s = self.score_black_pair(
                                     pid,
-                                    BlackSpell::KirottuFireball,
+                                    BlackSpell::CursedFireball,
                                     &ts,
                                     cost,
                                 ) + self.rng.jitter(5.0);
@@ -825,16 +825,16 @@ impl Game {
                             }
                         }
                         if let Some((s, ts)) = best {
-                            cands.push((s, AiMove::BlackPair(BlackSpell::KirottuFireball, ts)));
+                            cands.push((s, AiMove::BlackPair(BlackSpell::CursedFireball, ts)));
                         }
                     }
-                    for &t in &self.black_spell_targets(pid, BlackSpell::Pikkupaha) {
-                        let s = self.score_black_pair(pid, BlackSpell::Pikkupaha, &[t], cost);
-                        cands.push((s, AiMove::BlackPair(BlackSpell::Pikkupaha, vec![t])));
+                    for &t in &self.black_spell_targets(pid, BlackSpell::LesserEvil) {
+                        let s = self.score_black_pair(pid, BlackSpell::LesserEvil, &[t], cost);
+                        cands.push((s, AiMove::BlackPair(BlackSpell::LesserEvil, vec![t])));
                     }
-                    for &t in &self.black_spell_targets(pid, BlackSpell::Veijariheitto) {
-                        let s = self.score_black_pair(pid, BlackSpell::Veijariheitto, &[t], cost);
-                        cands.push((s, AiMove::BlackPair(BlackSpell::Veijariheitto, vec![t])));
+                    for &t in &self.black_spell_targets(pid, BlackSpell::RoguesHeist) {
+                        let s = self.score_black_pair(pid, BlackSpell::RoguesHeist, &[t], cost);
+                        cands.push((s, AiMove::BlackPair(BlackSpell::RoguesHeist, vec![t])));
                     }
                 }
                 PairColor::Red => {
@@ -851,7 +851,7 @@ impl Game {
         // Single-card plays.
         for idx in 0..n {
             let card = hand[idx];
-            if card.is_pata_q() {
+            if card.is_cursed_queen() {
                 continue; // Can never be played.
             }
             if card.is_joker() {

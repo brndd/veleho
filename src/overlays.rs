@@ -1,6 +1,7 @@
 //! Modal overlays: rules, pause menu, chronicle, pair/Joker spell choosers,
-//! guess prompts, peeks, Pata Q confirmation and the end-of-game summary.
+//! guess prompts, peeks, Cursed Queen confirmation and the end-of-game summary.
 
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::widget::NodeImageMode;
 
@@ -1088,13 +1089,13 @@ fn spawn_black_spells(
                 for spell in BlackSpell::ALL {
                     let available = game.black_spell_available(HUMAN, spell);
                     let desc = match spell {
-                        BlackSpell::Pikkupaha | BlackSpell::Veijariheitto => format!(
+                        BlackSpell::LesserEvil | BlackSpell::RoguesHeist => format!(
                             "{} (Pip sum {} = {} self-damage.)",
                             spell.description(),
                             pip,
                             pip_cost
                         ),
-                        BlackSpell::KirottuFireball => spell.description().to_string(),
+                        BlackSpell::CursedFireball => spell.description().to_string(),
                     };
                     spawn_spell_option(
                         list,
@@ -1118,7 +1119,7 @@ fn spawn_black_spells(
             .with_children(|foot| {
                 label(
                     foot,
-                    "Targets must be living and not behind Hovin turva.",
+                    "Targets must be living and not behind Court Ward.",
                     &f.sans,
                     12.8,
                     MUTED,
@@ -1151,7 +1152,7 @@ fn spawn_red_spells(
                 "PROTECTION MAGIC",
                 "PROTECTION MAGIC · HEARTS & DIAMONDS",
                 "TWO RED 3–7 CARDS  ·  ONE SPELL  ·  NO SELF-DAMAGE",
-                "Tulikilpi and Hovin turva cannot be stacked while already active. All three spells cost only the pair.",
+                "Fire Shield and Court Ward cannot be stacked while already active. All three spells cost only the pair.",
             );
             m.spawn(Node {
                 width: Val::Percent(100.0),
@@ -1185,7 +1186,7 @@ fn spawn_red_spells(
             .with_children(|foot| {
                 label(
                     foot,
-                    "Tulikilpi and Hovin turva last until your next turn; Bubble Shield heals at once.",
+                    "Fire Shield and Court Ward last until your next turn; Mending Bubble heals at once.",
                     &f.sans,
                     12.8,
                     MUTED,
@@ -1421,7 +1422,7 @@ fn spawn_pick_card(
                     overflow: Overflow::clip(),
                     ..default()
                 },
-                BorderColor::all(if card.is_pata_q() {
+                BorderColor::all(if card.is_cursed_queen() {
                     Color::srgb_u8(255, 150, 180)
                 } else {
                     Color::srgba_u8(200, 166, 96, 200)
@@ -1437,7 +1438,7 @@ fn spawn_pick_card(
                 caption,
                 &f.heading_bold,
                 if w >= 120.0 { 10.6 } else { 9.2 },
-                if card.is_pata_q() {
+                if card.is_cursed_queen() {
                     Color::srgb_u8(255, 170, 190)
                 } else {
                     GOLD_BRIGHT
@@ -1448,7 +1449,7 @@ fn spawn_pick_card(
 }
 
 fn wager_caption(card: Card) -> String {
-    if card.is_pata_q() {
+    if card.is_cursed_queen() {
         "STR 15 · CANNOT LOSE".to_string()
     } else {
         format!("STR {}", card.strength())
@@ -1534,7 +1535,7 @@ fn spawn_wager_modal(
             .with_children(|foot| {
                 label(
                     foot,
-                    "Ace = 1 (weakest) · J = 11 · Q = 12 · K = 13 · Joker = 14 · Pata Q = 15",
+                    "Ace = 1 (weakest) · J = 11 · Q = 12 · K = 13 · Joker = 14 · Cursed Queen = 15",
                     &f.heading_bold,
                     12.2,
                     MUTED,
@@ -1568,7 +1569,7 @@ fn spawn_steal_modal(
                 ..default()
             })
             .with_children(|h| {
-                label(h, "VEIJARIHEITTO · ROGUE'S HEIST", &f.heading_bold, 13.0, GOLD);
+                label(h, "ROGUE'S HEIST · PIP-SUM THEFT", &f.heading_bold, 13.0, GOLD);
                 label(
                     h,
                     &format!("STEAL FROM {}'S HAND", tname.to_uppercase()),
@@ -1597,8 +1598,8 @@ fn spawn_steal_modal(
             })
             .with_children(|row| {
                 for (idx, card) in cards.iter().copied().enumerate() {
-                    let cap = if card.is_pata_q() {
-                        "PATA Q · CURSE RISK".to_string()
+                    let cap = if card.is_cursed_queen() {
+                        "CURSED QUEEN · CURSE RISK".to_string()
                     } else {
                         truncate_chars(&card.name(), 16).to_uppercase()
                     };
@@ -1624,7 +1625,7 @@ fn spawn_steal_modal(
             .with_children(|foot| {
                 label(
                     foot,
-                    "Stealing Pata Q makes you its holder — safe, but it clogs your hand and cannot be played.",
+                    "Stealing Cursed Queen makes you its holder — safe, but it clogs your hand and cannot be played.",
                     &f.sans,
                     12.6,
                     MUTED,
@@ -1687,8 +1688,8 @@ fn spawn_king_gift_modal(
             })
             .with_children(|row| {
                 for (idx, card) in hand.iter().copied().enumerate() {
-                    let cap = if card.is_pata_q() {
-                        "GIVE PATA Q · DUMP THE CURSE".to_string()
+                    let cap = if card.is_cursed_queen() {
+                        "GIVE CURSED QUEEN · DUMP THE CURSE".to_string()
                     } else if card.is_joker() {
                         "JOKER · STR 14".to_string()
                     } else {
@@ -1716,7 +1717,7 @@ fn spawn_king_gift_modal(
             .with_children(|foot| {
                 label(
                     foot,
-                    "Giving Pata Q is safe and passes the curse. Receiving it is safe too — but you may have been handed a burden.",
+                    "Giving Cursed Queen is safe and passes the curse. Receiving it is safe too — but you may have been handed a burden.",
                     &f.sans,
                     12.6,
                     MUTED,
@@ -1746,15 +1747,16 @@ fn spawn_guess_modal(
         "JACK'S GUESS · NAME A RANK"
     };
     let subtitle = format!(
-        "{}Name a card {} may hold. Hit: they discard it and take 2 fire damage. Miss: you take 1 fire damage (Narrin kosto). No Jacks; Pata Q and Joker need their own guess.",
+        "{}Name a card {} may hold. Hit: they discard it and take 2 fire damage. Miss: you take 1 fire damage (Fool's Revenge). No Jacks; the Cursed Queen and Joker each need their own guess.",
         if is_joker { "Joker copies Jack. " } else { "" },
         name
     );
     let known = game.human_notes.get(&target).cloned().unwrap_or_default();
     let hand_len = game.players[target].hand.len();
+    let shown_known = known.len().min(hand_len);
 
     spawn_backdrop(board, 200, |b| {
-        b.spawn(modal_node(980.0, 668.0)).with_children(|m| {
+        b.spawn(modal_node(1040.0, 700.0)).with_children(|m| {
             m.spawn(Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
@@ -1771,56 +1773,124 @@ fn spawn_guess_modal(
                     &f.body,
                     16.0,
                     Color::srgba_u8(228, 214, 188, 242),
-                    890.0,
+                    930.0,
                     Justify::Center,
                 );
             });
 
-            if !known.is_empty() {
-                m.spawn((
-                    Node {
-                        align_self: AlignSelf::Center,
+            // Known cards take the spotlight: large face-up cards that can be
+            // hovered to inspect. The panel sits above the guess grid in local
+            // Z order so an enlarged card can float over the buttons below.
+            m.spawn((
+                Node {
+                    width: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    row_gap: Val::Px(6.0),
+                    padding: UiRect::px(14.0, 14.0, 7.0, 10.0),
+                    border: UiRect::all(Val::Px(1.8)),
+                    border_radius: BorderRadius::all(Val::Px(12.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba_u8(15, 43, 60, 235)),
+                BorderColor::all(Color::srgba_u8(116, 208, 238, 195)),
+                ZIndex(5),
+            ))
+            .with_children(|panel| {
+                panel
+                    .spawn(Node {
+                        width: Val::Percent(100.0),
                         flex_direction: FlexDirection::Row,
                         align_items: AlignItems::Center,
-                        column_gap: Val::Px(7.0),
-                        padding: UiRect::px(10.0, 14.0, 5.0, 5.0),
-                        border: UiRect::all(Val::Px(1.5)),
-                        margin: UiRect::px(0.0, 0.0, 2.0, 2.0),
-                        border_radius: BorderRadius::all(Val::Px(10.0)),
+                        justify_content: JustifyContent::SpaceBetween,
                         ..default()
-                    },
-                    BackgroundColor(Color::srgba_u8(20, 62, 82, 225)),
-                    BorderColor::all(Color::srgba_u8(126, 226, 255, 190)),
-                ))
-                .with_children(|chip| {
+                    })
+                    .with_children(|row| {
+                        label(
+                            row,
+                            &format!(
+                                "KNOWN IN {}'S HAND · {}/{} SEEN",
+                                name.to_uppercase(),
+                                shown_known,
+                                hand_len
+                            ),
+                            &f.heading_bold,
+                            13.0,
+                            CYAN,
+                        );
+                        if shown_known > 0 {
+                            label(
+                                row,
+                                "HOVER A CARD TO ENLARGE IT",
+                                &f.heading_bold,
+                                9.8,
+                                Color::srgba_u8(178, 218, 234, 220),
+                            );
+                        }
+                    });
+
+                if shown_known > 0 {
+                    panel
+                        .spawn(Node {
+                            width: Val::Percent(100.0),
+                            flex_direction: FlexDirection::Row,
+                            flex_wrap: FlexWrap::Wrap,
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::Center,
+                            column_gap: Val::Px(10.0),
+                            row_gap: Val::Px(8.0),
+                            ..default()
+                        })
+                        .with_children(|cards_row| {
+                            for card in known.iter().take(shown_known) {
+                                let cursed = card.is_cursed_queen();
+                                cards_row.spawn((
+                                    Node {
+                                        width: Val::Px(88.0),
+                                        height: Val::Px(123.0),
+                                        flex_shrink: 0.0,
+                                        border: UiRect::all(Val::Px(2.0)),
+                                        overflow: Overflow::clip(),
+                                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                                        ..default()
+                                    },
+                                    BorderColor::all(if cursed {
+                                        Color::srgb_u8(255, 150, 180)
+                                    } else {
+                                        CYAN
+                                    }),
+                                    BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
+                                    ImageNode {
+                                        image: art.cards[card.id as usize].clone(),
+                                        image_mode: NodeImageMode::Stretch,
+                                        ..default()
+                                    },
+                                    Hovered::default(),
+                                    HoverZoom {
+                                        amount: 0.0,
+                                        zoom: 2.05,
+                                        lift: 4.0,
+                                        hover_z: 50,
+                                        rest_z: 1,
+                                    },
+                                    UiTransform::IDENTITY,
+                                    ZIndex(1),
+                                ));
+                            }
+                        });
+                } else {
                     label(
-                        chip,
-                        format!("SEEN IN THEIR HAND ({}/{}):", known.len().min(hand_len), hand_len),
-                        &f.heading_bold,
-                        11.4,
-                        CYAN,
+                        panel,
+                        &format!(
+                            "No cards from {}'s hand are known yet. Use Queen's Gaze, a duel wager, King's Gift or Rogue's Heist to learn them.",
+                            name
+                        ),
+                        &f.body_italic,
+                        15.5,
+                        Color::srgba_u8(196, 222, 232, 228),
                     );
-                    for card in known.iter().take(hand_len.max(1)) {
-                        chip.spawn((
-                            Node {
-                                width: Val::Px(34.0),
-                                height: Val::Px(48.0),
-                                flex_shrink: 0.0,
-                                overflow: Overflow::clip(),
-                                border: UiRect::all(Val::Px(1.2)),
-                                border_radius: BorderRadius::all(Val::Px(4.0)),
-                                ..default()
-                            },
-                            BorderColor::all(CYAN_DIM),
-                            ImageNode {
-                                image: art.cards[card.id as usize].clone(),
-                                image_mode: NodeImageMode::Stretch,
-                                ..default()
-                            },
-                        ));
-                    }
-                });
-            }
+                }
+            });
 
             m.spawn(Node {
                 width: Val::Percent(100.0),
@@ -1836,8 +1906,8 @@ fn spawn_guess_modal(
             })
             .with_children(|grid| {
                 for guess in Guess::ALL {
-                    let is_pata = guess == Guess::PataQ;
-                    let look = if is_pata {
+                    let is_cursed = guess == Guess::CursedQueen;
+                    let look = if is_cursed {
                         ButtonLook {
                             bg: Color::srgb_u8(70, 26, 56),
                             hover_bg: Color::srgb_u8(110, 38, 78),
@@ -1855,7 +1925,7 @@ fn spawn_guess_modal(
                         Action::Guess(guess),
                         &look,
                         Node {
-                            width: Val::Px(152.0),
+                            width: Val::Px(if is_cursed { 178.0 } else { 150.0 }),
                             height: Val::Px(52.0),
                             ..default()
                         },
@@ -1877,7 +1947,7 @@ fn spawn_guess_modal(
             .with_children(|foot| {
                 label(
                     foot,
-                    "No Jack guesses · Guess Pata Q or Joker exactly · Pata Q discarded = curse",
+                    "No Jacks · Cursed Queen and Joker need exact guesses · Discarded Cursed Queen = curse",
                     &f.sans,
                     12.0,
                     MUTED,
@@ -1969,7 +2039,7 @@ fn spawn_reveal(
                                     border_radius: BorderRadius::all(Val::Px(12.0)),
                                     ..default()
                                 },
-                                BorderColor::all(if card.is_pata_q() {
+                                BorderColor::all(if card.is_cursed_queen() {
                                     Color::srgb_u8(255, 150, 180)
                                 } else {
                                     CYAN
@@ -1981,8 +2051,8 @@ fn spawn_reveal(
                                     ..default()
                                 },
                             ));
-                            let caption = if card.is_pata_q() {
-                                "Pata Q · Cursed Queen".to_string()
+                            let caption = if card.is_cursed_queen() {
+                                "Cursed Queen".to_string()
                             } else {
                                 truncate_chars(&card.name(), 18)
                             };
@@ -1991,7 +2061,7 @@ fn spawn_reveal(
                                 &caption,
                                 &f.sans_bold,
                                 if card_w >= 110.0 { 12.2 } else { 9.6 },
-                                if card.is_pata_q() {
+                                if card.is_cursed_queen() {
                                     Color::srgb_u8(255, 150, 180)
                                 } else {
                                     BONE
@@ -2555,7 +2625,7 @@ fn spawn_match_summary(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, u
                 .max()
                 .unwrap_or(0);
             format!(
-                "You claim the best-of-five match with {} round wins (best reply: {}). The circle bows to the Wanhin Wiisain.",
+                "You claim the best-of-five match with {} round wins (best reply: {}). The circle bows to the Oldest and Wisest.",
                 human_wins, runner_up
             )
         }

@@ -36,14 +36,14 @@ const SHOT_NAMES: &[&str] = &[
     "13_reclaim_return.png",
     "14_queens_gaze_reveal.png",
     "15_duel_wager.png",
-    "16_kirottu_targeting.png",
+    "16_cursed_fireball_targeting.png",
     "17_fresh_game.png",
     "18_cpu_fireball_cast.png",
     "19_cpu_fireball_impact.png",
     "20_round_complete.png",
     "21_discard_pile.png",
     "22_secret_exchange.png",
-    "23_kirottu_volley.png",
+    "23_cursed_fireball_volley.png",
 ];
 
 fn card(id: u8) -> Card {
@@ -100,7 +100,7 @@ fn showcase_board() -> Game {
     g.players[1].hand = vec![card(25), card(30), card(46), card(11)];
     g.players[1].hp = 7;
     g.players[1].fire_shield = true;
-    // Selene: wounded, warded and behind Hovin turva; holds the duel-won 4♥.
+    // Selene: wounded, warded and behind Court Ward; holds the duel-won 4♥.
     g.players[2].hand = vec![card(16), card(47), card(9), card(50)];
     g.players[2].hp = 5;
     g.players[2].ward = 3;
@@ -195,7 +195,7 @@ fn end_fixture() -> Game {
     g.players[2].final_hp = 2;
     g.players[2].ward = 0;
     g.players[2].court_ward = false;
-    g.players[2].eliminated_reason = Some("Pata Q was forced out by Pikkupaha".into());
+    g.players[2].eliminated_reason = Some("Cursed Queen was forced out by Lesser Evil".into());
     g.players[3].alive = false;
     g.players[3].hand.clear();
     g.players[3].hp = 0;
@@ -252,10 +252,10 @@ fn ui_with_game(g: Game) -> UiState {
     ui
 }
 
-/// Human played Reclaim: the bottom-selection prompt with Pata Q marked.
+/// Human played Reclaim: the bottom-selection prompt with Cursed Queen marked.
 fn scene_reclaim_return() -> UiState {
     let hands = [
-        vec![22, 11, 5, 29, 49], // 10♥, Pata Q, 6♠, 4♦, J♣
+        vec![22, 11, 5, 29, 49], // 10♥, Cursed Queen, 6♠, 4♦, J♣
         vec![25, 30, 46, 8],
         vec![32, 16, 47, 10],
         vec![26, 4, 40, 18],
@@ -265,7 +265,7 @@ fn scene_reclaim_return() -> UiState {
     let qs_idx = g.players[HUMAN]
         .hand
         .iter()
-        .position(|c| c.is_pata_q())
+        .position(|c| c.is_cursed_queen())
         .unwrap_or(0);
     let mut ui = ui_with_game(g);
     ui.bottom_selected = vec![qs_idx];
@@ -276,7 +276,7 @@ fn scene_reclaim_return() -> UiState {
 fn scene_reveal() -> UiState {
     let hands = [
         vec![24, 30, 5, 49, 28], // Q♥ first
-        vec![25, 45, 46, 11],    // K♥, 7♣, 8♣, Pata Q
+        vec![25, 45, 46, 11],    // K♥, 7♣, 8♣, Cursed Queen
         vec![32, 16, 47, 10],
         vec![26, 4, 40, 18],
     ];
@@ -308,7 +308,7 @@ fn scene_plan() -> UiState {
     g.turn_number = 8;
     let mut ui = ui_with_game(g);
     ui.plan = Some(TargetPlan {
-        source: PlaySource::BlackPair(BlackSpell::KirottuFireball),
+        source: PlaySource::BlackPair(BlackSpell::CursedFireball),
         kind: TargetKind::BlackMagic,
         need: 2,
         chosen: vec![1],
@@ -348,9 +348,9 @@ fn scripted_morvan_turn() -> (Game, Game, Vec<LogEntry>, Vec<Game>, Vec<Beat>) {
     (before, g, logs, snaps, beats)
 }
 
-/// Script a human Kirottu Fireball at Morvan and Selene: three shadow
+/// Script a human Cursed Fireball at Morvan and Selene: three shadow
 /// projectiles leave the human hand for the caster and both targets.
-fn scripted_kirottu_volley() -> (Game, Game, Vec<LogEntry>, Vec<Game>, Vec<Beat>) {
+fn scripted_cursed_fireball_volley() -> (Game, Game, Vec<LogEntry>, Vec<Game>, Vec<Beat>) {
     let mut g = plain_game(
         [
             vec![42, 44, 0, 14, 8], // 4♣, 6♣, A♠, 2♥, 9♠
@@ -368,13 +368,13 @@ fn scripted_kirottu_volley() -> (Game, Game, Vec<LogEntry>, Vec<Game>, Vec<Beat>
     let before = g.clone();
     let start = before.log.len();
     g.begin_log_capture();
-    g.play_black_pair(HUMAN, BlackSpell::KirottuFireball, &[1, 2]);
+    g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2]);
     let snaps = g.take_log_capture();
     let logs = g.log[start..].to_vec();
     let beats = presentation::build_beats(&before, &logs, &snaps);
     assert!(
         beats.first().is_some_and(|b| b.visual.projectiles.len() == 3),
-        "Kirottu volley should throw three projectiles"
+        "Cursed Fireball volley should throw three projectiles"
     );
     (before, g, logs, snaps, beats)
 }
@@ -425,7 +425,7 @@ fn discard_fixture() -> Game {
         card(41), // 3♣
         card(9),  // 10♠
         card(10), // J♠
-        card(11), // Pata Q
+        card(11), // Cursed Queen
         card(12), // K♠
         card(1),  // 2♠
         card(35), // 9♦
@@ -685,9 +685,9 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
             ui.game = secret_exchange_fixture();
         }
         22 => {
-            // Kirottu Fireball volley: three shadow projectiles leave the
+            // Cursed Fireball volley: three shadow projectiles leave the
             // human hand for the caster (self-cost) and both chosen rivals.
-            let (_before, _after, _logs, snaps, beats) = scripted_kirottu_volley();
+            let (_before, _after, _logs, snaps, beats) = scripted_cursed_fireball_volley();
             ui.screen = Screen::Game;
             ui.overlay = None;
             ui.match_state = MatchState::default();

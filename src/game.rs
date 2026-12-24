@@ -21,14 +21,14 @@ pub const JACK_HIT_DAMAGE: i32 = 2;
 pub const JACK_MISS_DAMAGE: i32 = 1;
 pub const WAVE_DAMAGE: i32 = 1;
 pub const WAVE_LAST_DAMAGE: i32 = 2;
-pub const KIROTTU_DAMAGE: i32 = 3;
-pub const KIROTTU_SELF_DAMAGE: i32 = 1;
-pub const PIKKUPAHA_DAMAGE: i32 = 2;
+pub const CURSED_FIREBALL_DAMAGE: i32 = 3;
+pub const CURSED_FIREBALL_SELF_DAMAGE: i32 = 1;
+pub const LESSER_EVIL_DAMAGE: i32 = 2;
 pub const WARD_GAIN: i32 = 3;
-pub const BUBBLE_HEAL: i32 = 4;
+pub const MENDING_HEAL: i32 = 4;
 
-/// Self-damage for the pip-sum black magic spells (Pikkupaha and
-/// Veijariheitto). A literal pair sums to 6–14 pips and a Joker counts as 3:
+/// Self-damage for the pip-sum black magic spells (Lesser Evil and
+/// Rogue's Heist). A literal pair sums to 6–14 pips and a Joker counts as 3:
 ///   pip sum  6–8  → 1 HP
 ///   pip sum  9–11 → 2 HP
 ///   pip sum 12–14 → 3 HP
@@ -234,15 +234,15 @@ impl Card {
         self.suit.map(|s| s.is_black()).unwrap_or(false)
     }
 
-    /// Pata Q: the Queen of Spades, the cursed highest card in the game.
-    pub fn is_pata_q(self) -> bool {
+    /// Cursed Queen: the Queen of Spades, the cursed highest card in the game.
+    pub fn is_cursed_queen(self) -> bool {
         self.rank == Rank::Queen && self.suit == Some(Suit::Spades)
     }
 
     /// Strength for duels and ordering.
-    /// Ace = 1, ..., King = 13, Joker = 14, Pata Q = 15.
+    /// Ace = 1, ..., King = 13, Joker = 14, Cursed Queen = 15.
     pub fn strength(self) -> i32 {
-        if self.is_pata_q() {
+        if self.is_cursed_queen() {
             15
         } else {
             match self.rank {
@@ -265,8 +265,8 @@ impl Card {
     }
 
     pub fn name(self) -> String {
-        if self.is_pata_q() {
-            return "Pata Q (Queen of Spades)".to_string();
+        if self.is_cursed_queen() {
+            return "Cursed Queen (Queen of Spades)".to_string();
         }
         match (self.rank, self.suit) {
             (Rank::Joker, _) => "Joker".to_string(),
@@ -319,84 +319,84 @@ pub enum PairColor {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BlackSpell {
-    KirottuFireball,
-    Pikkupaha,
-    Veijariheitto,
+    CursedFireball,
+    LesserEvil,
+    RoguesHeist,
 }
 
 impl BlackSpell {
     pub const ALL: [BlackSpell; 3] = [
-        BlackSpell::KirottuFireball,
-        BlackSpell::Pikkupaha,
-        BlackSpell::Veijariheitto,
+        BlackSpell::CursedFireball,
+        BlackSpell::LesserEvil,
+        BlackSpell::RoguesHeist,
     ];
     pub fn name(self) -> &'static str {
         match self {
-            BlackSpell::KirottuFireball => "Kirottu Fireball",
-            BlackSpell::Pikkupaha => "Pikkupaha",
-            BlackSpell::Veijariheitto => "Veijariheitto",
+            BlackSpell::CursedFireball => "Cursed Fireball",
+            BlackSpell::LesserEvil => "Lesser Evil",
+            BlackSpell::RoguesHeist => "Rogue's Heist",
         }
     }
     pub fn subtitle(self) -> &'static str {
         match self {
-            BlackSpell::KirottuFireball => "Cursed Fireball",
-            BlackSpell::Pikkupaha => "Lesser Evil",
-            BlackSpell::Veijariheitto => "Rogue's Heist",
+            BlackSpell::CursedFireball => "Twin-Target Blast",
+            BlackSpell::LesserEvil => "Pip-Sum Strike",
+            BlackSpell::RoguesHeist => "Pip-Sum Theft",
         }
     }
     pub fn description(self) -> &'static str {
         match self {
-            BlackSpell::KirottuFireball => {
+            BlackSpell::CursedFireball => {
                 "Take 1 damage, then deal 3 fire damage to each of two different rivals."
             }
-            BlackSpell::Pikkupaha => {
+            BlackSpell::LesserEvil => {
                 "Take 1–3 damage by pip sum. One rival discards their highest card and takes 2 fire damage."
             }
-            BlackSpell::Veijariheitto => {
+            BlackSpell::RoguesHeist => {
                 "Take 1–3 damage by pip sum. Look at a rival's hand and steal one card of your choice."
             }
         }
     }
     pub fn target_count(self) -> usize {
         match self {
-            BlackSpell::KirottuFireball => 2,
-            BlackSpell::Pikkupaha | BlackSpell::Veijariheitto => 1,
+            BlackSpell::CursedFireball => 2,
+            BlackSpell::LesserEvil | BlackSpell::RoguesHeist => 1,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RedSpell {
-    Tulikilpi,
-    BubbleShield,
-    HovinTurva,
+    FireShield,
+    MendingBubble,
+    CourtWard,
 }
 
 impl RedSpell {
-    pub const ALL: [RedSpell; 3] = [RedSpell::Tulikilpi, RedSpell::BubbleShield, RedSpell::HovinTurva];
+    pub const ALL: [RedSpell; 3] = [RedSpell::FireShield, RedSpell::MendingBubble, RedSpell::CourtWard];
     pub fn name(self) -> &'static str {
         match self {
-            RedSpell::Tulikilpi => "Tulikilpi",
-            RedSpell::BubbleShield => "Bubble Shield",
-            RedSpell::HovinTurva => "Hovin turva",
+            RedSpell::FireShield => "Fire Shield",
+            RedSpell::MendingBubble => "Mending Bubble",
+            RedSpell::CourtWard => "Court Ward",
         }
     }
     pub fn subtitle(self) -> &'static str {
         match self {
-            RedSpell::Tulikilpi => "Fire Shield",
-            RedSpell::BubbleShield => "Mending Bubble",
-            RedSpell::HovinTurva => "Court Ward",
+            RedSpell::FireShield => "Turn It Back",
+            RedSpell::MendingBubble => "Healing Bubble",
+            RedSpell::CourtWard => "Untouchable",
         }
     }
     pub fn description(self) -> &'static str {
         match self {
-            RedSpell::Tulikilpi => {
+            RedSpell::FireShield => {
                 "The next time a rival's card would damage you, prevent it and deal that much damage to them. Ends when triggered or at your next turn."
             }
-            RedSpell::BubbleShield => {
+            RedSpell::MendingBubble => {
                 "Restore 4 HP (up to 10). A safe, steady defence when rivals are whittling you down."
             }
-            RedSpell::HovinTurva => {
+            RedSpell::CourtWard => {
                 "Until your next turn, rivals cannot target you with any card. The Ninth Wave still hits everyone."
             }
         }
@@ -470,12 +470,12 @@ pub enum Guess {
     Ten,
     Queen,
     King,
-    PataQ,
+    CursedQueen,
     Joker,
 }
 
 impl Guess {
-    /// All legal guesses. Jack cannot be guessed; Pata Q and Joker are
+    /// All legal guesses. Jack cannot be guessed; Cursed Queen and Joker are
     /// separate, specific guesses.
     pub const ALL: [Guess; 14] = [
         Guess::Ace,
@@ -490,7 +490,7 @@ impl Guess {
         Guess::Ten,
         Guess::Queen,
         Guess::King,
-        Guess::PataQ,
+        Guess::CursedQueen,
         Guess::Joker,
     ];
     pub fn label(self) -> &'static str {
@@ -507,7 +507,7 @@ impl Guess {
             Guess::Ten => "10",
             Guess::Queen => "Queen",
             Guess::King => "King",
-            Guess::PataQ => "Pata Q",
+            Guess::CursedQueen => "Cursed Queen",
             Guess::Joker => "Joker",
         }
     }
@@ -533,8 +533,8 @@ impl Guess {
         if card.is_joker() {
             return self == Guess::Joker;
         }
-        if card.is_pata_q() {
-            return self == Guess::PataQ;
+        if card.is_cursed_queen() {
+            return self == Guess::CursedQueen;
         }
         match card.rank {
             Rank::Ace => self == Guess::Ace,
@@ -558,8 +558,8 @@ impl Guess {
     pub fn countering(card: Card) -> Option<Guess> {
         if card.is_joker() {
             Some(Guess::Joker)
-        } else if card.is_pata_q() {
-            Some(Guess::PataQ)
+        } else if card.is_cursed_queen() {
+            Some(Guess::CursedQueen)
         } else {
             Guess::from_rank(card.rank)
         }
@@ -592,9 +592,9 @@ pub struct Player {
     pub hand: Vec<Card>,
     /// Absorbs damage from any source, 1-for-1, until spent.
     pub ward: i32,
-    /// Tulikilpi: reflects the next rival card damage, then ends (or at next turn).
+    /// Fire Shield: reflects the next rival card damage, then ends (or at next turn).
     pub fire_shield: bool,
-    /// Hovin turva: cannot be targeted by rival cards until your next turn.
+    /// Court Ward: cannot be targeted by rival cards until your next turn.
     pub court_ward: bool,
     pub eliminated_reason: Option<String>,
     pub final_card: Option<Card>,
@@ -715,7 +715,7 @@ pub enum Await {
         cpu_wager: Card,
         human_is_caster: bool,
     },
-    /// Human cast Veijariheitto: choose a card to steal from `cards`.
+    /// Human cast Rogue's Heist: choose a card to steal from `cards`.
     Steal { target: usize, cards: Vec<Card> },
     /// Human is in a King's Gift and must choose a card to give. The other
     /// participant's gift is already committed (hidden) in `cpu_gift`.
@@ -736,8 +736,8 @@ pub enum Await {
 #[derive(Clone, Debug)]
 pub enum Step {
     Fireball { caster: usize, target: usize },
-    KirottuBlast { caster: usize, target: usize },
-    Pikkupaha { caster: usize, target: usize },
+    CursedFireballBlast { caster: usize, target: usize },
+    LesserEvil { caster: usize, target: usize },
     Duel { caster: usize, target: usize },
     JackHit { caster: usize, target: usize, guess: Guess },
     Peek { viewer: usize, target: usize },
@@ -828,7 +828,7 @@ pub struct Game {
     pub awaiting: Option<Await>,
     pub log: Vec<LogEntry>,
     pub rng: Rng,
-    /// Cinder Age: every time the deck is reborn from the discard pile this
+    /// Rising Stakes: every time the deck is reborn from the discard pile this
     /// rises by one and all card damage dealt to rivals rises with it.
     pub heat: u32,
     pub winners: Vec<usize>,
@@ -846,7 +846,7 @@ pub struct Game {
 }
 
 pub const PLAYER_SETUP: [(&str, &str); 4] = [
-    ("You", "Wanhin Wiisain"),
+    ("You", "The Circle's Elder"),
     ("Morvan", "The Ember-Handed"),
     ("Selene", "The Moon-Eyed"),
     ("Azrael", "The Veiled"),
@@ -942,9 +942,9 @@ impl Game {
             .collect()
     }
 
-    /// Public information only: whether Pata Q has been discarded. If not,
+    /// Public information only: whether Cursed Queen has been discarded. If not,
     /// it is somewhere in the deck or in a hidden hand — never leaked.
-    pub fn pata_q_location(&self) -> &'static str {
+    pub fn cursed_queen_location(&self) -> &'static str {
         let qs = Card::from_id(11); // Queen of Spades
         if self.discard.contains(&qs) {
             "Discard"
@@ -983,7 +983,7 @@ impl Game {
         let Some(card) = p.hand.get(idx).copied() else {
             return false;
         };
-        if !p.alive || card.is_pata_q() {
+        if !p.alive || card.is_cursed_queen() {
             return false;
         }
         match card.rank {
@@ -1046,10 +1046,10 @@ impl Game {
             })
             .collect();
         match spell {
-            BlackSpell::Pikkupaha | BlackSpell::Veijariheitto => {
+            BlackSpell::LesserEvil | BlackSpell::RoguesHeist => {
                 v.retain(|&t| !self.players[t].hand.is_empty())
             }
-            BlackSpell::KirottuFireball => {}
+            BlackSpell::CursedFireball => {}
         }
         v
     }
@@ -1111,9 +1111,9 @@ impl Game {
     pub fn red_spell_available(&self, pid: usize, spell: RedSpell) -> bool {
         let p = &self.players[pid];
         match spell {
-            RedSpell::Tulikilpi => !p.fire_shield,
-            RedSpell::BubbleShield => true,
-            RedSpell::HovinTurva => !p.court_ward,
+            RedSpell::FireShield => !p.fire_shield,
+            RedSpell::MendingBubble => true,
+            RedSpell::CourtWard => !p.court_ward,
         }
     }
 
@@ -1307,7 +1307,7 @@ impl Game {
         }
     }
 
-    // ---- deck, draws and Cinder Age ---------------------------------------
+    // ---- deck, draws and Rising Stakes ---------------------------------------
 
     fn draw_from_deck(&mut self) -> Option<Card> {
         if self.deck.is_empty() {
@@ -1320,7 +1320,7 @@ impl Game {
             self.heat += 1;
             self.log(
                 format!(
-                    "The deck is reborn from the discard pile! CINDER AGE {} — all card damage is +{}.",
+                    "The deck is reborn from the discard pile! RISING STAKES {} — all card damage is +{}.",
                     self.heat, self.heat
                 ),
                 LogKind::System,
@@ -1352,7 +1352,7 @@ impl Game {
         Some(card)
     }
 
-    /// Card damage dealt to rivals is raised by the Cinder Age.
+    /// Card damage dealt to rivals is raised by the Rising Stakes.
     pub fn card_damage(&self, base: i32) -> i32 {
         base + self.heat as i32
     }
@@ -1360,7 +1360,7 @@ impl Game {
     // ---- damage & elimination ----------------------------------------------
 
     /// Deal `amount` fire damage to `target`. Ward absorbs first. When the
-    /// damage comes from a rival's card (`from = Some(rival)`), Tulikilpi
+    /// damage comes from a rival's card (`from = Some(rival)`), Fire Shield
     /// prevents it and turns the same amount on that rival. Reaching 0 HP
     /// eliminates the target. Returns the HP actually lost.
     fn apply_damage(&mut self, target: usize, amount: i32, source: &str, from: Option<usize>) -> i32 {
@@ -1374,14 +1374,14 @@ impl Game {
                 let rname = self.name_of(rival);
                 self.log_fx(
                     format!(
-                        "Tulikilpi flares around {}! {} is turned back on {}.",
+                        "Fire Shield flares around {}! {} is turned back on {}.",
                         tname, source, rname
                     ),
                     LogKind::Spell,
                     vec![CardProjectile::new(target, rival, ProjectileKind::Fire)],
                 );
                 if self.players[rival].alive {
-                    self.apply_damage(rival, amount, "Tulikilpi", None);
+                    self.apply_damage(rival, amount, "Fire Shield", None);
                 }
                 return 0;
             }
@@ -1519,18 +1519,18 @@ impl Game {
             self.players[pid].court_ward = false;
             let name = self.name_of(pid);
             if pid == HUMAN {
-                self.log("Your Hovin turva fades.", LogKind::Info);
+                self.log("Your Court Ward fades.", LogKind::Info);
             } else {
-                self.log(format!("{}'s Hovin turva fades.", name), LogKind::Info);
+                self.log(format!("{}'s Court Ward fades.", name), LogKind::Info);
             }
         }
         if self.players[pid].fire_shield {
             self.players[pid].fire_shield = false;
             let name = self.name_of(pid);
             if pid == HUMAN {
-                self.log("Your Tulikilpi fades.", LogKind::Info);
+                self.log("Your Fire Shield fades.", LogKind::Info);
             } else {
-                self.log(format!("{}'s Tulikilpi fades.", name), LogKind::Info);
+                self.log(format!("{}'s Fire Shield fades.", name), LogKind::Info);
             }
         }
         self.draw_and_log(pid);
@@ -1673,11 +1673,11 @@ impl Game {
                 }
                 self.apply_card_damage(target, FIREBALL_DAMAGE, "the Fireball", caster);
             }
-            Step::KirottuBlast { caster, target } => {
+            Step::CursedFireballBlast { caster, target } => {
                 if !self.players[target].alive {
                     return;
                 }
-                self.apply_card_damage(target, KIROTTU_DAMAGE, "Kirottu Fireball", caster);
+                self.apply_card_damage(target, CURSED_FIREBALL_DAMAGE, "Cursed Fireball", caster);
             }
             Step::WaveHit { caster, target } => {
                 if !self.players[target].alive {
@@ -1691,7 +1691,7 @@ impl Game {
                 };
                 self.apply_card_damage(target, base, "the Ninth Wave", caster);
             }
-            Step::Pikkupaha { caster, target } => self.resolve_pikkupaha(caster, target),
+            Step::LesserEvil { caster, target } => self.resolve_lesser_evil(caster, target),
             Step::Duel { caster, target } => self.resolve_duel_step(caster, target),
             Step::JackHit {
                 caster,
@@ -1754,7 +1754,7 @@ impl Game {
 
     // ---- individual effect resolutions -------------------------------------
 
-    fn resolve_pikkupaha(&mut self, caster: usize, target: usize) {
+    fn resolve_lesser_evil(&mut self, caster: usize, target: usize) {
         if !self.players[target].alive || self.players[target].hand.is_empty() {
             return;
         }
@@ -1774,23 +1774,23 @@ impl Game {
         let tname = self.name_of(target);
         self.log(
             format!(
-                "{} {} up {} to Pikkupaha!",
+                "{} {} up {} to Lesser Evil!",
                 tname,
                 verb(target, "gives", "give"),
                 card.name()
             ),
             LogKind::Spell,
         );
-        if card.is_pata_q() {
+        if card.is_cursed_queen() {
             self.players[target].final_card = Some(card);
             self.eliminate(
                 target,
-                "Pata Q was forced out by Pikkupaha",
+                "Cursed Queen was forced out by Lesser Evil",
                 Some(card),
             );
             return;
         }
-        self.apply_card_damage(target, PIKKUPAHA_DAMAGE, "Pikkupaha", caster);
+        self.apply_card_damage(target, LESSER_EVIL_DAMAGE, "Lesser Evil", caster);
     }
 
     fn resolve_duel_step(&mut self, caster: usize, target: usize) {
@@ -1905,10 +1905,10 @@ impl Game {
                 let card = self.players[target].hand.remove(idx);
                 self.discard.push(card);
                 self.mem_remove_card(target, card);
-                if card.is_pata_q() {
+                if card.is_cursed_queen() {
                     self.log_fx(
                         format!(
-                            "{} {} right! {} {} Pata Q — the Queen's curse claims them!",
+                            "{} {} right! {} {} Cursed Queen — the Queen's curse claims them!",
                             nc,
                             verb(caster, "guessed", "guessed"),
                             nt,
@@ -1920,7 +1920,7 @@ impl Game {
                     self.players[target].final_card = Some(card);
                     self.eliminate(
                         target,
-                        "Pata Q was forced out by Jack's Guess",
+                        "Cursed Queen was forced out by Jack's Guess",
                         Some(card),
                     );
                 } else {
@@ -1953,7 +1953,7 @@ impl Game {
                     // The failed guess backfires from the target onto the caster.
                     vec![CardProjectile::new(target, caster, ProjectileKind::Fire)],
                 );
-                self.apply_damage(caster, JACK_MISS_DAMAGE, "Narrin kosto", None);
+                self.apply_damage(caster, JACK_MISS_DAMAGE, "Fool's Revenge", None);
             }
         }
     }
@@ -1980,7 +1980,7 @@ impl Game {
                 LogKind::Info,
             );
             self.awaiting = Some(Await::Reveal {
-                title: "KUNINGATTAREN KATSE".to_string(),
+                title: "QUEEN'S GAZE".to_string(),
                 subtitle: format!(
                     "You peer into {}'s hand — every card is revealed to you alone.",
                     tname
@@ -2190,7 +2190,7 @@ impl Game {
             let card = self.players[pid].hand.remove(idx);
             returned_cards.push(card);
         }
-        // Bottoming is hidden from other wizards; Pata Q is safe there.
+        // Bottoming is hidden from other wizards; Cursed Queen is safe there.
         let mut names = Vec::new();
         for card in returned_cards {
             self.mem_remove_card(pid, card);
@@ -2421,7 +2421,7 @@ impl Game {
         let Some(&card) = self.players[pid].hand.get(idx) else {
             return;
         };
-        if card.rank != Rank::Queen || card.is_pata_q() {
+        if card.rank != Rank::Queen || card.is_cursed_queen() {
             return;
         }
         if !self.target_allowed(pid, target, TargetKind::Queen) {
@@ -2772,31 +2772,31 @@ impl Game {
         );
         let cost = pip_sum_damage(info.pip_sum);
         match spell {
-            BlackSpell::KirottuFireball => {
+            BlackSpell::CursedFireball => {
                 self.queue.push_back(Step::SelfDamage {
                     caster: pid,
-                    amount: KIROTTU_SELF_DAMAGE,
-                    label: "Kirottu Fireball".to_string(),
+                    amount: CURSED_FIREBALL_SELF_DAMAGE,
+                    label: "Cursed Fireball".to_string(),
                 });
                 for &t in targets {
-                    self.queue.push_back(Step::KirottuBlast { caster: pid, target: t });
+                    self.queue.push_back(Step::CursedFireballBlast { caster: pid, target: t });
                 }
             }
-            BlackSpell::Pikkupaha => {
+            BlackSpell::LesserEvil => {
                 self.queue.push_back(Step::SelfDamage {
                     caster: pid,
                     amount: cost,
-                    label: format!("Pikkupaha (pip sum {})", info.pip_sum),
+                    label: format!("Lesser Evil (pip sum {})", info.pip_sum),
                 });
                 if let Some(&t) = targets.first() {
-                    self.queue.push_back(Step::Pikkupaha { caster: pid, target: t });
+                    self.queue.push_back(Step::LesserEvil { caster: pid, target: t });
                 }
             }
-            BlackSpell::Veijariheitto => {
+            BlackSpell::RoguesHeist => {
                 self.queue.push_back(Step::SelfDamage {
                     caster: pid,
                     amount: cost,
-                    label: format!("Veijariheitto (pip sum {})", info.pip_sum),
+                    label: format!("Rogue's Heist (pip sum {})", info.pip_sum),
                 });
                 if let Some(&t) = targets.first() {
                     self.queue.push_back(Step::Plunder { caster: pid, target: t });
@@ -2834,11 +2834,11 @@ impl Game {
             LogKind::Spell,
         );
         match spell {
-            RedSpell::Tulikilpi => {
+            RedSpell::FireShield => {
                 self.players[pid].fire_shield = true;
                 self.log_fx(
                     format!(
-                        "{} {} Tulikilpi — the next damage a rival deals them is turned back!",
+                        "{} {} Fire Shield — the next damage a rival deals them is turned back!",
                         name,
                         verb(pid, "raises", "raise")
                     ),
@@ -2846,15 +2846,15 @@ impl Game {
                     vec![CardProjectile::self_cast(pid, ProjectileKind::Ward)],
                 );
             }
-            RedSpell::BubbleShield => {
+            RedSpell::MendingBubble => {
                 let p = &mut self.players[pid];
-                let healed = BUBBLE_HEAL.min(p.max_hp - p.hp).max(0);
+                let healed = MENDING_HEAL.min(p.max_hp - p.hp).max(0);
                 p.hp += healed;
                 let (hp, max_hp) = (p.hp, p.max_hp);
                 if healed > 0 {
                     self.log_fx(
                         format!(
-                            "{} {} restored by Bubble Shield (+{} HP). ({}/{} HP)",
+                            "{} {} restored by Mending Bubble (+{} HP). ({}/{} HP)",
                             name,
                             verb(pid, "is", "are"),
                             healed,
@@ -2867,7 +2867,7 @@ impl Game {
                 } else {
                     self.log_fx(
                         format!(
-                            "{} {} Bubble Shield, but is already at full health. ({}/{} HP)",
+                            "{} {} Mending Bubble, but is already at full health. ({}/{} HP)",
                             name,
                             verb(pid, "raises", "raise"),
                             hp,
@@ -2878,11 +2878,11 @@ impl Game {
                     );
                 }
             }
-            RedSpell::HovinTurva => {
+            RedSpell::CourtWard => {
                 self.players[pid].court_ward = true;
                 self.log_fx(
                     format!(
-                        "{} {} Hovin turva — rivals cannot target them with cards until their next turn!",
+                        "{} {} Court Ward — rivals cannot target them with cards until their next turn!",
                         name,
                         verb(pid, "raises", "raise")
                     ),
@@ -3183,11 +3183,11 @@ mod tests {
         assert_eq!(c("KC").strength(), 13);
         assert_eq!(joker(0).strength(), 14);
         assert_eq!(c("QS").strength(), 15);
-        assert!(c("QS").is_pata_q());
-        assert!(!c("QH").is_pata_q());
+        assert!(c("QS").is_cursed_queen());
+        assert!(!c("QH").is_cursed_queen());
         assert_eq!(Card::from_id(11), c("QS"));
         assert!(joker(1).is_joker());
-        assert_eq!(c("QS").name(), "Pata Q (Queen of Spades)");
+        assert_eq!(c("QS").name(), "Cursed Queen (Queen of Spades)");
         assert!(c("AH").is_red() && c("AD").is_red());
         assert!(c("AS").is_black() && c("AC").is_black());
     }
@@ -3282,7 +3282,7 @@ mod tests {
         assert_eq!(g.players[2].hp, MAX_HP - 1);
         assert_eq!(g.players[3].hp, MAX_HP - 1);
 
-        // Last rival standing: 2 damage, and Hovin turva does not stop it.
+        // Last rival standing: 2 damage, and Court Ward does not stop it.
         let mut g = table();
         deal(
             &mut g,
@@ -3298,7 +3298,7 @@ mod tests {
     }
 
     #[test]
-    fn duel_human_attacker_wins_loses_ties_and_pata_q_trumps() {
+    fn duel_human_attacker_wins_loses_ties_and_cursed_queen_trumps() {
         // Win: K wager beats either 3 or 5.
         let mut g = table();
         deal(
@@ -3352,7 +3352,7 @@ mod tests {
         assert!(g.players[1].hand.contains(&c("KH")));
         assert!(log_text(&g).contains("tie the duel"));
 
-        // Pata Q as a wager cannot lose and stays in hand.
+        // Cursed Queen as a wager cannot lose and stays in hand.
         let mut g = table();
         deal(
             &mut g,
@@ -3390,7 +3390,7 @@ mod tests {
     }
 
     #[test]
-    fn jack_guess_hit_miss_and_pata_q_curse() {
+    fn jack_guess_hit_miss_and_cursed_queen_curse() {
         // Hit: discard Seven of Hearts + 2 damage.
         let mut g = table();
         deal(
@@ -3416,21 +3416,21 @@ mod tests {
         assert!(g.players[1].hand.contains(&c("7H")));
         let log = log_text(&g);
         assert!(log.contains("You guessed wrong! Morvan holds no King."));
-        assert!(log.contains("Narrin kosto"));
+        assert!(log.contains("Fool's Revenge"));
 
-        // Pata Q guessed exactly: discarded, curse eliminates the holder.
+        // Cursed Queen guessed exactly: discarded, curse eliminates the holder.
         let mut g = table();
         deal(
             &mut g,
             [vec![c("JS"), c("4D"), c("5C")], vec![c("QS"), c("3C"), c("6D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
-        g.play_jack(HUMAN, 0, 1, Guess::PataQ);
-        assert!(!g.players[1].alive, "Pata Q forced out eliminates its holder");
+        g.play_jack(HUMAN, 0, 1, Guess::CursedQueen);
+        assert!(!g.players[1].alive, "Cursed Queen forced out eliminates its holder");
         assert_eq!(g.phase, Phase::AiTurn);
         assert_eq!(g.current, 2, "dead Morvan is skipped");
-        assert!(log_text(&g).contains("Pata Q was forced out by Jack's Guess"));
+        assert!(log_text(&g).contains("Cursed Queen was forced out by Jack's Guess"));
 
-        // Guess Queen does NOT catch Pata Q.
+        // Guess Queen does NOT catch Cursed Queen.
         let mut g = table();
         deal(
             &mut g,
@@ -3438,7 +3438,7 @@ mod tests {
         );
         g.play_jack(HUMAN, 0, 1, Guess::Queen);
         assert!(g.players[1].alive);
-        assert!(g.players[HUMAN].hp == MAX_HP - 1, "wrong guess: Queen does not match Pata Q");
+        assert!(g.players[HUMAN].hp == MAX_HP - 1, "wrong guess: Queen does not match Cursed Queen");
     }
 
     #[test]
@@ -3465,7 +3465,7 @@ mod tests {
             &mut g,
             [vec![c("QH"), c("4D"), c("5C")], vec![c("QS"), c("3C"), c("6D")], vec![c("KH"), c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
-        g.players[1].hand[0] = c("QC"); // non-Pata Queen
+        g.players[1].hand[0] = c("QC"); // non-Cursed Queen
         let selene_hand = g.players[2].hand.clone();
         g.current = 1;
         g.phase = Phase::AiTurn;
@@ -3478,7 +3478,7 @@ mod tests {
     }
 
     #[test]
-    fn reclaim_draws_two_bottoms_one_and_buries_pata_q_safely() {
+    fn reclaim_draws_two_bottoms_one_and_buries_cursed_queen_safely() {
         let mut g = table();
         deal(
             &mut g,
@@ -3495,10 +3495,10 @@ mod tests {
         let q_idx = g.players[HUMAN].hand.iter().position(|x| *x == c("QS")).unwrap();
         g.submit_bottom(&[q_idx]);
         assert_eq!(g.players[HUMAN].hand.len(), 4);
-        assert_eq!(g.deck.back(), Some(&c("QS")), "Pata Q goes to the bottom of the deck");
+        assert_eq!(g.deck.back(), Some(&c("QS")), "Cursed Queen goes to the bottom of the deck");
         assert!(!g.discard.contains(&c("QS")));
-        assert!(g.players[HUMAN].alive, "bottoming Pata Q is safe");
-        assert!(log_text(&g).contains("You place Pata Q (Queen of Spades) on the bottom of the deck."));
+        assert!(g.players[HUMAN].alive, "bottoming Cursed Queen is safe");
+        assert!(log_text(&g).contains("You place Cursed Queen (Queen of Spades) on the bottom of the deck."));
     }
 
     #[test]
@@ -3526,7 +3526,7 @@ mod tests {
     }
 
     #[test]
-    fn king_gift_with_human_updates_notes_and_can_dump_pata_q() {
+    fn king_gift_with_human_updates_notes_and_can_dump_cursed_queen_q() {
         let mut g = table();
         deal(
             &mut g,
@@ -3536,25 +3536,25 @@ mod tests {
         assert!(matches!(g.awaiting, Some(Await::KingGift { opponent: 1, human_is_caster: true, .. })));
         let q_idx = g.players[HUMAN].hand.iter().position(|x| *x == c("QS")).unwrap();
         g.submit_king_gift(q_idx);
-        assert!(g.players[HUMAN].alive, "gifting Pata Q is safe");
+        assert!(g.players[HUMAN].alive, "gifting Cursed Queen is safe");
         assert!(g.players[1].hand.contains(&c("QS")));
         assert!(!g.players[HUMAN].hand.contains(&c("QS")));
         assert!(g.human_notes.get(&1).map(|v| v.contains(&c("QS"))).unwrap_or(false), "human knows what they gave away");
         assert_eq!(g.human_notes.get(&1).map(|v| v.len()), Some(1), "Morvan gave 3♣ (his lowest)");
         assert!(g.players[HUMAN].hand.contains(&c("3C")));
         let log = log_text(&g);
-        assert!(log.contains("You give Pata Q (Queen of Spades) to Morvan; Morvan gives you Three of Clubs in the King's Gift."), "log was: {log}");
+        assert!(log.contains("You give Cursed Queen (Queen of Spades) to Morvan; Morvan gives you Three of Clubs in the King's Gift."), "log was: {log}");
     }
 
     #[test]
     fn plunder_human_steals_and_ai_thief_sees_whole_hand() {
-        // Human casts Veijariheitto with 3♣ + 4♣ (pip 7 = 1 self-damage).
+        // Human casts Rogue's Heist with 3♣ + 4♣ (pip 7 = 1 self-damage).
         let mut g = table();
         deal(
             &mut g,
             [vec![c("3C"), c("4C"), c("5D"), c("6D"), c("7D")], vec![c("KH"), joker(0), c("3S"), c("9S")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
-        g.play_black_pair(HUMAN, BlackSpell::Veijariheitto, &[1]);
+        g.play_black_pair(HUMAN, BlackSpell::RoguesHeist, &[1]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "pip 7 costs 1 HP");
         let Some(Await::Steal { target, cards }) = g.awaiting.clone() else {
             panic!("expected steal prompt, got {:?}", g.awaiting);
@@ -3577,7 +3577,7 @@ mod tests {
         remaining_sorted.sort_by_key(|x| x.id);
         assert_eq!(notes, remaining_sorted, "thief knows the victim's remaining hand");
 
-        // AI Morvan casts Veijariheitto on the human: he sees the hand and takes
+        // AI Morvan casts Rogue's Heist on the human: he sees the hand and takes
         // the best card (Ace of Spades), and the human learns he holds it.
         let mut g = table();
         deal(
@@ -3586,7 +3586,7 @@ mod tests {
         );
         g.current = 1;
         g.phase = Phase::AiTurn;
-        g.play_black_pair(1, BlackSpell::Veijariheitto, &[HUMAN]);
+        g.play_black_pair(1, BlackSpell::RoguesHeist, &[HUMAN]);
         assert!(!g.players[HUMAN].hand.contains(&c("AS")));
         assert!(g.players[1].hand.contains(&c("AS")));
         assert_eq!(g.players[1].hp, MAX_HP - 1);
@@ -3602,7 +3602,7 @@ mod tests {
         );
         g.current = 1;
         g.phase = Phase::AiTurn;
-        g.play_black_pair(1, BlackSpell::Veijariheitto, &[2]);
+        g.play_black_pair(1, BlackSpell::RoguesHeist, &[2]);
         assert!(g.players[1].hand.contains(&c("9D")), "AI steals the most valuable card (9♦)");
         assert!(!g.players[2].hand.contains(&c("9D")));
         let log = log_text(&g);
@@ -3613,36 +3613,36 @@ mod tests {
     }
 
     #[test]
-    fn pata_q_cannot_be_played_and_pikkupaha_punishes_holders() {
+    fn cursed_queen_cannot_be_played_and_lesser_evil_punishes_holders() {
         let mut g = table();
         deal(
             &mut g,
             [vec![c("QS"), c("4D"), c("5C"), c("6H")], vec![c("3C"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
         let q_idx = g.players[HUMAN].hand.iter().position(|x| *x == c("QS")).unwrap();
-        assert!(!g.card_action_available(HUMAN, q_idx), "Pata Q is unplayable");
+        assert!(!g.card_action_available(HUMAN, q_idx), "Cursed Queen is unplayable");
         assert_eq!(g.card_action_available(HUMAN, 1), true, "other cards are playable");
 
-        // Pikkupaha strips the highest card; Pata Q is highest and triggers the curse.
+        // Lesser Evil strips the highest card; Cursed Queen is highest and triggers the curse.
         let mut g = table();
         deal(
             &mut g,
             [vec![c("3C"), c("4C"), c("5D"), c("6D")], vec![c("QS"), c("9S"), c("8H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
-        g.play_black_pair(HUMAN, BlackSpell::Pikkupaha, &[1]);
+        g.play_black_pair(HUMAN, BlackSpell::LesserEvil, &[1]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "pip 7 costs 1 HP");
-        assert!(!g.players[1].alive, "Pata Q forced out by Pikkupaha eliminates its holder");
+        assert!(!g.players[1].alive, "Cursed Queen forced out by Lesser Evil eliminates its holder");
         assert!(g.discard.contains(&c("QS")));
         assert_eq!(g.phase, Phase::AiTurn);
         assert_eq!(g.current, 2);
 
-        // Without Pata Q: strips the highest card (Joker) and deals 3 damage.
+        // Without Cursed Queen: strips the highest card (Joker) and deals 3 damage.
         let mut g = table();
         deal(
             &mut g,
             [vec![c("3C"), c("4C"), c("5D"), c("6D")], vec![c("2H"), joker(0), c("8H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
-        g.play_black_pair(HUMAN, BlackSpell::Pikkupaha, &[1]);
+        g.play_black_pair(HUMAN, BlackSpell::LesserEvil, &[1]);
         assert!(g.players[1].alive);
         assert_eq!(g.players[1].hp, MAX_HP - 2);
         assert!(!g.players[1].hand.contains(&joker(0)));
@@ -3650,15 +3650,15 @@ mod tests {
     }
 
     #[test]
-    fn black_magic_kirottu_resolves_even_if_caster_falls_and_heat_adds_damage() {
+    fn black_magic_cursed_fireball_resolves_even_if_caster_falls_and_heat_adds_damage() {
         let mut g = table();
         deal(
             &mut g,
             [vec![c("3C"), c("4C"), c("5D"), c("6D")], vec![c("2H"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
         );
         g.heat = 1;
-        g.play_black_pair(HUMAN, BlackSpell::KirottuFireball, &[1, 2]);
-        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "Kirottu costs 1 self-damage");
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2]);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "Cursed Fireball costs 1 self-damage");
         assert_eq!(g.players[1].hp, MAX_HP - 4, "3 + heat 1");
         assert_eq!(g.players[2].hp, MAX_HP - 4);
 
@@ -3669,30 +3669,30 @@ mod tests {
             [vec![c("3C"), c("4C"), c("5D"), c("6D")], vec![c("2H"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
         );
         g.players[HUMAN].hp = 1;
-        g.play_black_pair(HUMAN, BlackSpell::KirottuFireball, &[1, 2]);
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2]);
         assert!(!g.players[HUMAN].alive);
         assert_eq!(g.players[1].hp, MAX_HP - 3);
         assert_eq!(g.players[2].hp, MAX_HP - 3);
         assert_eq!(g.phase, Phase::AiTurn);
         assert_eq!(g.current, 1);
 
-        // Tulikilpi reflects a Kirottu blast back at the caster.
+        // Fire Shield reflects a Cursed Fireball blast back at the caster.
         let mut g = table();
         deal(
             &mut g,
             [vec![c("3C"), c("4C"), c("5D"), c("6D")], vec![c("2H"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
         );
         g.players[1].fire_shield = true;
-        g.play_black_pair(HUMAN, BlackSpell::KirottuFireball, &[1, 2]);
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1 - 3, "1 self-damage + reflected 3");
         assert_eq!(g.players[1].hp, MAX_HP);
-        assert!(!g.players[1].fire_shield, "Tulikilpi is consumed");
+        assert!(!g.players[1].fire_shield, "Fire Shield is consumed");
         assert_eq!(g.players[2].hp, MAX_HP - 3);
     }
 
     #[test]
     fn red_magic_protection_effects_and_stacking() {
-        // Tulikilpi reflects a Fireball and is consumed.
+        // Fire Shield reflects a Fireball and is consumed.
         let mut g = table();
         deal(
             &mut g,
@@ -3700,7 +3700,7 @@ mod tests {
         );
         g.current = 1;
         g.phase = Phase::AiTurn;
-        g.play_red_pair(HUMAN, RedSpell::Tulikilpi);
+        g.play_red_pair(HUMAN, RedSpell::FireShield);
         assert!(g.players[HUMAN].fire_shield);
         // It is still Morvan's turn; give him an Ace and fire at the human.
         g.players[1].hand.insert(0, c("AD"));
@@ -3708,16 +3708,16 @@ mod tests {
         assert_eq!(g.players[HUMAN].hp, MAX_HP, "Fireball was prevented");
         assert_eq!(g.players[1].hp, MAX_HP - 2, "and reflected for 2");
         assert!(!g.players[HUMAN].fire_shield);
-        assert!(log_text(&g).contains("Tulikilpi flares around You!"));
+        assert!(log_text(&g).contains("Fire Shield flares around You!"));
 
-        // Bubble Shield heals 4, capped at 10.
+        // Mending Bubble heals 4, capped at 10.
         let mut g = table();
         deal(
             &mut g,
             [vec![c("3H"), c("4H"), c("5D"), c("6D")], vec![c("2H"), c("2C")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
         );
         g.players[HUMAN].hp = 3;
-        g.play_red_pair(HUMAN, RedSpell::BubbleShield);
+        g.play_red_pair(HUMAN, RedSpell::MendingBubble);
         assert_eq!(g.players[HUMAN].hp, 7);
         let mut g = table();
         deal(
@@ -3725,16 +3725,16 @@ mod tests {
             [vec![c("3H"), c("4H"), c("5D"), c("6D")], vec![c("2H"), c("2C")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
         );
         g.players[HUMAN].hp = 8;
-        g.play_red_pair(HUMAN, RedSpell::BubbleShield);
+        g.play_red_pair(HUMAN, RedSpell::MendingBubble);
         assert_eq!(g.players[HUMAN].hp, MAX_HP);
 
-        // Hovin turva blocks all targeting until the human's next turn.
+        // Court Ward blocks all targeting until the human's next turn.
         let mut g = table();
         deal(
             &mut g,
             [vec![c("3H"), c("4H"), c("5D"), c("6D")], vec![c("AS"), c("2C")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
         );
-        g.play_red_pair(HUMAN, RedSpell::HovinTurva);
+        g.play_red_pair(HUMAN, RedSpell::CourtWard);
         assert!(g.players[HUMAN].court_ward);
         g.current = 1;
         g.phase = Phase::AiTurn;
@@ -3750,7 +3750,7 @@ mod tests {
         g.finish_action();
         assert_eq!(g.current, HUMAN);
         assert!(!g.players[HUMAN].court_ward);
-        // Hovin turva does not stop the Ninth Wave.
+        // Court Ward does not stop the Ninth Wave.
         g.current = 1;
         g.phase = Phase::AiTurn;
         g.awaiting = None;
@@ -3762,7 +3762,7 @@ mod tests {
     }
 
     #[test]
-    fn cinder_age_rises_when_deck_reburns_and_boosts_card_damage() {
+    fn rising_stakes_rise_when_deck_reburns_and_boost_card_damage() {
         let mut g = table();
         deal(
             &mut g,
@@ -3778,12 +3778,12 @@ mod tests {
         g.discard.retain(|x| *x != c("2S"));
         g.players[1].hand[0] = c("AH");
         g.play_ace(1, 0, HUMAN);
-        // The Fireball landed before the Age rose; drawing for the next turn
+        // The Fireball landed before the stakes rose; drawing for the next turn
         // rebuilt the deck from the discard pile.
-        assert_eq!(g.players[HUMAN].hp, MAX_HP - 2, "Fireball 2 before the Age rose");
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 2, "Fireball 2 before the stakes rose");
         assert_eq!(g.heat, 1);
         let log = log_text(&g);
-        assert!(log.contains("The deck is reborn from the discard pile! CINDER AGE 1"));
+        assert!(log.contains("The deck is reborn from the discard pile! RISING STAKES 1"));
         assert_eq!(g.card_damage(FIREBALL_DAMAGE), 3);
         g.heat = 2;
         assert_eq!(g.card_damage(FIREBALL_DAMAGE), 4);
@@ -3796,7 +3796,7 @@ mod tests {
             &mut g,
             [vec![c("3H"), c("4H")], vec![c("2C"), c("5D"), c("6D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
         );
-        g.play_red_pair(HUMAN, RedSpell::HovinTurva);
+        g.play_red_pair(HUMAN, RedSpell::CourtWard);
         assert_eq!(g.players[HUMAN].hand.len(), 1, "empty hand after the pair drew one fresh card");
         assert_eq!(g.phase, Phase::AiTurn);
         assert!(log_text(&g).contains("You have an empty hand and draw a fresh card."));
@@ -3819,8 +3819,8 @@ mod tests {
         assert_eq!(g.winners, vec![HUMAN]);
         assert!(log_text(&g).contains("win the ritual!"));
 
-        // Everyone falls: human at 2 HP casts Pikkupaha with a 12+ pip black
-        // pair (3 self-damage) while the last rival holds Pata Q.
+        // Everyone falls: human at 2 HP casts Lesser Evil with a 12+ pip black
+        // pair (3 self-damage) while the last rival holds Cursed Queen.
         let mut g = table();
         deal(
             &mut g,
@@ -3829,9 +3829,9 @@ mod tests {
         g.players[HUMAN].hp = 2;
         // Only one rival alive? Keep 3 alive so the turn does not end early:
         // give Selene and Azrael no cards but alive flags.
-        g.play_black_pair(HUMAN, BlackSpell::Pikkupaha, &[1]);
+        g.play_black_pair(HUMAN, BlackSpell::LesserEvil, &[1]);
         assert!(!g.players[HUMAN].alive, "3 self-damage knocks out a 2 HP caster");
-        assert!(!g.players[1].alive, "Pata Q curse knocks out the target");
+        assert!(!g.players[1].alive, "Cursed Queen curse knocks out the target");
         // Selene is still alive → not everyone fell; next turn belongs to her.
         assert_eq!(g.alive_count(), 2);
         assert_eq!(g.current, 2);
@@ -3846,7 +3846,7 @@ mod tests {
         g.players[2].alive = false;
         g.players[3].alive = false;
         g.players[HUMAN].hp = 2;
-        g.play_black_pair(HUMAN, BlackSpell::Pikkupaha, &[1]);
+        g.play_black_pair(HUMAN, BlackSpell::LesserEvil, &[1]);
         assert_eq!(g.phase, Phase::GameOver);
         assert_eq!(g.end_reason, Some(EndReason::EveryoneFell));
         assert!(g.winners.is_empty());
@@ -3958,27 +3958,27 @@ mod tests {
         // 5♥ + Joker is a red pair too: both colours are available at once.
         let info_red = g.pair_info_for(HUMAN, PairColor::Red).unwrap();
         assert_eq!(info_red.pip_sum, 8);
-        g.play_black_pair(HUMAN, BlackSpell::KirottuFireball, &[1, 2]);
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "pip 6 costs 1 HP");
-        assert_eq!(g.players[1].hp, MAX_HP - 3, "Kirottu deals 3 to each target");
+        assert_eq!(g.players[1].hp, MAX_HP - 3, "Cursed Fireball deals 3 to each target");
         assert_eq!(g.players[2].hp, MAX_HP - 3);
         assert!(g.discard.contains(&joker(0)) && g.discard.contains(&c("3C")));
         assert!(g.players[HUMAN].hand.contains(&c("5H")) && g.players[HUMAN].hand.contains(&c("9D")));
     }
 
     #[test]
-    fn ward_absorbs_self_damage_costs_but_tulikilpi_does_not_reflect_backlash() {
+    fn ward_absorbs_self_damage_costs_but_fire_shield_does_not_reflect_backlash() {
         let mut g = table();
         deal(
             &mut g,
             [vec![c("3C"), c("4C"), c("JS"), c("5D")], vec![c("KH"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
         g.players[HUMAN].ward = 2;
-        g.play_black_pair(HUMAN, BlackSpell::KirottuFireball, &[1, 2]);
-        assert_eq!(g.players[HUMAN].hp, MAX_HP, "Ward paid the 1 HP Kirottu cost");
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2]);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP, "Ward paid the 1 HP Cursed Fireball cost");
         assert_eq!(g.players[HUMAN].ward, 1);
 
-        // Narrin kosto (failed Jack guess) is absorbed by Ward and never reflected.
+        // Fool's Revenge (failed Jack guess) is absorbed by Ward and never reflected.
         let mut g = table();
         deal(
             &mut g,
@@ -3996,8 +3996,8 @@ mod tests {
         g.players[HUMAN].fire_shield = true;
         g.play_jack(HUMAN, 0, 1, Guess::Queen);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "own backlash is not reflected");
-        assert_eq!(g.players[1].hp, MAX_HP, "Tulikilpi did not hurt the target");
-        assert!(g.players[HUMAN].fire_shield, "Tulikilpi still waits for a rival's card");
+        assert_eq!(g.players[1].hp, MAX_HP, "Fire Shield did not hurt the target");
+        assert!(g.players[HUMAN].fire_shield, "Fire Shield still waits for a rival's card");
     }
 
     #[test]
@@ -4048,8 +4048,8 @@ mod tests {
                 }
                 if line.contains("invokes BLACK MAGIC") || line.contains("invokes PROTECTION MAGIC") {
                     for key in [
-                        "Kirottu Fireball", "Pikkupaha", "Veijariheitto",
-                        "Tulikilpi", "Bubble Shield", "Hovin turva",
+                        "Cursed Fireball", "Lesser Evil", "Rogue's Heist",
+                        "Fire Shield", "Mending Bubble", "Court Ward",
                     ] {
                         if line.contains(key) {
                             *spells.entry(key).or_insert(0) += 1;
@@ -4120,7 +4120,7 @@ mod tests {
             vec![(HUMAN, 1, Wave), (HUMAN, 2, Wave), (HUMAN, 3, Wave)]
         );
 
-        // Fireball into Tulikilpi: shot to the target, then turned back on the caster.
+        // Fireball into Fire Shield: shot to the target, then turned back on the caster.
         let mut g = table();
         turn_of(&mut g, 1);
         g.players[1].hand = vec![c("AS")];
@@ -4141,7 +4141,7 @@ mod tests {
         g.submit_wager(0); // wager the King
         assert_eq!(shots_since(&g, at), vec![(HUMAN, 1, Duel)]);
 
-        // Jack's Guess: hit -> caster to target; miss -> backfires on caster; Pata Q -> curse.
+        // Jack's Guess: hit -> caster to target; miss -> backfires on caster; Cursed Queen -> curse.
         let mut g = table();
         turn_of(&mut g, HUMAN);
         g.players[HUMAN].hand = vec![c("JS"), c("4C")];
@@ -4163,7 +4163,7 @@ mod tests {
         g.players[HUMAN].hand = vec![c("JS"), c("4C")];
         g.players[1].hand = vec![c("QS"), c("4D")];
         let at = g.log.len();
-        g.play_jack(HUMAN, 0, 1, Guess::PataQ);
+        g.play_jack(HUMAN, 0, 1, Guess::CursedQueen);
         assert_eq!(shots_since(&g, at), vec![(HUMAN, 1, Shadow)]);
 
         // Queen's Gaze: an arcane eye-bolt at the hand being read.
@@ -4197,7 +4197,7 @@ mod tests {
         turn_of(&mut g, 1);
         g.players[1].hand = vec![c("4C"), c("6C"), c("9D")];
         let at = g.log.len();
-        g.play_black_pair(1, BlackSpell::KirottuFireball, &[0, 2]);
+        g.play_black_pair(1, BlackSpell::CursedFireball, &[0, 2]);
         assert_eq!(
             shots_since(&g, at),
             vec![(1, 1, Shadow), (1, 0, Shadow), (1, 2, Shadow)]
@@ -4208,7 +4208,7 @@ mod tests {
         g.players[1].hand = vec![c("4C"), c("6C"), c("9D")];
         g.players[2].hand = vec![c("3D"), c("4D")];
         let at = g.log.len();
-        g.play_black_pair(1, BlackSpell::Pikkupaha, &[2]);
+        g.play_black_pair(1, BlackSpell::LesserEvil, &[2]);
         assert_eq!(
             shots_since(&g, at),
             vec![(1, 1, Shadow), (1, 2, Shadow)]
@@ -4219,7 +4219,7 @@ mod tests {
         g.players[1].hand = vec![c("4C"), c("6C"), c("9D")];
         g.players[2].hand = vec![c("3D"), c("4D")];
         let at = g.log.len();
-        g.play_black_pair(1, BlackSpell::Veijariheitto, &[2]);
+        g.play_black_pair(1, BlackSpell::RoguesHeist, &[2]);
         assert_eq!(
             shots_since(&g, at),
             vec![(1, 1, Shadow), (1, 2, Shadow)]
@@ -4230,7 +4230,7 @@ mod tests {
         turn_of(&mut g, HUMAN);
         g.players[HUMAN].hand = vec![c("4H"), c("6H")];
         let at = g.log.len();
-        g.play_red_pair(HUMAN, RedSpell::Tulikilpi);
+        g.play_red_pair(HUMAN, RedSpell::FireShield);
         assert_eq!(shots_since(&g, at), vec![(HUMAN, HUMAN, Ward)]);
 
         let mut g = table();
@@ -4238,14 +4238,14 @@ mod tests {
         g.players[HUMAN].hp = 5;
         g.players[HUMAN].hand = vec![c("4H"), c("6H")];
         let at = g.log.len();
-        g.play_red_pair(HUMAN, RedSpell::BubbleShield);
+        g.play_red_pair(HUMAN, RedSpell::MendingBubble);
         assert_eq!(shots_since(&g, at), vec![(HUMAN, HUMAN, Heal)]);
 
         let mut g = table();
         turn_of(&mut g, HUMAN);
         g.players[HUMAN].hand = vec![c("4H"), c("6H")];
         let at = g.log.len();
-        g.play_red_pair(HUMAN, RedSpell::HovinTurva);
+        g.play_red_pair(HUMAN, RedSpell::CourtWard);
         assert_eq!(shots_since(&g, at), vec![(HUMAN, HUMAN, Ward)]);
     }
 
@@ -4371,6 +4371,6 @@ mod tests {
         );
         assert!(avg_turns < 90.0, "rounds should not drag: avg {avg_turns}");
         assert!(avg_turns > 8.0, "rounds should not end trivially fast: avg {avg_turns}");
-        assert!(heat_games < (n as u32), "Cinder Age is a safety valve, not every round");
+        assert!(heat_games < (n as u32), "Rising Stakes is a safety valve, not every round");
     }
 }

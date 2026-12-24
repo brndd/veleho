@@ -404,12 +404,16 @@ pub struct HoverZoom {
     pub rest_z: i32,
 }
 
-/// Hearthstone-style motion for a full-height hand card: hovering pops it to
-/// the top of the overlapping fan and lifts/enlarges it slightly.
+/// Hearthstone-style motion for a full-height hand card: hovering pops it out
+/// above the overlapping fan, lifts/enlarges it slightly and spreads the rest
+/// of the fan apart so both neighbouring cards stay easy to reach.
 #[derive(Component)]
 pub struct HandCardMotion {
     pub hover: f32,
+    /// -1 for cards left of the hovered one, +1 for cards right of it.
+    pub spread: f32,
     pub base_z: i32,
+    pub index: usize,
     pub selected: bool,
 }
 
@@ -707,14 +711,14 @@ pub fn status_chips(player: &Player) -> Vec<(String, Color, Color)> {
     }
     if player.fire_shield {
         chips.push((
-            "TULIKILPI".to_string(),
+            "FIRE SHIELD".to_string(),
             Color::srgba_u8(126, 58, 22, 235),
             Color::srgb_u8(255, 206, 138),
         ));
     }
     if player.court_ward {
         chips.push((
-            "HOVIN TURVA".to_string(),
+            "COURT WARD".to_string(),
             Color::srgba_u8(74, 46, 128, 230),
             Color::srgb_u8(216, 190, 255),
         ));
@@ -761,8 +765,8 @@ pub fn spawn_chips(p: &mut ChildSpawnerCommands, player: &Player, show_none: boo
 // Card text helpers
 // ---------------------------------------------------------------------------
 pub fn card_title(card: Card) -> String {
-    if card.is_pata_q() {
-        "PATA Q".to_string()
+    if card.is_cursed_queen() {
+        "CURSED QUEEN".to_string()
     } else if card.is_joker() {
         "MASTER VELEHO".to_string()
     } else {
@@ -789,7 +793,7 @@ pub fn card_title(card: Card) -> String {
 
 pub fn card_tagline(card: Card) -> String {
     let s = card.strength();
-    if card.is_pata_q() {
+    if card.is_cursed_queen() {
         return format!("Strength {} · Cursed trump", s);
     }
     match card.rank {
@@ -813,7 +817,7 @@ pub fn card_tagline(card: Card) -> String {
 }
 
 pub fn card_description(card: Card) -> &'static str {
-    if card.is_pata_q() {
+    if card.is_cursed_queen() {
         return "Cannot be played. Wins every duel, but if it is discarded from your hand you are eliminated. Bottom it with a 10 or gift it with a King.";
     }
     match card.rank {
@@ -821,17 +825,17 @@ pub fn card_description(card: Card) -> &'static str {
         Rank::Two => "Challenge a rival to a duel: each secretly wagers a card. Higher strength wins; the loser discards their wager and takes 2 fire damage.",
         Rank::Three | Rank::Four | Rank::Five | Rank::Six | Rank::Seven => {
             if card.is_black() {
-                "Stoke alone to draw a replacement, or spend two black 3–7s on Black Magic: Kirottu Fireball, Pikkupaha or Veijariheitto."
+                "Stoke alone to draw a replacement, or spend two black 3–7s on Black Magic: Cursed Fireball, Lesser Evil or Rogue's Heist."
             } else {
-                "Stoke alone to draw a replacement, or spend two red 3–7s on Protection Magic: Tulikilpi, Bubble Shield or Hovin turva."
+                "Stoke alone to draw a replacement, or spend two red 3–7s on Protection Magic: Fire Shield, Mending Bubble or Court Ward."
             }
         }
         Rank::Eight => "Gain 3 Ward. Ward absorbs any damage, 1 for 1, from any source — including self-damage costs — until spent.",
-        Rank::Nine => "Deal 1 fire damage to every rival — or 2 if only one rival remains. Hovin turva cannot stop it; Ward absorbs it.",
-        Rank::Ten => "Draw 2 cards, then put 1 card from your hand on the bottom of the deck. Safe way to bury Pata Q and grow your hand.",
-        Rank::Jack => "Name a rank against a rival (never Jack; Pata Q and Joker need their own guess). Hit: they discard it and take 2 fire damage. Miss: you take 1 fire damage.",
+        Rank::Nine => "Deal 1 fire damage to every rival — or 2 if only one rival remains. Court Ward cannot stop it; Ward absorbs it.",
+        Rank::Ten => "Draw 2 cards, then put 1 card from your hand on the bottom of the deck. Safe way to bury Cursed Queen and grow your hand.",
+        Rank::Jack => "Name a rank against a rival (never Jack; Cursed Queen and Joker need their own guess). Hit: they discard it and take 2 fire damage. Miss: you take 1 fire damage (Fool's Revenge).",
         Rank::Queen => "Secretly view the target's whole hand. Every card is marked SEEN on their panel until it leaves their hand.",
-        Rank::King => "You and the target each secretly give one card, then swap. A safe way to pass Pata Q — if they do not pass it to you.",
+        Rank::King => "You and the target each secretly give one card, then swap. A safe way to pass Cursed Queen — if they do not pass it to you.",
         Rank::Joker => "Play as any spell: Stoke, 2, 8, 9, 10, J, Q, K or A. Or pair it with any 3–7 as a 3-pip partner. Strength 14 in duels.",
     }
 }
@@ -843,7 +847,7 @@ pub fn copy_blurb(copy: CopySpell) -> &'static str {
         CopySpell::Eight => "Gain 3 Ward (absorbs any damage, 1 for 1).",
         CopySpell::Nine => "Deal 1 fire damage to every rival — or 2 if only one rival remains.",
         CopySpell::Ten => "Draw 2 cards, then put 1 card from your hand on the bottom of the deck.",
-        CopySpell::Jack => "Open Jack's Guess: hit = they discard the named rank and take 2 fire damage; miss = you take 1 fire damage.",
+        CopySpell::Jack => "Open Jack's Guess: hit = they discard the named rank and take 2 fire damage; miss = you take 1 fire damage (Fool's Revenge).",
         CopySpell::Queen => "Secretly view the target's whole hand; remembered as SEEN.",
         CopySpell::King => "You and the target each secretly give one card, then swap.",
         CopySpell::Ace => "Deal 2 fire damage to any rival.",
@@ -981,27 +985,58 @@ pub fn hover_buttons(
     }
 }
 
+/// How far the hovered hand card lifts clear of the fan.
+const HAND_HOVER_LIFT: f32 = 28.0;
+/// Extra scale applied to the hovered hand card.
+const HAND_HOVER_SCALE: f32 = 0.08;
+/// Sideways spread applied to the cards on either side of the hovered card.
+const HAND_FAN_SPREAD: f32 = 12.0;
+
+/// Direction a card shifts while another card is hovered: cards to the left
+/// slide left, cards to the right slide right, and the hovered card stays put
+/// horizontally. This opens both neighbour edges so the pointer can move onto
+/// them without fighting the raised card.
+fn hand_spread_direction(index: usize, hovered: Option<usize>) -> f32 {
+    match hovered {
+        Some(h) if index < h => -1.0,
+        Some(h) if index > h => 1.0,
+        _ => 0.0,
+    }
+}
+
 /// Animate hand cards toward their hover target: the hovered card rises above
-/// the overlapping fan (higher `ZIndex`), lifts and scales up a little.
+/// the fan (higher `ZIndex`), lifts and scales up, while cards on either side
+/// spread slightly outward so neighbouring cards remain exposed and clickable.
 pub fn animate_hand_cards(
     time: Res<Time>,
     mut q: Query<(&Hovered, &mut HandCardMotion, &mut UiTransform, &mut ZIndex)>,
 ) {
     let dt = time.delta_secs();
     let k = 1.0 - (-dt * 17.0).exp();
+    let hovered_index = q
+        .iter()
+        .find_map(|(hovered, motion, _, _)| hovered.get().then_some(motion.index));
     for (hovered, mut motion, mut tr, mut z) in &mut q {
         let target = if hovered.get() { 1.0 } else { 0.0 };
         motion.hover += (target - motion.hover) * k;
         if (target - motion.hover).abs() < 0.004 {
             motion.hover = target;
         }
+        let spread_target = hand_spread_direction(motion.index, hovered_index);
+        motion.spread += (spread_target - motion.spread) * k;
+        if (spread_target - motion.spread).abs() < 0.004 {
+            motion.spread = spread_target;
+        }
         let h = motion.hover;
         // Selected cards peek up just into the header edge; hovered cards lift
-        // clear of the fan and enlarge so the full face is easy to read.
+        // well clear of the fan and enlarge so the full face is easy to read.
         let sel_lift = if motion.selected { 4.0 } else { 0.0 };
         let sel_scale = if motion.selected { 0.015 } else { 0.0 };
-        tr.translation = Val2::px(0.0, -(sel_lift + 12.0 * h));
-        tr.scale = Vec2::splat(1.0 + sel_scale + 0.08 * h);
+        tr.translation = Val2::px(
+            HAND_FAN_SPREAD * motion.spread,
+            -(sel_lift + HAND_HOVER_LIFT * h),
+        );
+        tr.scale = Vec2::splat(1.0 + sel_scale + HAND_HOVER_SCALE * h);
         z.0 = if hovered.get() || h > 0.04 {
             90 + motion.base_z
         } else if motion.selected {
@@ -1040,7 +1075,7 @@ fn target_kind_for_card(card: Card) -> Option<TargetKind> {
     match card.rank {
         Rank::Two => Some(TargetKind::Duel),
         Rank::Jack => Some(TargetKind::Jack),
-        Rank::Queen if !card.is_pata_q() => Some(TargetKind::Queen),
+        Rank::Queen if !card.is_cursed_queen() => Some(TargetKind::Queen),
         Rank::King => Some(TargetKind::King),
         Rank::Ace => Some(TargetKind::Fireball),
         _ => None,
@@ -1957,7 +1992,7 @@ fn spawn_menu(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, _ui: &UiState)
     let showcase = [
         (1usize, "THE DUELS", "Wager hidden cards"),
         (0usize, "THE ACES", "Unleash a Fireball"),
-        (11usize, "PATA Q", "Cursed duel trump"),
+        (11usize, "CURSED QUEEN", "Cursed duel trump"),
         (52usize, "THE JOKERS", "Any spell you need"),
     ];
     p.spawn(Node {
@@ -2255,15 +2290,15 @@ fn spawn_tracker(p: &mut ChildSpawnerCommands, f: &Fonts, game: &Game, match_sta
                 label(pill, score_text, &f.heading_bold, 11.8, INK);
             });
 
-        let heat = format!("CINDER AGE {}  ·  +{} DMG", game.heat, game.heat);
+        let heat = format!("RISING STAKES {}  ·  +{} DMG", game.heat, game.heat);
         let deck = format!("DECK {}", game.deck.len());
         let discard = format!("DISCARD {}", game.discard.len());
-        let pata = format!("PATA Q  ·  {}", game.pata_q_location().to_uppercase());
+        let cursed_queen = format!("CURSED QUEEN  ·  {}", game.cursed_queen_location().to_uppercase());
         let items: [(String, bool, bool); 4] = [
             (deck, game.deck.len() <= 6, game.deck.len() <= 3),
             (discard, false, false),
             (heat, game.heat > 0, game.heat >= 2),
-            (pata, false, false),
+            (cursed_queen, false, false),
         ];
         for (text, hot, danger) in items {
             let (bg, border, fg) = if danger {
@@ -3140,7 +3175,7 @@ fn spawn_human_panel(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &Ui
             ));
         label(
             panel,
-            &format!("10 HP  ·  FIREBALL 2  ·  DUEL 2  ·  CINDER +{}", game.heat),
+            &format!("10 HP  ·  FIREBALL 2  ·  DUEL 2  ·  STAKES +{}", game.heat),
             &f.heading_bold,
             10.2,
             Color::srgba_u8(170, 142, 92, 205),
@@ -3297,7 +3332,7 @@ fn spawn_hand(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState, 
                 };
                 let img_col = if can_click {
                     Color::WHITE
-                } else if card.is_pata_q() {
+                } else if card.is_cursed_queen() {
                     Color::srgba(0.82, 0.72, 0.82, 0.95)
                 } else {
                     Color::srgba(0.66, 0.66, 0.72, 0.93)
@@ -3316,7 +3351,9 @@ fn spawn_hand(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState, 
                 };
                 let motion = HandCardMotion {
                     hover: 0.0,
+                    spread: 0.0,
                     base_z,
+                    index: idx,
                     selected: raised,
                 };
                 let look = ButtonLook {
@@ -3343,7 +3380,7 @@ fn spawn_hand(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState, 
                     ))
                 } else if selected {
                     Some(("SELECTED", Color::srgba_u8(18, 60, 80, 246), CYAN))
-                } else if card.is_pata_q() {
+                } else if card.is_cursed_queen() {
                     Some((
                         "CURSED",
                         Color::srgba_u8(72, 20, 44, 242),
@@ -3667,7 +3704,7 @@ fn spawn_selected_card_panel(
     let game = ui.view();
     let human_border = GOLD_BRIGHT;
     let title = card_title(card);
-    let title_col = if card.is_pata_q() {
+    let title_col = if card.is_cursed_queen() {
         Color::srgb_u8(255, 122, 108)
     } else {
         GOLD_BRIGHT
@@ -3841,7 +3878,7 @@ fn spawn_selected_card_panel(
                 );
                 label(
                     panel,
-                    "Bury Pata Q or a dead card on the bottom.",
+                    "Bury Cursed Queen or a dead card on the bottom.",
                     &f.sans,
                     11.0,
                     MUTED,
@@ -3998,9 +4035,9 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
                     .bottom_selected
                     .iter()
                     .filter_map(|&i| hand.get(i))
-                    .any(|c| c.is_pata_q());
+                    .any(|c| c.is_cursed_queen());
                 let tip = if qs {
-                    "Pata Q is safe on the bottom of the deck.".to_string()
+                    "Cursed Queen is safe on the bottom of the deck.".to_string()
                 } else {
                     "Bottoming a card shrinks your hand for a moment, then Reclaim refills it.".to_string()
                 };
@@ -4120,7 +4157,7 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
                 });
                 label_w(
                     panel,
-                    "Ace = 1 (weakest) · J = 11 · Q = 12 · K = 13 · Joker = 14 · Pata Q = 15 (cannot lose).",
+                    "Ace = 1 (weakest) · J = 11 · Q = 12 · K = 13 · Joker = 14 · Cursed Queen = 15 (cannot lose).",
                     &f.heading_bold,
                     10.8,
                     GOLD,
@@ -4179,7 +4216,7 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
                 );
                 label_w(
                     panel,
-                    "Both gifts are chosen in secret, then swapped. Pata Q given away is safe — receiving it is safe too.",
+                    "Both gifts are chosen in secret, then swapped. Cursed Queen given away is safe — receiving it is safe too.",
                     &f.sans,
                     12.4,
                     Color::srgba_u8(200, 186, 160, 232),
@@ -4226,17 +4263,17 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
                         let pip = info.map(|i| i.pip_sum).unwrap_or(0);
                         let cost = pip_sum_damage(pip);
                         let extra = match spell {
-                            BlackSpell::KirottuFireball => format!(
+                            BlackSpell::CursedFireball => format!(
                                 "{} Pick two different rivals.",
                                 spell.description()
                             ),
-                            BlackSpell::Pikkupaha => format!(
+                            BlackSpell::LesserEvil => format!(
                                 "{} (Pip sum {} = {} self-damage.)",
                                 spell.description(),
                                 pip,
                                 cost
                             ),
-                            BlackSpell::Veijariheitto => format!(
+                            BlackSpell::RoguesHeist => format!(
                                 "{} (Pip sum {} = {} self-damage.)",
                                 spell.description(),
                                 pip,
@@ -4363,7 +4400,7 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
                 }
                 format!("Pair ready: {}. Select a 3–7 or Joker to invoke it.", parts.join(" + "))
             } else {
-                "Stoke 3–7s to dig for answers, or hold same-colour pairs. Pata Q cannot be played.".to_string()
+                "Stoke 3–7s to dig for answers, or hold same-colour pairs. Cursed Queen cannot be played.".to_string()
             };
             label_w(
                 panel,
@@ -4405,7 +4442,7 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
                 label(
                     panel,
                     format!(
-                        "TURN {}  ·  DECK {}  ·  CINDER +{}  ·  {} RIVALS",
+                        "TURN {}  ·  DECK {}  ·  STAKES +{}  ·  {} RIVALS",
                         game.turn_number,
                         game.deck.len(),
                         game.heat,
@@ -4443,10 +4480,10 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
                     bits.push(format!("{} Ward", cur.ward));
                 }
                 if cur.fire_shield {
-                    bits.push("Tulikilpi".to_string());
+                    bits.push("Fire Shield".to_string());
                 }
                 if cur.court_ward {
-                    bits.push("Hovin turva".to_string());
+                    bits.push("Court Ward".to_string());
                 }
                 let status = if bits.is_empty() {
                     "No active wards.".to_string()
@@ -4456,7 +4493,7 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
                 label_w(panel, &status, &f.sans_bold, 12.2, Color::srgba_u8(200, 186, 160, 228), 386.0, Justify::Left);
                 label(
                     panel,
-                    &format!("TURN {}  ·  DECK {}  ·  CINDER +{}", game.turn_number, game.deck.len(), game.heat),
+                    &format!("TURN {}  ·  DECK {}  ·  STAKES +{}", game.turn_number, game.deck.len(), game.heat),
                     &f.heading_bold,
                     10.6,
                     GOLD_DIM,
@@ -4504,7 +4541,7 @@ mod tests {
         Card::from_id(id)
     }
     const JOKER_A: u8 = 52;
-    // ids: 0 A♠, 1 2♠, 12 K♠, 11 Pata Q, 13 A♥, 14 2♥, 22 10♥, 24 Q♥, 25 K♥,
+    // ids: 0 A♠, 1 2♠, 12 K♠, 11 Cursed Queen, 13 A♥, 14 2♥, 22 10♥, 24 Q♥, 25 K♥,
     // 26 A♦, 27 2♦, 28 3♦, 29 4♦, 30 5♦, 32 7♦, 38 K♦, 39 A♣, 40 2♣,
     // 41 3♣, 42 4♣, 44 6♣, 46 8♣, 47 9♣, 50 Q♣, 51 K♣, 52 Joker, 53 Joker.
 
@@ -4564,6 +4601,23 @@ mod tests {
         ui.dirty = false;
         ui.ai_pending_serial = None;
         ui
+    }
+
+    #[test]
+    fn hand_spread_directions_open_around_the_hovered_card() {
+        // Cards left of the hovered card slide left; cards right slide right.
+        assert_eq!(hand_spread_direction(0, Some(2)), -1.0);
+        assert_eq!(hand_spread_direction(1, Some(2)), -1.0);
+        assert_eq!(hand_spread_direction(2, Some(2)), 0.0);
+        assert_eq!(hand_spread_direction(3, Some(2)), 1.0);
+        assert_eq!(hand_spread_direction(4, Some(2)), 1.0);
+        // At rest, and for the first/last card hovered, directions are sane.
+        assert_eq!(hand_spread_direction(1, None), 0.0);
+        assert_eq!(hand_spread_direction(0, Some(0)), 0.0);
+        assert_eq!(hand_spread_direction(1, Some(0)), 1.0);
+        assert_eq!(hand_spread_direction(0, Some(1)), -1.0);
+        assert!(HAND_HOVER_LIFT > 12.0, "hover lift must clear the fan more than the old 12 px");
+        assert!(HAND_FAN_SPREAD > 0.0, "neighbours spread sideways on hover");
     }
 
     #[test]
@@ -4640,8 +4694,8 @@ mod tests {
     }
 
     #[test]
-    fn reclaim_flow_requires_one_bottom_choice_and_buries_pata_q_safely() {
-        // 10♥, Pata Q, 6♠, 4♦ | opponents
+    fn reclaim_flow_requires_one_bottom_choice_and_buries_cursed_queen_safely() {
+        // 10♥, Cursed Queen, 6♠, 4♦ | opponents
         let mut ui = ui_for(table(
             [vec![c(22), c(11), c(5), c(29)], vec![c(25), c(19), c(16)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
@@ -4658,7 +4712,7 @@ mod tests {
         dispatch_action(&mut ui, Action::ConfirmBottom);
         assert!(matches!(ui.game.awaiting, Some(Await::Bottom { count: 1 })));
 
-        // Mark Pata Q, confirm.
+        // Mark Cursed Queen, confirm.
         let q_idx = ui.game.players[HUMAN].hand.iter().position(|x| *x == c(11)).unwrap();
         dispatch_action(&mut ui, Action::HandCard(q_idx));
         assert_eq!(ui.bottom_selected, vec![q_idx]);
@@ -4666,7 +4720,7 @@ mod tests {
         assert!(ui.game.awaiting.is_none());
         assert_eq!(ui.game.players[HUMAN].hand.len(), 4);
         assert_eq!(ui.game.deck.back(), Some(&c(11)));
-        assert!(ui.game.players[HUMAN].alive, "returning Pata Q to the bottom is safe");
+        assert!(ui.game.players[HUMAN].alive, "returning Cursed Queen to the bottom is safe");
         assert_eq!(ui.game.phase, Phase::AiTurn);
         assert_eq!(ui.game.current, 1);
     }
@@ -4795,7 +4849,7 @@ mod tests {
         dispatch_action(&mut ui, Action::HandCard(0));
         dispatch_action(&mut ui, Action::OpenBlackSpells);
         assert!(matches!(ui.overlay, Some(Overlay::BlackSpells)));
-        dispatch_action(&mut ui, Action::ChooseBlackSpell(BlackSpell::Pikkupaha));
+        dispatch_action(&mut ui, Action::ChooseBlackSpell(BlackSpell::LesserEvil));
         assert!(ui.overlay.is_none());
         assert!(matches!(ui.plan, Some(TargetPlan { need: 1, .. })));
         dispatch_action(&mut ui, Action::TargetPlayer(1));
@@ -4806,7 +4860,7 @@ mod tests {
         assert_eq!(ui.game.players[HUMAN].hand.len(), 3, "pair spent, 3 cards remain");
         assert_eq!(ui.game.phase, Phase::AiTurn);
 
-        // Red pair: 3♥, 4♥, ... -> Bubble Shield heals.
+        // Red pair: 3♥, 4♥, ... -> Mending Bubble heals.
         let mut ui = ui_for(table(
             [vec![c(15), c(16), c(29), c(19)], vec![c(25), c(14)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
@@ -4815,21 +4869,21 @@ mod tests {
         dispatch_action(&mut ui, Action::HandCard(1));
         dispatch_action(&mut ui, Action::OpenRedSpells);
         assert!(matches!(ui.overlay, Some(Overlay::RedSpells)));
-        dispatch_action(&mut ui, Action::ChooseRedSpell(RedSpell::BubbleShield));
+        dispatch_action(&mut ui, Action::ChooseRedSpell(RedSpell::MendingBubble));
         assert!(ui.overlay.is_none());
         assert!(ui.plan.is_none());
         assert_eq!(ui.game.players[HUMAN].hp, 9);
         assert_eq!(ui.game.players[HUMAN].hand.len(), 2);
         assert_eq!(ui.game.phase, Phase::AiTurn);
 
-        // Kirottu plan needs two distinct targets, collect them one at a time.
+        // Cursed Fireball plan needs two distinct targets, collect them one at a time.
         let mut ui = ui_for(table(
             [vec![c(41), c(42), c(29), c(19), c(46)], vec![c(25), c(14)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
         ));
         dispatch_action(&mut ui, Action::HandCard(0));
         dispatch_action(&mut ui, Action::OpenBlackSpells);
-        dispatch_action(&mut ui, Action::ChooseBlackSpell(BlackSpell::KirottuFireball));
+        dispatch_action(&mut ui, Action::ChooseBlackSpell(BlackSpell::CursedFireball));
         assert!(matches!(ui.plan, Some(TargetPlan { need: 2, .. })));
         dispatch_action(&mut ui, Action::TargetPlayer(1));
         assert!(ui.plan.is_some(), "still waiting for a second target");
@@ -4891,8 +4945,8 @@ mod tests {
     }
 
     #[test]
-    fn king_gift_flow_gives_pata_q_safely() {
-        // K♠, Pata Q, 4♦, 5♣ | Morvan: 3♣, 7♥...
+    fn king_gift_flow_gives_cursed_queen_safely() {
+        // K♠, Cursed Queen, 4♦, 5♣ | Morvan: 3♣, 7♥...
         let mut ui = ui_for(table(
             [vec![c(12), c(11), c(29), c(4)], vec![c(41), c(19), c(16)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
@@ -4905,7 +4959,7 @@ mod tests {
         ));
         let q_idx = ui.game.players[HUMAN].hand.iter().position(|x| *x == c(11)).unwrap();
         dispatch_action(&mut ui, Action::ChooseGift(q_idx));
-        assert!(ui.game.players[HUMAN].alive, "gifting Pata Q is safe");
+        assert!(ui.game.players[HUMAN].alive, "gifting Cursed Queen is safe");
         assert!(ui.game.players[1].hand.contains(&c(11)));
         assert!(!ui.game.players[HUMAN].hand.contains(&c(11)));
         assert!(ui.game.players[HUMAN].hand.contains(&c(41)), "Morvan's lowest card (3♣) arrives");
@@ -4949,7 +5003,7 @@ mod tests {
         ));
         dispatch_action(&mut ui, Action::HandCard(0));
         dispatch_action(&mut ui, Action::OpenBlackSpells);
-        dispatch_action(&mut ui, Action::ChooseBlackSpell(BlackSpell::Veijariheitto));
+        dispatch_action(&mut ui, Action::ChooseBlackSpell(BlackSpell::RoguesHeist));
         assert!(matches!(ui.plan, Some(TargetPlan { need: 1, .. })));
         dispatch_action(&mut ui, Action::TargetPlayer(1));
         let cards = match ui.game.awaiting.clone() {
@@ -4968,8 +5022,8 @@ mod tests {
     }
 
     #[test]
-    fn pata_q_is_unselectable_and_pass_only_with_no_legal_play() {
-        // Only Pata Q is unplayable.
+    fn cursed_queen_is_unselectable_and_pass_only_with_no_legal_play() {
+        // Only Cursed Queen is unplayable.
         let mut ui = ui_for(table(
             [vec![c(11)], vec![c(25), c(19)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
@@ -4977,7 +5031,7 @@ mod tests {
         assert!(!ui.game.card_action_available(HUMAN, 0));
         assert!(ui.game.can_pass(HUMAN));
         dispatch_action(&mut ui, Action::HandCard(0));
-        assert_eq!(ui.selected_card, None, "Pata Q cannot be selected");
+        assert_eq!(ui.selected_card, None, "Cursed Queen cannot be selected");
         dispatch_action(&mut ui, Action::PassTurn);
         assert_eq!(ui.game.phase, Phase::AiTurn);
 

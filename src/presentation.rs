@@ -390,10 +390,10 @@ fn status_labels(prev: &Player, curr: &Player) -> Vec<&'static str> {
         out.push("WARD");
     }
     if !prev.court_ward && curr.court_ward {
-        out.push("HOVIN TURVA");
+        out.push("COURT WARD");
     }
     if !prev.fire_shield && curr.fire_shield {
-        out.push("TULIKILPI");
+        out.push("FIRE SHIELD");
     }
     out
 }
@@ -502,7 +502,7 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
         cue = SfxCue::Heavy;
         hold = 1.15;
     } else if text.contains("reborn from the discard") {
-        kicker = "CINDER AGE".into();
+        kicker = "RISING STAKES".into();
         tone = BeatTone::Danger;
         cue = SfxCue::Heavy;
         hold = 1.3;
@@ -521,24 +521,24 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
         tone = BeatTone::Spell;
         cue = SfxCue::GuessMiss;
         hold = 0.95;
-    } else if text.contains("Tulikilpi flares") {
-        kicker = "TULIKILPI TURNS IT BACK".into();
+    } else if text.contains("Fire Shield flares") {
+        kicker = "FIRE SHIELD TURNS IT BACK".into();
         tone = BeatTone::Ward;
         cue = SfxCue::Ward;
         hold = 1.0;
     } else if text.contains("invokes BLACK MAGIC") {
-        if text.contains("Kirottu") {
-            kicker = "BLACK MAGIC · KIROTTU FIREBALL".into();
+        if text.contains("Cursed Fireball") {
+            kicker = "BLACK MAGIC · CURSED FIREBALL".into();
             tone = BeatTone::Damage;
             cue = SfxCue::Spell;
             hold = 0.82;
-        } else if text.contains("Pikkupaha") {
-            kicker = "BLACK MAGIC · PIKKUPAHA".into();
+        } else if text.contains("Lesser Evil") {
+            kicker = "BLACK MAGIC · LESSER EVIL".into();
             tone = BeatTone::Danger;
             cue = SfxCue::Spell;
             hold = 0.88;
         } else {
-            kicker = "BLACK MAGIC · VELJARIHEITTO".into();
+            kicker = "BLACK MAGIC · ROGUE'S HEIST".into();
             tone = BeatTone::Arcane;
             cue = SfxCue::Swap;
             hold = 0.88;
@@ -585,8 +585,8 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
         tone = BeatTone::Arcane;
         cue = SfxCue::Joker;
         hold = 0.95;
-    } else if text.contains("Tulikilpi") && (text.contains("raises") || text.contains("raise")) {
-        kicker = "TULIKILPI RAISED".into();
+    } else if text.contains("Fire Shield") && (text.contains("raises") || text.contains("raise")) {
+        kicker = "FIRE SHIELD RAISED".into();
         tone = BeatTone::Ward;
         cue = SfxCue::Ward;
         hold = 0.95;
@@ -595,14 +595,20 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
         tone = BeatTone::Ward;
         cue = SfxCue::Ward;
         hold = 0.95;
-    } else if text.contains("Hovin turva") && (text.contains("raises") || text.contains("raise")) {
-        kicker = "HOVIN TURVA".into();
+    } else if text.contains("Court Ward") && (text.contains("raises") || text.contains("raise")) {
+        kicker = "COURT WARD".into();
         tone = BeatTone::Ward;
         cue = SfxCue::Ward;
         hold = 0.95;
-    } else if text.contains("Bubble Shield") && text.contains("restored") {
-        kicker = "BUBBLE SHIELD".into();
-        tone = BeatTone::Good;
+    } else if text.contains("Mending Bubble")
+        && (text.contains("restored") || text.contains("raises"))
+    {
+        kicker = "MENDING BUBBLE".into();
+        tone = if text.contains("restored") {
+            BeatTone::Good
+        } else {
+            BeatTone::Ward
+        };
         cue = SfxCue::Ward;
         hold = 0.95;
     } else if text.contains("Ninth Wave") && text.contains("unleash") {
@@ -628,8 +634,8 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
         tone = BeatTone::Arcane;
         cue = SfxCue::Swap;
         hold = 0.95;
-    } else if (text.contains("gives up") || text.contains("give up")) && text.contains("Pikkupaha") {
-        kicker = "PIKKUPAHA · STRIPPED".into();
+    } else if (text.contains("gives up") || text.contains("give up")) && text.contains("Lesser Evil") {
+        kicker = "LESSER EVIL · STRIPPED".into();
         tone = BeatTone::Danger;
         cue = SfxCue::GuessHit;
         hold = 0.9;
@@ -642,15 +648,15 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
         tone = BeatTone::Arcane;
         cue = SfxCue::Peek;
         hold = 0.95;
-    } else if text.contains("Narrin kosto") && text.contains("fire damage") {
-        kicker = "NARRIN KOSTO".into();
+    } else if text.contains("Fool's Revenge") && text.contains("fire damage") {
+        kicker = "FOOL'S REVENGE".into();
         tone = BeatTone::Damage;
         cue = SfxCue::Damage;
         hold = 0.85;
     } else if text.contains("fire damage") {
         let heavy = visual.damage.iter().any(|(_, d)| -*d >= 3);
-        kicker = if text.contains("Tulikilpi") {
-            "TULIKILPI BACKLASH".into()
+        kicker = if text.contains("Fire Shield") {
+            "FIRE SHIELD BACKLASH".into()
         } else {
             "FIRE DAMAGE".into()
         };
@@ -1378,8 +1384,8 @@ fn render_beat_fx(
 
 fn accent_for_ward(label: &str) -> Color {
     match label {
-        "TULIKILPI" => Color::srgb_u8(255, 146, 76),
-        "HOVIN TURVA" => Color::srgb_u8(170, 150, 255),
+        "FIRE SHIELD" => Color::srgb_u8(255, 146, 76),
+        "COURT WARD" => Color::srgb_u8(170, 150, 255),
         _ => Color::srgb_u8(138, 232, 250),
     }
 }
@@ -2335,7 +2341,7 @@ mod tests {
     #[test]
     fn duel_and_heal_beats_classify() {
         // Human 2♥ + K♠ vs Morvan 3♣: duel reveal, win, damage, then Morvan's
-        // turn draw beat; and separately a Bubble Shield heal beat.
+        // turn draw beat; and separately a Mending Bubble heal beat.
         let mut ui = UiState::default();
         ui.start_new_game();
         ui.game.players[HUMAN].hand = vec![Card::from_id(14), Card::from_id(12), Card::from_id(29), Card::from_id(5)];

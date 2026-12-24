@@ -854,18 +854,6 @@ RANK_INFO = [
 ]
 SUITS = ["spades", "hearts", "diamonds", "clubs"]
 SUIT_GLYPH_NAME = {"spades": "SPADES", "hearts": "HEARTS", "diamonds": "DIAMONDS", "clubs": "CLUBS"}
-PIP_LABELS = {
-    2: ("COMPARE", "VERTAA KÄSIKORTIT"),
-    3: ("MUSTA MAGIA · 3", "BLACK MAGIC PAIR"),
-    4: ("MUSTA MAGIA · 4", "BLACK MAGIC PAIR"),
-    5: ("MUSTA MAGIA · 5", "BLACK MAGIC PAIR"),
-    6: ("MUSTA MAGIA · 6", "BLACK MAGIC PAIR"),
-    7: ("MUSTA MAGIA · 7", "BLACK MAGIC PAIR"),
-    8: ("IMMUNITY", "UNTIL YOUR NEXT TURN"),
-    9: ("MANDATORY", "PLAY IF HOLDING 3–7"),
-    10: ("DRAW 2 · RETURN 2", "TO THE BOTTOM OF THE DECK"),
-}
-
 
 def make_card_back(path):
     W, H = 300, 420
@@ -1493,7 +1481,7 @@ def make_card(card_id, path):
     suit_key = SUITS[suit_idx]
     rank_glyph, _ = RANK_INFO[rank_idx]
     dark = False
-    special_dark = (suit_key == "spades" and rank_idx == 11)  # Pata Q
+    special_dark = (suit_key == "spades" and rank_idx == 11)  # Cursed Queen
     if special_dark:
         c, _, _ = card_canvas(is_dark=True)
         import numpy as np
@@ -1540,7 +1528,7 @@ def make_card(card_id, path):
     elif rank_idx == 11:  # Queen
         draw_queen(c, suit_key, spade_queen=special_dark)
         if special_dark:
-            draw_ribbon_label(c, "PATA Q · CURSED", dark=True, suit_key=suit_key)
+            draw_ribbon_label(c, "CURSED QUEEN", dark=True, suit_key=suit_key)
         else:
             draw_ribbon_label(c, "PEEK · Q", dark=dark, suit_key=suit_key)
     elif rank_idx == 12:  # King
