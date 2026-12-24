@@ -8,11 +8,13 @@ use crate::game::*;
 use crate::rules::{RULES, RULES_PAGE_COUNT};
 use crate::ui::*;
 
-pub const LOG_PER_PAGE: usize = 11;
+pub const LOG_PER_PAGE: usize = 8;
+pub const DISCARD_PER_PAGE: usize = 15;
 
 pub fn spawn_overlays(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState) {
-    // Engine pauses that need the human brain take precedence.
-    if ui.screen == Screen::Game {
+    // Engine pauses that need the human brain take precedence. They appear
+    // once any CPU-turn replay has finished.
+    if ui.screen == Screen::Game && !ui.is_presenting() {
         match &ui.game.awaiting {
             Some(Await::Reveal {
                 title,
@@ -42,8 +44,9 @@ pub fn spawn_overlays(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui
     if let Some(overlay) = &ui.overlay {
         match overlay {
             Overlay::Rules { page, from } => spawn_rules(board, f, ui, *page, *from),
-            Overlay::GameMenu => spawn_game_menu(board, f),
+            Overlay::GameMenu => spawn_game_menu(board, f, ui),
             Overlay::Log { page } => spawn_log(board, f, ui, *page),
+            Overlay::DiscardPile { page } => spawn_discard_pile(board, f, art, ui, *page),
             Overlay::BlackSpells { indices } => {
                 spawn_black_spells(board, f, art, ui, *indices)
             }
@@ -55,7 +58,7 @@ pub fn spawn_overlays(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui
         return;
     }
 
-    if ui.screen == Screen::Game && ui.game.phase == Phase::GameOver {
+    if ui.screen == Screen::Game && ui.game.phase == Phase::GameOver && !ui.is_presenting() {
         spawn_end_modal(board, f, art, ui);
     }
 }
@@ -73,7 +76,7 @@ fn backdrop_node() -> Node {
     }
 }
 
-fn modal_node(width: f32, height: f32) -> (Node, BackgroundColor, BorderColor, BorderRadius) {
+fn modal_node(width: f32, height: f32) -> (Node, BackgroundColor, BorderColor) {
     (
         Node {
             width: Val::Px(width),
@@ -84,11 +87,11 @@ fn modal_node(width: f32, height: f32) -> (Node, BackgroundColor, BorderColor, B
             border: UiRect::all(Val::Px(2.4)),
             
             overflow: Overflow::clip(),
+            border_radius: BorderRadius::all(Val::Px(20.0)),
             ..default()
         },
         BackgroundColor(Color::srgba_u8(10, 17, 29, 252)),
-        BorderColor(Color::srgb_u8(202, 160, 82)),
-        BorderRadius::all(Val::Px(20.0)),
+        BorderColor::all(Color::srgb_u8(202, 160, 82)),
     )
 }
 
@@ -112,12 +115,12 @@ fn small_close_button(row: &mut ChildSpawnerCommands, f: &Fonts, action: Action,
         },
         Node {
             width: Val::Px(width),
-            height: Val::Px(38.0),
+            height: Val::Px(42.0),
             ..default()
         },
         text,
         &f.heading_bold,
-        14.0,
+        13.5,
     );
 }
 
@@ -132,7 +135,7 @@ fn spawn_rules(board: &mut ChildSpawnerCommands, f: &Fonts, _ui: &UiState, page:
             // Header
             m.spawn(Node {
                 width: Val::Percent(100.0),
-                height: Val::Px(68.0),
+                height: Val::Px(84.0),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::FlexEnd,
                 justify_content: JustifyContent::SpaceBetween,
@@ -141,11 +144,11 @@ fn spawn_rules(board: &mut ChildSpawnerCommands, f: &Fonts, _ui: &UiState, page:
             .with_children(|head| {
                 head.spawn(Node {
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(3.0),
+                    row_gap: Val::Px(1.0),
                     ..default()
                 })
                 .with_children(|h| {
-                    label(h, pg.kicker, &f.heading_bold, 13.5, GOLD);
+                    label(h, pg.kicker, &f.heading_bold, 12.5, GOLD);
                     label(h, pg.title, &f.title, 38.0, GOLD_BRIGHT);
                 });
                 h_spacer_row(head, |r| {
@@ -187,27 +190,34 @@ fn spawn_rules(board: &mut ChildSpawnerCommands, f: &Fonts, _ui: &UiState, page:
                     body.spawn(Node {
                         width: Val::Px(618.0),
                         flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(9.0),
+                        row_gap: Val::Px(11.0),
                         ..default()
                     })
                     .with_children(|col| {
                         for (heading, text) in col_sections {
+                            // Reserve enough vertical room for the wrapped copy.
+                            // (Text layout rounding at 0.9× window scale can
+                            // otherwise let a third line overlap the next heading.)
+                            let chars = text.chars().count() as f32;
+                            let est_lines = (chars / 58.0).ceil().max(1.0);
+                            let min_h = 36.0 + est_lines * 27.0;
                             col.spawn(Node {
                                 width: Val::Percent(100.0),
+                                min_height: Val::Px(min_h),
                                 flex_direction: FlexDirection::Column,
                                 row_gap: Val::Px(1.0),
                                 ..default()
                             })
                             .with_children(|sec| {
-                                label(sec, *heading, &f.heading_bold, 18.5, GOLD_BRIGHT);
+                                label(sec, *heading, &f.heading_bold, 19.0, GOLD_BRIGHT);
                                 label_w(
                                     sec,
                                     *text,
                                     &f.body,
-                                    17.6,
+                                    17.4,
                                     Color::srgba_u8(230, 216, 190, 246),
                                     616.0,
-                                    JustifyText::Left,
+                                    Justify::Left,
                                 );
                             });
                         }
@@ -253,6 +263,7 @@ fn spawn_rules(board: &mut ChildSpawnerCommands, f: &Fonts, _ui: &UiState, page:
                                 width: Val::Px(if i == page { 22.0 } else { 8.0 }),
                                 height: Val::Px(8.0),
                                 
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
                                 ..default()
                             },
                             BackgroundColor(if i == page {
@@ -260,7 +271,6 @@ fn spawn_rules(board: &mut ChildSpawnerCommands, f: &Fonts, _ui: &UiState, page:
                             } else {
                                 Color::srgba_u8(140, 108, 58, 145)
                             }),
-                            BorderRadius::all(Val::Px(4.0)),
                         ));
                     }
                 });
@@ -322,9 +332,9 @@ fn h_spacer_row(row: &mut ChildSpawnerCommands, build: impl FnOnce(&mut ChildSpa
 // ---------------------------------------------------------------------------
 // PAUSE MENU
 // ---------------------------------------------------------------------------
-fn spawn_game_menu(board: &mut ChildSpawnerCommands, f: &Fonts) {
+fn spawn_game_menu(board: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState) {
     spawn_backdrop(board, 190, |b| {
-        b.spawn(modal_node(480.0, 600.0)).with_children(|m| {
+        b.spawn(modal_node(480.0, 640.0)).with_children(|m| {
             m.spawn(Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
@@ -338,34 +348,40 @@ fn spawn_game_menu(board: &mut ChildSpawnerCommands, f: &Fonts) {
                 label(h, "PAUSED", &f.title, 46.0, GOLD_BRIGHT);
                 label_w(
                     h,
-                    "The ritual waits. No fireball will fly until you return.",
+                    "Paused. No fireball flies until you return.",
                     &f.body_italic,
                     19.0,
                     MUTED,
                     410.0,
-                    JustifyText::Center,
+                    Justify::Center,
                 );
             });
             m.spawn(Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(10.0),
+                row_gap: Val::Px(7.0),
                 ..default()
             })
             .with_children(|list| {
-                let entries = [
-                    (Action::Resume, "RESUME THE RITUAL", true, false),
+                let entries: Vec<(Action, String, bool, bool)> = vec![
+                    (Action::Resume, "RESUME THE RITUAL".into(), true, false),
                     (
                         Action::OpenRules {
                             from: RulesFrom::GameMenu,
                         },
-                        "RULES OF PLAY",
+                        "RULES OF PLAY".into(),
                         false,
                         false,
                     ),
-                    (Action::Restart, "RESTART · NEW SHUFFLE", false, false),
-                    (Action::MainMenu, "MAIN MENU", false, false),
-                    (Action::Quit, "QUIT GAME", false, true),
+                    (
+                        Action::ToggleSound,
+                        format!("SOUND EFFECTS · {}", if ui.sound_on { "ON" } else { "OFF" }),
+                        false,
+                        false,
+                    ),
+                    (Action::Restart, "RESTART · NEW MATCH".into(), false, false),
+                    (Action::MainMenu, "MAIN MENU".into(), false, false),
+                    (Action::Quit, "QUIT GAME".into(), false, true),
                 ];
                 for (action, text, primary, quit) in entries {
                     let look = if primary {
@@ -391,7 +407,7 @@ fn spawn_game_menu(board: &mut ChildSpawnerCommands, f: &Fonts) {
                         &look,
                         Node {
                             width: Val::Percent(100.0),
-                            height: Val::Px(50.0),
+                            height: Val::Px(46.0),
                             ..default()
                         },
                         text,
@@ -423,7 +439,7 @@ fn spawn_game_menu(board: &mut ChildSpawnerCommands, f: &Fonts) {
 // CHRONICLE / LOG
 // ---------------------------------------------------------------------------
 fn spawn_log(board: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, page: usize) {
-    let log = &ui.game.log;
+    let log = &ui.view().log;
     let total = log.len();
     let max_page = total.saturating_sub(1) / LOG_PER_PAGE;
     let page = page.min(max_page);
@@ -431,7 +447,7 @@ fn spawn_log(board: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, page: us
     let start = end.saturating_sub(LOG_PER_PAGE);
 
     spawn_backdrop(board, 195, |b| {
-        b.spawn(modal_node(960.0, 790.0)).with_children(|m| {
+        b.spawn(modal_node(1000.0, 820.0)).with_children(|m| {
             m.spawn(Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Row,
@@ -446,19 +462,14 @@ fn spawn_log(board: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, page: us
                     ..default()
                 })
                 .with_children(|h| {
-                    label(h, "EVERY OMEN, GUESS AND FIREBALL", &f.heading_bold, 13.0, GOLD);
+                    label(h, "FULL HISTORY", &f.heading_bold, 12.5, GOLD);
                     label(h, "CHRONICLE", &f.title, 37.0, GOLD_BRIGHT);
                 });
                 label(
                     head,
-                    format!(
-                        "PAGE {} OF {}  ·  {} ENTRIES",
-                        page + 1,
-                        max_page.max(0) + 1,
-                        total
-                    ),
+                    format!("PAGE {} / {}", page + 1, max_page.max(0) + 1),
                     &f.heading_bold,
-                    13.0,
+                    12.5,
                     MUTED,
                 );
             });
@@ -490,37 +501,37 @@ fn spawn_log(board: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, page: us
                             column_gap: Val::Px(10.0),
                             padding: UiRect::px(10.0, 10.0, 6.0, 6.0),
                             
+                            border_radius: BorderRadius::all(Val::Px(8.0)),
                             ..default()
                         },
                         BackgroundColor(Color::srgba_u8(255, 255, 255, 8)),
-                        BorderRadius::all(Val::Px(8.0)),
                     ))
                     .with_children(|row| {
                         row.spawn((
                             Node {
-                                width: Val::Px(40.0),
+                                width: Val::Px(46.0),
                                 flex_shrink: 0.0,
                                 ..default()
                             },
                             children![(
                                 Text::new(format!("T{}", entry.turn)),
                                 TextFont {
-                                    font: f.heading_bold.clone(),
-                                    font_size: 12.5,
+                                    font: f.heading_bold.clone().into(),
+                                    font_size: FontSize::Px(readable_size(12.5)),
                                     ..default()
                                 },
                                 TextColor(GOLD_DIM),
-                                TextLayout::new_with_justify(JustifyText::Left),
+                                TextLayout::justify(Justify::Left),
                             )],
                         ));
                         label_w(
                             row,
                             &entry.text,
                             &f.sans_medium,
-                            14.4,
+                            13.4,
                             log_kind_color(entry.kind),
-                            820.0,
-                            JustifyText::Left,
+                            866.0,
+                            Justify::Left,
                         );
                     });
                 }
@@ -551,9 +562,9 @@ fn spawn_log(board: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, page: us
                 }
                 label(
                     foot,
-                    "Newest entries appear at the top.",
+                    "Newest first.",
                     &f.body_italic,
-                    16.5,
+                    14.5,
                     MUTED,
                 );
                 foot.spawn(Node {
@@ -601,6 +612,272 @@ fn spawn_log(board: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, page: us
 }
 
 // ---------------------------------------------------------------------------
+// DISCARD PILE
+// ---------------------------------------------------------------------------
+fn spawn_discard_pile(
+    board: &mut ChildSpawnerCommands,
+    f: &Fonts,
+    art: &Art,
+    ui: &UiState,
+    page: usize,
+) {
+    let game = ui.view();
+    let total = game.discard.len();
+    let max_page = total.saturating_sub(1) / DISCARD_PER_PAGE;
+    let page = page.min(max_page);
+    let start = page * DISCARD_PER_PAGE;
+    let end = (start + DISCARD_PER_PAGE).min(total);
+    // Newest first: entry index (1-based pile position, oldest = 1).
+    let entries: Vec<(usize, crate::game::Card)> = game
+        .discard
+        .iter()
+        .enumerate()
+        .rev()
+        .skip(start)
+        .take(end.saturating_sub(start))
+        .map(|(i, c)| (i + 1, *c))
+        .collect();
+
+    spawn_backdrop(board, 200, |b| {
+        b.spawn(modal_node(1220.0, 820.0)).with_children(|m| {
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::FlexEnd,
+                justify_content: JustifyContent::SpaceBetween,
+                ..default()
+            })
+            .with_children(|head| {
+                head.spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(0.0),
+                    ..default()
+                })
+                .with_children(|h| {
+                    label(h, "EVERY CARD GIVEN UP THIS ROUND", &f.heading_bold, 12.5, GOLD);
+                    label(h, "DISCARD PILE", &f.title, 37.0, GOLD_BRIGHT);
+                });
+                label(
+                    head,
+                    if total == 0 {
+                        "EMPTY".to_string()
+                    } else {
+                        format!("{} CARD{}  ·  NEWEST FIRST", total, if total == 1 { "" } else { "S" })
+                    },
+                    &f.heading_bold,
+                    12.5,
+                    MUTED,
+                );
+            });
+            m.spawn((
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(1.0),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                BackgroundColor(Color::srgba_u8(202, 160, 82, 110)),
+            ));
+
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
+                align_content: AlignContent::FlexStart,
+                justify_content: JustifyContent::FlexStart,
+                column_gap: Val::Px(10.0),
+                row_gap: Val::Px(8.0),
+                padding: UiRect::px(2.0, 2.0, 6.0, 2.0),
+                overflow: Overflow::clip(),
+                ..default()
+            })
+            .with_children(|grid| {
+                if entries.is_empty() {
+                    grid.spawn(Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(420.0),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    })
+                    .with_children(|empty| {
+                        label(
+                            empty,
+                            "The discard pile is empty.",
+                            &f.body_italic,
+                            18.0,
+                            MUTED,
+                        );
+                    });
+                    return;
+                }
+                for (order, card) in entries {
+                    let newest = order == total;
+                    let oldest = order == 1;
+                    let tag = if newest {
+                        "NEWEST".to_string()
+                    } else if oldest {
+                        "OLDEST".to_string()
+                    } else {
+                        "DISCARDED".to_string()
+                    };
+                    grid.spawn((
+                        Node {
+                            width: Val::Px(283.0),
+                            height: Val::Px(93.0),
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(11.0),
+                            padding: UiRect::px(9.0, 9.0, 7.0, 7.0),
+                            border: UiRect::all(Val::Px(if newest { 2.2 } else { 1.2 })),
+                            border_radius: BorderRadius::all(Val::Px(12.0)),
+                            ..default()
+                        },
+                        BackgroundColor(if newest {
+                            Color::srgba_u8(38, 34, 26, 235)
+                        } else {
+                            Color::srgba_u8(18, 24, 36, 225)
+                        }),
+                        BorderColor::all(if newest {
+                            GOLD_BRIGHT
+                        } else {
+                            Color::srgba_u8(120, 104, 82, 130)
+                        }),
+                    ))
+                    .with_children(|item| {
+                        item.spawn((
+                            Node {
+                                width: Val::Px(50.0),
+                                height: Val::Px(70.0),
+                                flex_shrink: 0.0,
+                                border: UiRect::all(Val::Px(1.5)),
+                                border_radius: BorderRadius::all(Val::Px(6.0)),
+                                overflow: Overflow::clip(),
+                                ..default()
+                            },
+                            BorderColor::all(if newest {
+                                GOLD_BRIGHT
+                            } else {
+                                Color::srgba_u8(160, 132, 84, 170)
+                            }),
+                            BackgroundColor(Color::srgba_u8(4, 7, 12, 255)),
+                            ImageNode {
+                                image: art.cards[card.id as usize].clone(),
+                                image_mode: NodeImageMode::Stretch,
+                                ..default()
+                            },
+                        ));
+                        item.spawn(Node {
+                            flex_grow: 1.0,
+                            flex_direction: FlexDirection::Column,
+                            justify_content: JustifyContent::Center,
+                            row_gap: Val::Px(2.0),
+                            overflow: Overflow::clip(),
+                            ..default()
+                        })
+                        .with_children(|txt| {
+                            label_w(
+                                txt,
+                                card.name(),
+                                &f.body_semibold,
+                                14.8,
+                                if newest { GOLD_BRIGHT } else { BONE },
+                                198.0,
+                                Justify::Left,
+                            );
+                            label(
+                                txt,
+                                format!("#{order} · {tag}"),
+                                &f.sans_bold,
+                                9.6,
+                                if newest { AMBER } else { MUTED },
+                            );
+                        });
+                    });
+                }
+            });
+
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(44.0),
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                ..default()
+            })
+            .with_children(|foot| {
+                if page == 0 {
+                    disabled_button(
+                        foot,
+                        Node {
+                            width: Val::Px(124.0),
+                            height: Val::Px(40.0),
+                            ..default()
+                        },
+                        "NEWER",
+                        &f.heading_bold,
+                        13.0,
+                    );
+                } else {
+                    small_close_button(foot, f, Action::DiscardNewer, "NEWER", 124.0);
+                }
+                label(
+                    foot,
+                    format!(
+                        "PAGE {} OF {}  ·  NEWEST AT TOP",
+                        page + 1,
+                        max_page.max(0) + 1
+                    ),
+                    &f.heading_bold,
+                    11.8,
+                    MUTED,
+                );
+                foot.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(10.0),
+                    align_items: AlignItems::Center,
+                    ..default()
+                })
+                .with_children(|r| {
+                    if page < max_page && total > 0 {
+                        small_close_button(r, f, Action::DiscardOlder, "OLDER", 118.0);
+                    } else {
+                        disabled_button(
+                            r,
+                            Node {
+                                width: Val::Px(118.0),
+                                height: Val::Px(40.0),
+                                ..default()
+                            },
+                            "OLDER",
+                            &f.heading_bold,
+                            13.0,
+                        );
+                    }
+                    text_button(
+                        r,
+                        Action::CloseOverlay,
+                        &ButtonLook {
+                            radius: 9.0,
+                            ..ButtonLook::primary()
+                        },
+                        Node {
+                            width: Val::Px(130.0),
+                            height: Val::Px(42.0),
+                            ..default()
+                        },
+                        "CLOSE",
+                        &f.heading_black,
+                        14.0,
+                    );
+                });
+            });
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------
 // SPELL CHOOSERS
 // ---------------------------------------------------------------------------
 fn spawn_pair_header(
@@ -614,7 +891,7 @@ fn spawn_pair_header(
     info_line: &str,
     note: &str,
 ) {
-    let hand = &ui.game.players[HUMAN].hand;
+    let hand = &ui.view().players[HUMAN].hand;
     m.spawn(Node {
         width: Val::Percent(100.0),
         flex_direction: FlexDirection::Row,
@@ -633,11 +910,11 @@ fn spawn_pair_header(
                         border: UiRect::all(Val::Px(2.0)),
                         
                         overflow: Overflow::clip(),
+                        border_radius: BorderRadius::all(Val::Px(8.0)),
                         ..default()
                     },
-                    BorderColor(GOLD_DIM),
+                    BorderColor::all(GOLD_DIM),
                     BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
-                    BorderRadius::all(Val::Px(8.0)),
                     ImageNode {
                         image: art.cards[card.id as usize].clone(),
                         image_mode: NodeImageMode::Stretch,
@@ -660,10 +937,10 @@ fn spawn_pair_header(
                 txt,
                 note,
                 &f.body_italic,
-                16.5,
+                16.0,
                 Color::srgba_u8(208, 192, 164, 232),
-                760.0,
-                JustifyText::Left,
+                790.0,
+                Justify::Left,
             );
         });
     });
@@ -695,18 +972,18 @@ fn spawn_spell_option(
             &look,
             Node {
                 width: Val::Percent(100.0),
-                height: Val::Px(96.0),
+                height: Val::Px(112.0),
                 flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::FlexStart,
                 row_gap: Val::Px(2.0),
-                padding: UiRect::px(16.0, 16.0, 7.0, 7.0),
+                padding: UiRect::px(18.0, 18.0, 8.0, 8.0),
                 ..default()
             },
             |b| {
                 b.spawn(Node {
                     flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::Baseline,
+                    align_items: AlignItems::FlexEnd,
                     column_gap: Val::Px(10.0),
                     ..default()
                 })
@@ -718,10 +995,10 @@ fn spawn_spell_option(
                     b,
                     description,
                     &f.body,
-                    17.2,
+                    16.2,
                     Color::srgba_u8(228, 216, 194, 242),
-                    820.0,
-                    JustifyText::Left,
+                    860.0,
+                    Justify::Left,
                 );
             },
         );
@@ -729,24 +1006,24 @@ fn spawn_spell_option(
         list.spawn((
             Node {
                 width: Val::Percent(100.0),
-                height: Val::Px(96.0),
+                height: Val::Px(112.0),
                 flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::FlexStart,
                 row_gap: Val::Px(2.0),
-                padding: UiRect::px(16.0, 16.0, 7.0, 7.0),
+                padding: UiRect::px(18.0, 18.0, 8.0, 8.0),
                 border: UiRect::all(Val::Px(1.5)),
                 
+                border_radius: BorderRadius::all(Val::Px(12.0)),
                 ..default()
             },
             BackgroundColor(Color::srgba_u8(10, 14, 22, 155)),
-            BorderColor(Color::srgba_u8(92, 80, 66, 130)),
-            BorderRadius::all(Val::Px(12.0)),
+            BorderColor::all(Color::srgba_u8(92, 80, 66, 130)),
         ))
         .with_children(|b| {
             b.spawn(Node {
                 flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Baseline,
+                align_items: AlignItems::FlexEnd,
                 column_gap: Val::Px(10.0),
                 ..default()
             })
@@ -759,10 +1036,10 @@ fn spawn_spell_option(
                 b,
                 description,
                 &f.body,
-                17.2,
+                16.2,
                 Color::srgba_u8(140, 130, 114, 150),
-                820.0,
-                JustifyText::Left,
+                860.0,
+                Justify::Left,
             );
         });
     }
@@ -775,10 +1052,11 @@ fn spawn_black_spells(
     ui: &UiState,
     indices: [usize; 2],
 ) {
-    let game = &ui.game;
+    let game = ui.view();
     let pip = game.pair_info(HUMAN).map(|p| p.pip_sum).unwrap_or(0);
+    let pip_cost = pip_sum_damage(pip);
     spawn_backdrop(board, 200, |b| {
-        b.spawn(modal_node(920.0, 610.0)).with_children(|m| {
+        b.spawn(modal_node(960.0, 660.0)).with_children(|m| {
             spawn_pair_header(
                 m,
                 f,
@@ -787,8 +1065,11 @@ fn spawn_black_spells(
                 indices,
                 "BLACK MAGIC",
                 "BLACK MAGIC · SPADES & CLUBS",
-                &format!("PIP SUM  {}  ·  JOKER COUNTS AS 3", pip),
-                "Two black cards, one dark bargain. You pay the self-damage first; the spell still resolves if you fall. Choose a spell:",
+                &format!(
+                    "PIP SUM {}  ·  SELF-DAMAGE {} HP  ·  JOKER = 3",
+                    pip, pip_cost
+                ),
+                "Self-damage applies first. The spell still resolves if you fall.",
             );
             m.spawn(Node {
                 width: Val::Percent(100.0),
@@ -803,9 +1084,10 @@ fn spawn_black_spells(
                     let available = game.black_spell_targets_available(HUMAN, spell);
                     let desc = match spell {
                         BlackSpell::Pikkupaha | BlackSpell::VeijariHeitto => format!(
-                            "{} (Your pip sum: {}.)",
+                            "{} (Pip sum {} = {} HP.)",
                             spell.description(),
-                            pip
+                            pip,
+                            pip_cost
                         ),
                         _ => spell.description().to_string(),
                     };
@@ -831,9 +1113,9 @@ fn spawn_black_spells(
             .with_children(|foot| {
                 label(
                     foot,
-                    "Black magic cannot target an 8 Ward, a Bubble Shield or a dead wizard.",
+                    "Needs a living target not behind 8 Ward or Bubble Shield.",
                     &f.sans,
-                    13.4,
+                    12.8,
                     MUTED,
                 );
                 small_close_button(foot, f, Action::CloseOverlay, "BACK", 126.0);
@@ -849,9 +1131,9 @@ fn spawn_red_spells(
     ui: &UiState,
     indices: [usize; 2],
 ) {
-    let game = &ui.game;
+    let game = ui.view();
     spawn_backdrop(board, 200, |b| {
-        b.spawn(modal_node(920.0, 610.0)).with_children(|m| {
+        b.spawn(modal_node(960.0, 660.0)).with_children(|m| {
             spawn_pair_header(
                 m,
                 f,
@@ -860,8 +1142,8 @@ fn spawn_red_spells(
                 indices,
                 "PROTECTION MAGIC",
                 "PROTECTION MAGIC · HEARTS & DIAMONDS",
-                "TWO RED CARDS  ·  ONE LASTING WARD",
-                "Two red cards weave a shield around you. Playing the pair is free of fire damage. A ward you already hold cannot be stacked. Choose a spell:",
+                "TWO RED CARDS  ·  ONE WARD",
+                "No self-damage. A ward you already hold cannot be stacked.",
             );
             m.spawn(Node {
                 width: Val::Percent(100.0),
@@ -895,9 +1177,9 @@ fn spawn_red_spells(
             .with_children(|foot| {
                 label(
                     foot,
-                    "Bubble Shield is permanent · 8 and Hovin turva expire at the start of your next turn.",
+                    "Bubble Shield lasts the round. The others expire next turn.",
                     &f.sans,
-                    13.4,
+                    12.8,
                     MUTED,
                 );
                 small_close_button(foot, f, Action::CloseOverlay, "BACK", 126.0);
@@ -912,9 +1194,9 @@ fn spawn_joker_spells(
     ui: &UiState,
     idx: usize,
 ) {
-    let game = &ui.game;
+    let game = ui.view();
     spawn_backdrop(board, 200, |b| {
-        b.spawn(modal_node(950.0, 668.0)).with_children(|m| {
+        b.spawn(modal_node(960.0, 700.0)).with_children(|m| {
             m.spawn(Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
@@ -926,12 +1208,12 @@ fn spawn_joker_spells(
                 label(h, "WEAVE A SPELL", &f.title, 38.0, GOLD_BRIGHT);
                 label_w(
                     h,
-                    "The Joker borrows the spell of one card. It is spent as a Joker — never as an Ace — and cannot copy 9 or a pair spell by itself. A copied J or 10 follows every rule of the real card.",
+                    "Borrows one spell. Spent as a Joker, never an Ace. A copied J or 10 follows the real card's rules.",
                     &f.body_italic,
-                    17.5,
+                    15.5,
                     Color::srgba_u8(212, 196, 168, 238),
-                    880.0,
-                    JustifyText::Left,
+                    890.0,
+                    Justify::Left,
                 );
             });
             m.spawn(Node {
@@ -971,12 +1253,12 @@ fn spawn_joker_spells(
                             &look,
                             Node {
                                 width: Val::Px(w),
-                                height: Val::Px(86.0),
+                                height: Val::Px(100.0),
                                 flex_direction: FlexDirection::Column,
                                 justify_content: JustifyContent::Center,
                                 align_items: AlignItems::FlexStart,
                                 row_gap: Val::Px(1.0),
-                                padding: UiRect::px(13.0, 13.0, 5.0, 5.0),
+                                padding: UiRect::px(15.0, 15.0, 6.0, 6.0),
                                 ..default()
                             },
                             |c| {
@@ -985,10 +1267,10 @@ fn spawn_joker_spells(
                                     c,
                                     desc,
                                     &f.sans,
-                                    13.1,
+                                    12.3,
                                     Color::srgba_u8(220, 206, 180, 236),
-                                    410.0,
-                                    JustifyText::Left,
+                                    408.0,
+                                    Justify::Left,
                                 );
                             },
                         );
@@ -996,30 +1278,30 @@ fn spawn_joker_spells(
                         grid.spawn((
                             Node {
                                 width: Val::Px(w),
-                                height: Val::Px(86.0),
+                                height: Val::Px(100.0),
                                 flex_direction: FlexDirection::Column,
                                 justify_content: JustifyContent::Center,
                                 align_items: AlignItems::FlexStart,
                                 row_gap: Val::Px(1.0),
-                                padding: UiRect::px(13.0, 13.0, 5.0, 5.0),
+                                padding: UiRect::px(15.0, 15.0, 6.0, 6.0),
                                 border: UiRect::all(Val::Px(1.5)),
                                 
+                                border_radius: BorderRadius::all(Val::Px(11.0)),
                                 ..default()
                             },
                             BackgroundColor(Color::srgba_u8(10, 14, 22, 155)),
-                            BorderColor(Color::srgba_u8(92, 80, 66, 130)),
-                            BorderRadius::all(Val::Px(11.0)),
+                            BorderColor::all(Color::srgba_u8(92, 80, 66, 130)),
                         ))
                         .with_children(|c| {
                             label(c, name, &f.heading_black, 19.0, Color::srgba_u8(150, 138, 120, 155));
                             label_w(
                                 c,
-                                "No legal target for this spell right now.",
+                                "No legal target right now.",
                                 &f.sans,
-                                13.1,
+                                12.3,
                                 Color::srgba_u8(136, 124, 108, 150),
-                                410.0,
-                                JustifyText::Left,
+                                408.0,
+                                Justify::Left,
                             );
                         });
                     }
@@ -1042,9 +1324,9 @@ fn spawn_joker_spells(
                 let partner = other.map(|c| c.name()).unwrap_or_else(|| "—".into());
                 label(
                     foot,
-                    format!("Kept safe in hand: {}", partner),
+                    format!("Kept safe: {}", partner),
                     &f.heading_bold,
-                    13.0,
+                    12.2,
                     MUTED,
                 );
                 small_close_button(foot, f, Action::CloseOverlay, "BACK", 126.0);
@@ -1063,7 +1345,7 @@ fn spawn_guess_modal(
     ui: &UiState,
     mode: &GuessMode,
 ) {
-    let game = &ui.game;
+    let game = ui.view();
     let (title, kicker, subtitle, subject, own_mode) = match mode {
         GuessMode::Own { source, target } => {
             let name = game.players[*target].name.clone();
@@ -1076,8 +1358,8 @@ fn spawn_guess_modal(
                     "JACK'S GUESS"
                 },
                 format!(
-                    "{}Name the hand card of {}. You cannot guess a Jack; Pata Q must be guessed separately.",
-                    if is_joker { "The Joker copies Jack. " } else { "" },
+                    "{}Name {}'s hand card. No Jacks. Guess Pata Q or Joker exactly.",
+                    if is_joker { "Joker copies Jack. " } else { "" },
                     name
                 ),
                 *target,
@@ -1090,8 +1372,8 @@ fn spawn_guess_modal(
                 "NARRIN KOSTO".to_string(),
                 "THE FOOL'S REVENGE",
                 format!(
-                    "You caught {}'s Fireball with a Jack. Guess {}'s remaining hand card — or decline. A wrong guess keeps their card secret.",
-                    name, name
+                    "{}'s Fireball hit your Jack. Guess their last card — or skip.",
+                    name
                 ),
                 *attacker,
                 false,
@@ -1101,7 +1383,7 @@ fn spawn_guess_modal(
     let seen = game.human_notes.get(&subject).copied();
 
     spawn_backdrop(board, 200, |b| {
-        b.spawn(modal_node(950.0, 604.0)).with_children(|m| {
+        b.spawn(modal_node(980.0, 640.0)).with_children(|m| {
             m.spawn(Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
@@ -1116,10 +1398,10 @@ fn spawn_guess_modal(
                     h,
                     &subtitle,
                     &f.body,
-                    19.0,
+                    17.0,
                     Color::srgba_u8(228, 214, 188, 242),
-                    850.0,
-                    JustifyText::Center,
+                    890.0,
+                    Justify::Center,
                 );
             });
 
@@ -1134,11 +1416,11 @@ fn spawn_guess_modal(
                         border: UiRect::all(Val::Px(1.5)),
                         
                         margin: UiRect::px(0.0, 0.0, 2.0, 2.0),
+                        border_radius: BorderRadius::all(Val::Px(10.0)),
                         ..default()
                     },
                     BackgroundColor(Color::srgba_u8(20, 62, 82, 225)),
-                    BorderColor(Color::srgba_u8(126, 226, 255, 190)),
-                    BorderRadius::all(Val::Px(10.0)),
+                    BorderColor::all(Color::srgba_u8(126, 226, 255, 190)),
                 ))
                 .with_children(|chip| {
                     chip.spawn((
@@ -1147,6 +1429,7 @@ fn spawn_guess_modal(
                             height: Val::Px(48.0),
                             
                             overflow: Overflow::clip(),
+                            border_radius: BorderRadius::all(Val::Px(4.0)),
                             ..default()
                         },
                         ImageNode {
@@ -1154,13 +1437,12 @@ fn spawn_guess_modal(
                             image_mode: NodeImageMode::Stretch,
                             ..default()
                         },
-                        BorderRadius::all(Val::Px(4.0)),
                     ));
                     label(
                         chip,
-                        format!("YOU HAVE SEEN THIS CARD · {}", card.name().to_uppercase()),
+                        format!("SEEN · {}", card.name().to_uppercase()),
                         &f.heading_bold,
-                        15.0,
+                        13.0,
                         CYAN,
                     );
                 });
@@ -1199,13 +1481,13 @@ fn spawn_guess_modal(
                         Action::Guess(guess),
                         &look,
                         Node {
-                            width: Val::Px(146.0),
-                            height: Val::Px(54.0),
+                            width: Val::Px(152.0),
+                            height: Val::Px(56.0),
                             ..default()
                         },
                         guess.label().to_uppercase(),
                         &f.heading_black,
-                        18.5,
+                        16.0,
                     );
                 }
             });
@@ -1221,9 +1503,9 @@ fn spawn_guess_modal(
             .with_children(|foot| {
                 label(
                     foot,
-                    "Queen does not catch Pata Q · No Jack guesses · Any guess catches a Joker",
+                    "No Jack guesses · Guess Pata Q or Joker exactly",
                     &f.sans,
-                    13.0,
+                    12.2,
                     MUTED,
                 );
                 if own_mode {
@@ -1271,12 +1553,12 @@ fn spawn_confirm_pata_q(board: &mut ChildSpawnerCommands, f: &Fonts, idx: usize)
                 label(h, "PLAY PATA Q?", &f.title, 44.0, Color::srgb_u8(255, 122, 108));
                 label_w(
                     h,
-                    "Pata Q is the highest card in the game — and its curse destroys anyone who plays it. You will be eliminated immediately. Are you certain?",
+                    "Playing Pata Q eliminates you at once. It is also the strongest card in the game.",
                     &f.body_semibold,
-                    20.0,
+                    17.0,
                     BONE,
-                    590.0,
-                    JustifyText::Center,
+                    560.0,
+                    Justify::Center,
                 );
             });
             m.spawn(Node {
@@ -1301,13 +1583,13 @@ fn spawn_confirm_pata_q(board: &mut ChildSpawnerCommands, f: &Fonts, idx: usize)
                         ..ButtonLook::primary()
                     },
                     Node {
-                        width: Val::Px(230.0),
-                        height: Val::Px(46.0),
+                        width: Val::Px(250.0),
+                        height: Val::Px(48.0),
                         ..default()
                     },
                     "NO · KEEP IT SAFE",
                     &f.heading_black,
-                    16.0,
+                    14.0,
                 );
                 text_button(
                     r,
@@ -1317,13 +1599,13 @@ fn spawn_confirm_pata_q(board: &mut ChildSpawnerCommands, f: &Fonts, idx: usize)
                         ..ButtonLook::danger()
                     },
                     Node {
-                        width: Val::Px(230.0),
-                        height: Val::Px(46.0),
+                        width: Val::Px(250.0),
+                        height: Val::Px(48.0),
                         ..default()
                     },
                     "PLAY PATA Q",
                     &f.heading_black,
-                    16.0,
+                    14.0,
                 );
             });
         });
@@ -1343,7 +1625,7 @@ fn spawn_reveal(
     footer: &str,
 ) {
     spawn_backdrop(board, 205, |b| {
-        b.spawn(modal_node(660.0, 800.0)).with_children(|m| {
+        b.spawn(modal_node(700.0, 840.0)).with_children(|m| {
             m.spawn(Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
@@ -1361,7 +1643,7 @@ fn spawn_reveal(
                     20.0,
                     BONE,
                     590.0,
-                    JustifyText::Center,
+                    Justify::Center,
                 );
             });
             m.spawn(Node {
@@ -1381,11 +1663,11 @@ fn spawn_reveal(
                         border: UiRect::all(Val::Px(3.0)),
                         
                         overflow: Overflow::clip(),
+                        border_radius: BorderRadius::all(Val::Px(16.0)),
                         ..default()
                     },
-                    BorderColor(CYAN),
+                    BorderColor::all(CYAN),
                     BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
-                    BorderRadius::all(Val::Px(16.0)),
                 ))
                 .with_children(|frame| {
                     frame.spawn((
@@ -1414,10 +1696,10 @@ fn spawn_reveal(
                     mid,
                     footer,
                     &f.body,
-                    17.5,
+                    16.0,
                     Color::srgba_u8(202, 186, 160, 232),
-                    520.0,
-                    JustifyText::Center,
+                    540.0,
+                    Justify::Center,
                 );
             });
             m.spawn(Node {
@@ -1448,24 +1730,161 @@ fn spawn_reveal(
 }
 
 // ---------------------------------------------------------------------------
-// END-OF-GAME SUMMARY
+// END-OF-ROUND / END-OF-MATCH SUMMARY
 // ---------------------------------------------------------------------------
-fn spawn_end_modal(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState) {
-    let game = &ui.game;
+fn short_name(pid: usize) -> &'static str {
+    if pid == HUMAN {
+        "You"
+    } else {
+        PLAYER_SETUP[pid].0
+    }
+}
+
+fn spawn_round_history(row: &mut ChildSpawnerCommands, f: &Fonts, ms: &MatchState) {
+    row.spawn(Node {
+        width: Val::Percent(100.0),
+        height: Val::Px(56.0),
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::Stretch,
+        justify_content: JustifyContent::Center,
+        column_gap: Val::Px(8.0),
+        ..default()
+    })
+    .with_children(|strip| {
+        for idx in 0..MAX_ROUNDS as usize {
+            let round = (idx + 1) as u32;
+            let (who, bg, border, fg) = match ms.history.get(idx) {
+                Some(rec) if rec.winners.is_empty() => (
+                    "No winner".to_string(),
+                    Color::srgba_u8(70, 62, 56, 60),
+                    Color::srgba_u8(120, 106, 92, 130),
+                    MUTED,
+                ),
+                Some(rec) => {
+                    let names: Vec<&str> = rec
+                        .winners
+                        .iter()
+                        .map(|&p| short_name(p))
+                        .collect();
+                    if rec.winners.contains(&HUMAN) {
+                        (
+                            names.join(" + "),
+                            Color::srgba_u8(146, 102, 38, 62),
+                            Color::srgba_u8(190, 148, 76, 190),
+                            Color::srgb_u8(250, 224, 164),
+                        )
+                    } else {
+                        (
+                            names.join(" + "),
+                            Color::srgba_u8(92, 28, 32, 62),
+                            Color::srgba_u8(150, 56, 50, 170),
+                            Color::srgb_u8(246, 172, 154),
+                        )
+                    }
+                }
+                None if ms.decided => (
+                    "Not needed".to_string(),
+                    Color::srgba_u8(42, 36, 30, 20),
+                    Color::srgba_u8(110, 96, 78, 70),
+                    MUTED_DIM,
+                ),
+                None => (
+                    "Upcoming".to_string(),
+                    Color::srgba_u8(42, 36, 30, 30),
+                    Color::srgba_u8(110, 96, 78, 90),
+                    MUTED_DIM,
+                ),
+            };
+            strip
+                .spawn((
+                    Node {
+                        flex_grow: 1.0,
+                        height: Val::Px(52.0),
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        row_gap: Val::Px(1.0),
+                        border: UiRect::all(Val::Px(1.2)),
+                        border_radius: BorderRadius::all(Val::Px(10.0)),
+                        ..default()
+                    },
+                    BackgroundColor(bg),
+                    BorderColor::all(border),
+                ))
+                .with_children(|pill| {
+                    label(pill, format!("ROUND {round}"), &f.heading_bold, 10.2, MUTED);
+                    label_w(
+                        pill,
+                        who,
+                        &f.heading_bold,
+                        12.6,
+                        fg,
+                        196.0,
+                        Justify::Center,
+                    );
+                });
+        }
+    });
+}
+
+fn spawn_round_pips(p: &mut ChildSpawnerCommands, wins: u32) {
+    p.spawn(Node {
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        column_gap: Val::Px(8.0),
+        margin: UiRect::px(0.0, 0.0, 2.0, 2.0),
+        ..default()
+    })
+    .with_children(|r| {
+        for i in 0..ROUNDS_TO_WIN {
+            let filled = i < wins;
+            r.spawn((
+                Node {
+                    width: Val::Px(22.0),
+                    height: Val::Px(22.0),
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: BorderRadius::all(Val::Percent(50.0)),
+                    ..default()
+                },
+                BackgroundColor(if filled {
+                    GOLD_BRIGHT
+                } else {
+                    Color::srgba_u8(255, 255, 255, 14)
+                }),
+                BorderColor::all(if filled {
+                    Color::srgb_u8(255, 242, 206)
+                } else {
+                    Color::srgba_u8(170, 150, 118, 85)
+                }),
+            ));
+        }
+    });
+}
+
+fn round_result_label(reason: Option<EndReason>) -> String {
+    reason
+        .map(|r| r.headline().to_uppercase())
+        .unwrap_or_else(|| "THE RITUAL ENDS".to_string())
+}
+
+/// Intermediate round summary: scoreboard, round history and a NEXT ROUND button.
+fn spawn_round_summary(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState) {
+    let game = ui.view();
+    let ms = &ui.match_state;
     let winners = &game.winners;
     let human_won = winners.contains(&HUMAN);
+    let round = ms.round_number;
     let reason = game.end_reason.unwrap_or(EndReason::EveryoneFell);
 
     let headline = if winners.is_empty() {
-        "THE DARKNESS WINS"
+        "NO ONE SURVIVES"
+    } else if human_won && winners.len() > 1 {
+        "ROUND SHARED"
     } else if human_won {
-        if winners.len() > 1 {
-            "TIE VICTORY"
-        } else {
-            "VICTORY"
-        }
+        "ROUND WON"
     } else {
-        "DEFEAT"
+        "ROUND LOST"
     };
     let headline_col = if human_won {
         GOLD_BRIGHT
@@ -1474,24 +1893,25 @@ fn spawn_end_modal(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &
     } else {
         Color::srgb_u8(246, 136, 114)
     };
-
     let sub = if winners.is_empty() {
-        "No wizard survived the final spell. There is no winner.".to_string()
+        format!(
+            "No wizard survived Round {round}. Nobody earns a round win — the score is unchanged."
+        )
     } else if human_won {
         if winners.len() > 1 {
-            let others: Vec<String> = winners
+            let others: Vec<&str> = winners
                 .iter()
                 .filter(|&&w| w != HUMAN)
-                .map(|&w| game.players[w].name.clone())
+                .map(|&w| short_name(w))
                 .collect();
             format!(
-                "You share the win with {}. Ties count as victories.",
+                "You share Round {round} with {}. Ties count as victories, so both earn a round win.",
                 others.join(" and ")
             )
         } else {
             match reason {
                 EndReason::SoleSurvivor => {
-                    "You are the last wizard standing. The ritual is yours.".to_string()
+                    format!("You are the last wizard standing in Round {round}.")
                 }
                 _ => format!(
                     "You hold the highest surviving hand card ({}). The other wizards take the loser's shot.",
@@ -1502,6 +1922,15 @@ fn spawn_end_modal(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &
                 ),
             }
         }
+    } else if winners.len() > 1 {
+        let names: Vec<String> = winners
+            .iter()
+            .map(|&w| game.players[w].name.clone())
+            .collect();
+        format!(
+            "{} share Round {round}. Ties count as victories for both.",
+            names.join(" and ")
+        )
     } else {
         let w = winners[0];
         match reason {
@@ -1509,7 +1938,7 @@ fn spawn_end_modal(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &
                 format!("{} is the last wizard standing. Your candle goes out.", game.players[w].name)
             }
             _ => format!(
-                "{} wins with {}. The losers take a 2-HP shot.",
+                "{} wins Round {round} with {}. The losers take a 2-HP shot.",
                 game.players[w].name,
                 game.players[w]
                     .final_card
@@ -1519,9 +1948,9 @@ fn spawn_end_modal(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &
         }
     };
 
-    spawn_backdrop(board, 218, |b| {
-        b.spawn(modal_node(1236.0, 884.0)).with_children(|m| {
-            // Header
+    spawn_backdrop(board, 210, |b| {
+        b.spawn(modal_node(1180.0, 840.0)).with_children(|m| {
+            // Header.
             m.spawn(Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
@@ -1532,65 +1961,72 @@ fn spawn_end_modal(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &
             .with_children(|h| {
                 label(
                     h,
-                    format!("{}  ·  {}", reason.headline().to_uppercase(), reason.detail().to_uppercase()),
+                    format!(
+                        "BEST OF FIVE  ·  ROUND {} OF {}  ·  {}",
+                        round,
+                        MAX_ROUNDS,
+                        round_result_label(Some(reason))
+                    ),
                     &f.heading_bold,
                     12.8,
                     GOLD,
                 );
-                label(h, headline, &f.title_black, 56.0, headline_col);
+                label(h, headline, &f.title_black, 50.0, headline_col);
                 label_w(
                     h,
                     &sub,
                     &f.body_semibold,
-                    19.0,
+                    18.5,
                     Color::srgba_u8(226, 212, 186, 242),
-                    1080.0,
-                    JustifyText::Center,
+                    1040.0,
+                    Justify::Center,
                 );
             });
 
-            // Player result cards.
+            // Round history strip.
+            spawn_round_history(m, f, ms);
+
+            // Scoreboard cards.
             m.spawn(Node {
                 width: Val::Percent(100.0),
                 flex_grow: 1.0,
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
-                column_gap: Val::Px(14.0),
-                padding: UiRect::px(0.0, 0.0, 8.0, 6.0),
+                column_gap: Val::Px(12.0),
                 ..default()
             })
             .with_children(|row| {
                 for pid in 0..4 {
                     let p = &game.players[pid];
-                    let is_winner = winners.contains(&pid);
-                    let border = if is_winner {
+                    let wins = ms.round_wins[pid];
+                    let took_round = winners.contains(&pid);
+                    let border = if took_round {
                         GOLD_BRIGHT
                     } else if pid == HUMAN {
                         CYAN_DIM
                     } else {
                         Color::srgba_u8(132, 102, 58, 165)
                     };
-                    let bw = if is_winner { 3.0 } else { 2.0 };
+                    let bw = if took_round { 3.0 } else { 2.0 };
                     row.spawn((
                         Node {
-                            width: Val::Px(274.0),
-                            height: Val::Px(486.0),
+                            width: Val::Px(268.0),
+                            height: Val::Px(352.0),
                             flex_direction: FlexDirection::Column,
                             align_items: AlignItems::Center,
                             row_gap: Val::Px(3.0),
-                            padding: UiRect::px(11.0, 11.0, 10.0, 8.0),
+                            padding: UiRect::px(10.0, 10.0, 11.0, 9.0),
                             border: UiRect::all(Val::Px(bw)),
-                            
+                            border_radius: BorderRadius::all(Val::Px(16.0)),
                             ..default()
                         },
-                        BackgroundColor(if is_winner {
+                        BackgroundColor(if took_round {
                             Color::srgba_u8(23, 31, 43, 250)
                         } else {
                             Color::srgba_u8(8, 13, 23, 246)
                         }),
-                        BorderColor(border),
-                        BorderRadius::all(Val::Px(16.0)),
+                        BorderColor::all(border),
                     ))
                     .with_children(|card| {
                         card.spawn((
@@ -1605,8 +2041,8 @@ fn spawn_end_modal(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &
                                 ..default()
                             },
                             Node {
-                                width: Val::Px(80.0),
-                                height: Val::Px(80.0),
+                                width: Val::Px(82.0),
+                                height: Val::Px(82.0),
                                 flex_shrink: 0.0,
                                 ..default()
                             },
@@ -1620,142 +2056,89 @@ fn spawn_end_modal(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &
                             },
                             &f.heading_black,
                             23.0,
-                            if is_winner { GOLD_BRIGHT } else { BONE },
+                            if took_round { GOLD_BRIGHT } else { BONE },
                         );
-                        label(card, &p.title, &f.body_italic, 15.5, MUTED);
+                        label(card, &p.title, &f.body_italic, 15.0, MUTED);
 
-                        // Status chip.
-                        let (status_txt, s_bg, s_fg) = if is_winner {
-                            ("WINNER", Color::srgb_u8(224, 182, 98), Color::srgb_u8(32, 20, 9))
-                        } else if !p.alive {
-                            if p.eliminated_reason.as_deref()
-                                == Some("knocked out by the loser's shot")
-                            {
-                                (
-                                    "OUT COLD · FINAL SHOT",
-                                    Color::srgba_u8(144, 62, 28, 240),
-                                    Color::srgb_u8(255, 214, 164),
-                                )
-                            } else {
-                                (
-                                    "ELIMINATED",
-                                    Color::srgba_u8(126, 30, 34, 240),
-                                    Color::srgb_u8(255, 198, 184),
-                                )
-                            }
+                        let (status_txt, s_bg, s_fg) = if took_round {
+                            (
+                                format!("TAKES ROUND {round}"),
+                                Color::srgb_u8(224, 182, 98),
+                                Color::srgb_u8(32, 20, 9),
+                            )
+                        } else if winners.is_empty() {
+                            (
+                                "NO WINNER".to_string(),
+                                Color::srgba_u8(68, 62, 58, 235),
+                                Color::srgb_u8(218, 206, 188),
+                            )
                         } else {
                             (
-                                "LOST THE SHOWDOWN",
-                                Color::srgba_u8(72, 62, 58, 235),
-                                Color::srgb_u8(224, 212, 194),
+                                "ROUND OVER".to_string(),
+                                Color::srgba_u8(60, 48, 46, 235),
+                                Color::srgb_u8(200, 184, 164),
                             )
                         };
                         card.spawn((
                             Node {
                                 padding: UiRect::px(10.0, 10.0, 3.0, 3.0),
-                                
-                                margin: UiRect::px(0.0, 0.0, 5.0, 4.0),
+                                margin: UiRect::px(0.0, 0.0, 5.0, 3.0),
+                                border_radius: BorderRadius::all(Val::Px(10.0)),
                                 ..default()
                             },
                             BackgroundColor(s_bg),
-                            BorderRadius::all(Val::Px(10.0)),
                         ))
                         .with_children(|chip| {
-                            label(chip, status_txt, &f.heading_black, 12.5, s_fg);
+                            label(chip, status_txt, &f.heading_black, 12.2, s_fg);
                         });
 
-                        // Final card.
-                        if let Some(fc) = p.final_card {
-                            card.spawn((
-                                Node {
-                                    width: Val::Px(120.0),
-                                    height: Val::Px(168.0),
-                                    flex_shrink: 0.0,
-                                    border: UiRect::all(Val::Px(2.2)),
-                                    
-                                    overflow: Overflow::clip(),
-                                    ..default()
-                                },
-                                BorderColor(if is_winner {
-                                    GOLD_BRIGHT
-                                } else {
-                                    Color::srgba_u8(146, 116, 70, 205)
-                                }),
-                                BackgroundColor(Color::srgba_u8(4, 7, 12, 255)),
-                                BorderRadius::all(Val::Px(10.0)),
-                            ))
-                            .with_children(|frame| {
-                                frame.spawn((
-                                    ImageNode {
-                                        image: art.cards[fc.id as usize].clone(),
-                                        image_mode: NodeImageMode::Stretch,
-                                        ..default()
-                                    },
-                                    fill(),
-                                ));
-                            });
-                            label_w(
-                                card,
-                                fc.name(),
-                                &f.body_semibold,
-                                17.0,
-                                BONE,
-                                242.0,
-                                JustifyText::Center,
+                        spawn_round_pips(card, wins);
+                        card.spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::FlexEnd,
+                            column_gap: Val::Px(7.0),
+                            ..default()
+                        })
+                        .with_children(|score| {
+                            label(score, format!("{wins}"), &f.title_black, 44.0, GOLD_BRIGHT);
+                            label(
+                                score,
+                                format!("/ {ROUNDS_TO_WIN}  ROUND WINS"),
+                                &f.heading_bold,
+                                11.8,
+                                MUTED,
                             );
-                        } else {
-                            card.spawn((
-                                Node {
-                                    width: Val::Px(120.0),
-                                    height: Val::Px(168.0),
-                                    flex_shrink: 0.0,
-                                    border: UiRect::all(Val::Px(1.5)),
-                                    
-                                    align_items: AlignItems::Center,
-                                    justify_content: JustifyContent::Center,
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgba_u8(13, 17, 26, 220)),
-                                BorderColor(Color::srgba_u8(108, 92, 74, 150)),
-                                BorderRadius::all(Val::Px(10.0)),
-                            ))
-                            .with_children(|slot| {
-                                label(slot, "NO CARD", &f.heading_bold, 13.5, MUTED_DIM);
-                            });
-                            label(card, "—", &f.body_semibold, 17.0, MUTED);
-                        }
+                        });
 
-                        let hp_col = hp_color(p.final_hp, p.max_hp);
-                        label(
-                            card,
-                            format!("FINAL HP  {}/{}", p.final_hp, p.max_hp),
-                            &f.heading_bold,
-                            12.5,
-                            hp_col,
-                        );
-                        let note = if is_winner && winners.len() > 1 {
-                            "Tied for the highest card — both win.".to_string()
-                        } else if is_winner {
-                            "Holds the winning hand.".to_string()
-                        } else if let Some(reason) = &p.eliminated_reason {
-                            truncate_chars(reason, 44)
+                        let needed = ms.wins_needed(pid);
+                        let note = if wins >= ROUNDS_TO_WIN {
+                            "Match winner".to_string()
+                        } else if needed == 1 {
+                            "One more round win takes the match.".to_string()
                         } else {
-                            "Took the loser's shot.".to_string()
+                            format!(
+                                "Needs {needed} more round win{} to take the match.",
+                                if needed == 1 { "" } else { "s" }
+                            )
                         };
                         label_w(
                             card,
                             note,
-                            &f.sans,
-                            12.6,
-                            Color::srgba_u8(190, 174, 148, 228),
-                            246.0,
-                            JustifyText::Center,
+                            &f.body_semibold,
+                            15.2,
+                            if took_round {
+                                Color::srgba_u8(240, 222, 178, 240)
+                            } else {
+                                Color::srgba_u8(176, 162, 140, 220)
+                            },
+                            240.0,
+                            Justify::Center,
                         );
                     });
                 }
             });
 
-            // Footer buttons.
+            // Footer.
             m.spawn(Node {
                 width: Val::Percent(100.0),
                 height: Val::Px(54.0),
@@ -1768,17 +2151,17 @@ fn spawn_end_modal(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &
             .with_children(|r| {
                 text_button(
                     r,
-                    Action::StartGame,
+                    Action::NextRound,
                     &ButtonLook {
                         radius: 10.0,
                         ..ButtonLook::primary()
                     },
                     Node {
-                        width: Val::Px(286.0),
+                        width: Val::Px(320.0),
                         height: Val::Px(48.0),
                         ..default()
                     },
-                    "PLAY AGAIN",
+                    "NEXT ROUND  ·  FRESH DEAL",
                     &f.heading_black,
                     18.0,
                 );
@@ -1819,4 +2202,336 @@ fn spawn_end_modal(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &
             });
         });
     });
+}
+
+/// Final match summary: series score, every round's winner and a NEW MATCH button.
+fn spawn_match_summary(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState) {
+    let game = ui.view();
+    let ms = &ui.match_state;
+    let winners = &ms.match_winners;
+    let human_won = winners.contains(&HUMAN);
+
+    let headline = if winners.is_empty() {
+        "THE DARKNESS WINS"
+    } else if human_won {
+        if winners.len() > 1 {
+            "TIE VICTORY"
+        } else {
+            "MATCH VICTORY"
+        }
+    } else {
+        "MATCH DEFEAT"
+    };
+    let headline_col = if human_won {
+        GOLD_BRIGHT
+    } else if winners.is_empty() {
+        Color::srgb_u8(196, 184, 168)
+    } else {
+        Color::srgb_u8(246, 136, 114)
+    };
+    let sub = if winners.is_empty() {
+        "Nobody won a single round across the match. The darkness claims the best-of-five.".to_string()
+    } else if human_won {
+        let human_wins = ms.round_wins[HUMAN];
+        if winners.len() > 1 {
+            let others: Vec<&str> = winners
+                .iter()
+                .filter(|&&w| w != HUMAN)
+                .map(|&w| short_name(w))
+                .collect();
+            format!(
+                "You share the best-of-five match with {} — {} round wins apiece. Ties count as victories.",
+                others.join(" and "),
+                human_wins
+            )
+        } else {
+            let runner_up = (0..4)
+                .filter(|&p| p != HUMAN)
+                .map(|p| ms.round_wins[p])
+                .max()
+                .unwrap_or(0);
+            format!(
+                "You claim the best-of-five match with {} round wins (best reply: {}). The other wizards owe a shot.",
+                human_wins, runner_up
+            )
+        }
+    } else {
+        let names: Vec<String> = winners
+            .iter()
+            .map(|&w| game.players[w].name.clone())
+            .collect();
+        let best = ms.round_wins[winners[0]];
+        format!(
+            "{} {} the best-of-five match with {} round wins. Your candle goes out.",
+            names.join(" and "),
+            if winners.len() > 1 { "claim" } else { "claims" },
+            best
+        )
+    };
+
+    spawn_backdrop(board, 218, |b| {
+        b.spawn(modal_node(1236.0, 884.0)).with_children(|m| {
+            // Header.
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(2.0),
+                ..default()
+            })
+            .with_children(|h| {
+                label(
+                    h,
+                    format!(
+                        "BEST OF FIVE  ·  MATCH COMPLETE  ·  {} ROUND{} PLAYED",
+                        ms.history.len(),
+                        if ms.history.len() == 1 { "" } else { "S" }
+                    ),
+                    &f.heading_bold,
+                    12.8,
+                    GOLD,
+                );
+                label(h, headline, &f.title_black, 54.0, headline_col);
+                label_w(
+                    h,
+                    &sub,
+                    &f.body_semibold,
+                    19.0,
+                    Color::srgba_u8(226, 212, 186, 242),
+                    1080.0,
+                    Justify::Center,
+                );
+            });
+
+            // Round history strip.
+            spawn_round_history(m, f, ms);
+
+            // Series scoreboard cards.
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                column_gap: Val::Px(14.0),
+                ..default()
+            })
+            .with_children(|row| {
+                for pid in 0..4 {
+                    let p = &game.players[pid];
+                    let wins = ms.round_wins[pid];
+                    let is_winner = winners.contains(&pid);
+                    let border = if is_winner {
+                        GOLD_BRIGHT
+                    } else if pid == HUMAN {
+                        CYAN_DIM
+                    } else {
+                        Color::srgba_u8(132, 102, 58, 165)
+                    };
+                    let bw = if is_winner { 3.0 } else { 2.0 };
+                    row.spawn((
+                        Node {
+                            width: Val::Px(274.0),
+                            height: Val::Px(430.0),
+                            flex_direction: FlexDirection::Column,
+                            align_items: AlignItems::Center,
+                            row_gap: Val::Px(4.0),
+                            padding: UiRect::px(11.0, 11.0, 12.0, 10.0),
+                            border: UiRect::all(Val::Px(bw)),
+                            border_radius: BorderRadius::all(Val::Px(16.0)),
+                            ..default()
+                        },
+                        BackgroundColor(if is_winner {
+                            Color::srgba_u8(23, 31, 43, 250)
+                        } else {
+                            Color::srgba_u8(8, 13, 23, 246)
+                        }),
+                        BorderColor::all(border),
+                    ))
+                    .with_children(|card| {
+                        card.spawn((
+                            ImageNode {
+                                image: art.portraits[pid].clone(),
+                                color: if is_winner {
+                                    Color::WHITE
+                                } else {
+                                    Color::srgba(0.56, 0.56, 0.62, 0.95)
+                                },
+                                image_mode: NodeImageMode::Stretch,
+                                ..default()
+                            },
+                            Node {
+                                width: Val::Px(94.0),
+                                height: Val::Px(94.0),
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                        ));
+                        label(
+                            card,
+                            if pid == HUMAN {
+                                "YOU".to_string()
+                            } else {
+                                p.name.to_uppercase()
+                            },
+                            &f.heading_black,
+                            24.0,
+                            if is_winner { GOLD_BRIGHT } else { BONE },
+                        );
+                        label(card, &p.title, &f.body_italic, 15.5, MUTED);
+
+                        let (status_txt, s_bg, s_fg) = if is_winner {
+                            (
+                                if winners.len() > 1 {
+                                    "CO-MATCH WINNER".to_string()
+                                } else {
+                                    "MATCH WINNER".to_string()
+                                },
+                                Color::srgb_u8(224, 182, 98),
+                                Color::srgb_u8(32, 20, 9),
+                            )
+                        } else if wins > 0 {
+                            (
+                                "RUNNER-UP".to_string(),
+                                Color::srgba_u8(72, 62, 58, 235),
+                                Color::srgb_u8(224, 212, 194),
+                            )
+                        } else {
+                            (
+                                "NO ROUND WINS".to_string(),
+                                Color::srgba_u8(56, 46, 44, 235),
+                                Color::srgb_u8(196, 180, 160),
+                            )
+                        };
+                        card.spawn((
+                            Node {
+                                padding: UiRect::px(11.0, 11.0, 3.0, 3.0),
+                                margin: UiRect::px(0.0, 0.0, 6.0, 4.0),
+                                border_radius: BorderRadius::all(Val::Px(10.0)),
+                                ..default()
+                            },
+                            BackgroundColor(s_bg),
+                        ))
+                        .with_children(|chip| {
+                            label(chip, status_txt, &f.heading_black, 12.5, s_fg);
+                        });
+
+                        spawn_round_pips(card, wins);
+                        card.spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::FlexEnd,
+                            column_gap: Val::Px(8.0),
+                            ..default()
+                        })
+                        .with_children(|score| {
+                            label(score, format!("{wins}"), &f.title_black, 56.0, GOLD_BRIGHT);
+                            label(
+                                score,
+                                format!("/ {ROUNDS_TO_WIN}  ROUND WINS"),
+                                &f.heading_bold,
+                                12.4,
+                                MUTED,
+                            );
+                        });
+
+                        let won_rounds: Vec<String> = ms
+                            .history
+                            .iter()
+                            .filter(|r| r.winners.contains(&pid))
+                            .map(|r| format!("R{}", r.round))
+                            .collect();
+                        let rounds_note = if won_rounds.is_empty() {
+                            "No rounds won this match.".to_string()
+                        } else {
+                            format!("Rounds won: {}", won_rounds.join(", "))
+                        };
+                        label_w(
+                            card,
+                            rounds_note,
+                            &f.body_semibold,
+                            16.2,
+                            if is_winner {
+                                Color::srgba_u8(240, 222, 178, 240)
+                            } else {
+                                Color::srgba_u8(186, 172, 148, 225)
+                            },
+                            244.0,
+                            Justify::Center,
+                        );
+                    });
+                }
+            });
+
+            // Footer.
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(54.0),
+                flex_direction: FlexDirection::Row,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(14.0),
+                ..default()
+            })
+            .with_children(|r| {
+                text_button(
+                    r,
+                    Action::StartGame,
+                    &ButtonLook {
+                        radius: 10.0,
+                        ..ButtonLook::primary()
+                    },
+                    Node {
+                        width: Val::Px(286.0),
+                        height: Val::Px(48.0),
+                        ..default()
+                    },
+                    "NEW MATCH",
+                    &f.heading_black,
+                    18.0,
+                );
+                text_button(
+                    r,
+                    Action::OpenRules {
+                        from: RulesFrom::End,
+                    },
+                    &ButtonLook {
+                        radius: 10.0,
+                        ..ButtonLook::secondary()
+                    },
+                    Node {
+                        width: Val::Px(148.0),
+                        height: Val::Px(48.0),
+                        ..default()
+                    },
+                    "RULES",
+                    &f.heading_bold,
+                    16.0,
+                );
+                text_button(
+                    r,
+                    Action::MainMenu,
+                    &ButtonLook {
+                        radius: 10.0,
+                        ..ButtonLook::secondary()
+                    },
+                    Node {
+                        width: Val::Px(196.0),
+                        height: Val::Px(48.0),
+                        ..default()
+                    },
+                    "MAIN MENU",
+                    &f.heading_bold,
+                    16.0,
+                );
+            });
+        });
+    });
+}
+
+fn spawn_end_modal(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState) {
+    if ui.match_state.decided {
+        spawn_match_summary(board, f, art, ui);
+    } else {
+        spawn_round_summary(board, f, art, ui);
+    }
 }

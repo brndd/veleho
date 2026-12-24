@@ -82,7 +82,7 @@ impl Game {
             score += 2.0;
         }
         // A wounded wizard is a little less scary as a long-term threat.
-        score += (p.hp as f32 - 10.0) * 0.5;
+        score += (p.hp as f32 - MAX_HP as f32 * 0.5) * 1.0;
         score
     }
 
@@ -295,7 +295,7 @@ impl Game {
         if other.is_pata_q() {
             eight += 22.0;
         }
-        if hp <= 10 {
+        if hp <= MAX_HP / 2 {
             eight += 8.0;
         }
         if other_val <= 46.0 {
@@ -401,6 +401,7 @@ impl Game {
     ) {
         let hp = self.players[pid].hp;
         let sum = info.pip_sum;
+        let cost = pip_sum_damage(sum);
         match info.color {
             PairColor::Red => {
                 for spell in RedSpell::ALL {
@@ -408,11 +409,11 @@ impl Game {
                         continue;
                     }
                     let score = match spell {
-                        RedSpell::BubbleShield => 68.0 + if hp <= 10 { 4.0 } else { 0.0 },
+                        RedSpell::BubbleShield => 68.0 + if hp <= MAX_HP / 2 { 4.0 } else { 0.0 },
                         RedSpell::HovinTurva => {
                             45.0 + if self.alive_count() >= 3 { 4.0 } else { 0.0 }
                         }
-                        RedSpell::Tulikilpi => 36.0 + if hp <= 10 { 6.0 } else { 0.0 },
+                        RedSpell::Tulikilpi => 36.0 + if hp <= MAX_HP / 2 { 6.0 } else { 0.0 },
                     };
                     cands.push((score, AiMove::RedPair(info.indices, spell)));
                 }
@@ -425,7 +426,7 @@ impl Game {
                     for i in 0..bm.len() {
                         for j in (i + 1)..bm.len() {
                             let (t1, t2) = (bm[i], bm[j]);
-                            let mut score = 49.0 + ((hp - 3).min(12) as f32) * 0.7;
+                            let mut score = 49.0 + (hp - 3) as f32 * 3.0;
                             for t in [t1, t2] {
                                 let thp = self.players[t].hp;
                                 if thp <= 1 {
@@ -454,14 +455,14 @@ impl Game {
                                     }
                                     None => {
                                         // Unknown: be more careful when already wounded.
-                                        if hp <= 4 {
+                                        if hp <= 3 {
                                             score -= 7.0;
                                         }
                                     }
                                 }
                             }
-                            if hp <= 3 {
-                                score -= 12.0;
+                            if hp <= 2 {
+                                score -= 14.0;
                             }
                             cands.push((
                                 score,
@@ -471,9 +472,9 @@ impl Game {
                     }
                 }
 
-                // Pikkupaha: pay pip sum, force one target to discard and redraw.
+                // Pikkupaha: pay 1–3 HP (pit-sum bucket), force one target to discard and redraw.
                 for &t in &bm {
-                    if hp <= sum {
+                    if hp <= cost {
                         // Would knock the caster out; only consider as a last resort.
                         cands.push((
                             -150.0,
@@ -481,25 +482,22 @@ impl Game {
                         ));
                         continue;
                     }
-                    let margin = (hp - sum) as f32;
+                    let margin = (hp - cost) as f32;
                     let mut score;
                     if let Some(card) = self.card_is_known(pid, t) {
                         if card.is_pata_q() {
-                            score = 112.0 + margin * 0.25;
+                            score = 112.0 + margin * 4.0;
                         } else {
-                            score = 22.0 + (keep_value(card) - 45.0) * 0.9 - sum as f32 * 0.45;
+                            score = 22.0 + (keep_value(card) - 45.0) * 0.9 - cost as f32 * 6.0;
                             if card.is_joker() {
                                 score += 24.0;
                             }
                         }
                     } else {
-                        score = 18.0 + self.threat_of(pid, t) * 0.22 - sum as f32 * 0.5;
+                        score = 18.0 + self.threat_of(pid, t) * 0.22 - cost as f32 * 6.0;
                     }
-                    if margin <= 3.0 {
-                        score -= 20.0;
-                    }
-                    if margin <= 0.0 {
-                        score -= 100.0;
+                    if margin <= 1.0 {
+                        score -= 16.0;
                     }
                     cands.push((
                         score,
@@ -507,12 +505,13 @@ impl Game {
                     ));
                 }
 
-                // Veijariheitto: pay pip sum, swap two other hands. Situational.
-                if bm.len() >= 2 && hp > sum {
+                // Veijariheitto: pay 1–3 HP, swap two other hands. Situational.
+                if bm.len() >= 2 && hp > cost {
                     for i in 0..bm.len() {
                         for j in (i + 1)..bm.len() {
                             let (t1, t2) = (bm[i], bm[j]);
-                            let mut score = 7.0 - sum as f32 * 0.32 + ((hp - sum).min(8) as f32) * 0.6;
+                            let margin = (hp - cost) as f32;
+                            let mut score = 7.0 - cost as f32 * 4.0 + margin * 0.8;
                             if let (Some(c1), Some(c2)) =
                                 (self.card_is_known(pid, t1), self.card_is_known(pid, t2))
                             {
@@ -524,8 +523,8 @@ impl Game {
                                     score -= 4.0;
                                 }
                             }
-                            if hp - sum <= 3 {
-                                score -= 16.0;
+                            if margin <= 1.0 {
+                                score -= 14.0;
                             }
                             cands.push((
                                 score,
@@ -704,6 +703,7 @@ impl Game {
         for g in Guess::ALL {
             let mut weight: f32 = match g {
                 Guess::PataQ => 0.35,
+                Guess::Joker => 2.0, // only two Jokers in the deck
                 Guess::Queen => 3.0,
                 _ => 4.0,
             };
@@ -714,9 +714,10 @@ impl Game {
                 }
             }
             // Subtract non-Ace cards already in the discard pile. (Aces can
-            // return to the deck via Wastapallo, so we do not subtract them.)
+            // return to the deck via Wastapallo, so we do not subtract them.
+            // Jokers stay in the discard pile and are subtracted normally.)
             for card in &self.discard {
-                if card.rank == Rank::Ace || card.is_joker() {
+                if card.rank == Rank::Ace {
                     continue;
                 }
                 if g.matches(*card) {

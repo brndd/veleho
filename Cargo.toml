@@ -6,25 +6,28 @@ description = "VELEHO 2.0 — an arcane card game of guesses, fireballs and shif
 license = "MIT"
 
 [dependencies]
-bevy = { version = "=0.16.1", default-features = false, features = [
+bevy = { version = "=0.20.1", default-features = false, features = [
     "async_executor",
     "bevy_asset",
+    "bevy_audio",
     "bevy_color",
     "bevy_core_pipeline",
     "bevy_log",
-    "bevy_picking",
     "bevy_render",
-    "bevy_sprite",
     "bevy_text",
     "bevy_ui",
-    "bevy_ui_picking_backend",
+    "bevy_ui_render",
+    "bevy_ui_widgets",
     "bevy_window",
     "bevy_winit",
     "png",
     "std",
+    "ui_picking",
+    "wav",
     "webgl2",
     "x11",
 ] }
+
 web-time = "1.1"
 
 [profile.dev]

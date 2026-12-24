@@ -1,17 +1,35 @@
 //! Core rules engine for VELEHO 2.0 (single-player, three CPU rivals).
 //!
 //! The drinking-game penalties from the original rules are mapped to hit
-//! points: every fireball or shot costs HP, pip-sum spells cost their total,
-//! and a wizard who reaches 0 HP is knocked out. Card elimination rules are
-//! kept intact. See `rules_text()` for the player-facing summary.
+//! points: every fireball or shot costs HP, pip-sum spells cost a scaled
+//! amount of HP, and a wizard who reaches 0 HP is knocked out. Card
+//! elimination rules are kept intact. See `rules.rs` for the player-facing
+//! summary.
 #![allow(dead_code)]
 
 use std::collections::{HashMap, VecDeque};
 
 pub const HUMAN: usize = 0;
-pub const MAX_HP: i32 = 20;
+pub const MAX_HP: i32 = 5;
 pub const SHOT_DAMAGE: i32 = 2;
 pub const FIREBALL_DAMAGE: i32 = 1;
+
+/// Self-damage for the pip-sum black magic spells (Pikkupaha and
+/// Veijariheitto) on the 5-HP scale. A literal pair sums to 7–13 pips and a
+/// Joker counts as 3; the cost is bucketed so dark magic stays risky without
+/// always being suicide:
+///   pip sum  6–8  → 1 HP
+///   pip sum  9–11 → 2 HP
+///   pip sum 12–13 → 3 HP
+pub fn pip_sum_damage(pip_sum: i32) -> i32 {
+    if pip_sum <= 8 {
+        1
+    } else if pip_sum <= 11 {
+        2
+    } else {
+        3
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Cards
@@ -327,10 +345,10 @@ impl BlackSpell {
                 "Take 1 fire damage, then cast a Fireball at two different wizards."
             }
             BlackSpell::Pikkupaha => {
-                "Take fire damage equal to the pair's pip sum. One wizard gives up their hand card and draws a new one."
+                "Take 1–3 fire damage from the pair's pip sum. One wizard gives up their hand card and draws a new one."
             }
             BlackSpell::VeijariHeitto => {
-                "Take fire damage equal to the pair's pip sum. Two wizards swap hand cards."
+                "Take 1–3 fire damage from the pair's pip sum. Two wizards swap hand cards."
             }
         }
     }
@@ -371,7 +389,7 @@ impl RedSpell {
                 "The next wizard who plays a Jack against you takes 1 fire damage and the guess is deflected. Consumed when triggered."
             }
             RedSpell::BubbleShield => {
-                "You can never again be targeted by black magic. Lasts for the rest of the game."
+                "You can never again be targeted by black magic. Lasts for the rest of the round."
             }
             RedSpell::HovinTurva => {
                 "Face-card spells (J, Q, K) cannot target you until the start of your next turn. Fireballs still can."
@@ -442,11 +460,13 @@ pub enum Guess {
     Queen,
     King,
     PataQ,
+    Joker,
 }
 
 impl Guess {
-    /// All legal guesses. Jack cannot be guessed; Pata Q is a separate guess.
-    pub const ALL: [Guess; 13] = [
+    /// All legal guesses. Jack cannot be guessed; Pata Q and Joker are
+    /// separate, specific guesses.
+    pub const ALL: [Guess; 14] = [
         Guess::Ace,
         Guess::Two,
         Guess::Three,
@@ -460,6 +480,7 @@ impl Guess {
         Guess::Queen,
         Guess::King,
         Guess::PataQ,
+        Guess::Joker,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -476,6 +497,7 @@ impl Guess {
             Guess::Queen => "Queen",
             Guess::King => "King",
             Guess::PataQ => "Pata Q",
+            Guess::Joker => "Joker",
         }
     }
     pub fn from_rank(rank: Rank) -> Option<Guess> {
@@ -492,13 +514,14 @@ impl Guess {
             Rank::Ten => Guess::Ten,
             Rank::Queen => Guess::Queen,
             Rank::King => Guess::King,
-            Rank::Jack | Rank::Joker => return None,
+            Rank::Joker => Guess::Joker,
+            Rank::Jack => return None,
         })
     }
     pub fn matches(self, card: Card) -> bool {
         if card.is_joker() {
-            // The Joker is worth any card, so it can impersonate any guess.
-            return true;
+            // A Joker only falls to a specific Joker guess.
+            return self == Guess::Joker;
         }
         if card.is_pata_q() {
             return self == Guess::PataQ;
@@ -517,14 +540,14 @@ impl Guess {
             Rank::Queen => self == Guess::Queen,
             Rank::King => self == Guess::King,
             Rank::Jack => false,
-            Rank::Joker => true,
+            Rank::Joker => self == Guess::Joker,
         }
     }
     /// Convert a known card into the guess that catches it.
     /// Returns None for a Jack (which cannot be guessed).
     pub fn countering(card: Card) -> Option<Guess> {
         if card.is_joker() {
-            Some(Guess::Ace)
+            Some(Guess::Joker)
         } else if card.is_pata_q() {
             Some(Guess::PataQ)
         } else {
@@ -776,6 +799,10 @@ pub struct Game {
     /// Incremented whenever a new turn begins. Used by the UI to restart the AI timer.
     pub turn_serial: u32,
     pub seed: u64,
+    /// Optional presentation capture: when enabled, every log entry also stores
+    /// a full snapshot of the game immediately after that entry. The UI uses
+    /// this to replay CPU turns beat by beat. Always `None` during normal play.
+    pub log_snapshots: Option<Vec<Game>>,
 }
 
 pub const PLAYER_SETUP: [(&str, &str); 4] = [
@@ -834,6 +861,7 @@ impl Game {
             human_notes: HashMap::new(),
             turn_serial: 0,
             seed,
+            log_snapshots: None,
         };
 
         // Everyone takes one starting hand card, face down to the others.
@@ -1110,6 +1138,27 @@ impl Game {
             text: text.into(),
             kind,
         });
+        if self.log_snapshots.is_some() {
+            // Move the capture buffer aside while cloning so the snapshot does
+            // not contain the capture buffer (nor recursively clone it).
+            let store = self.log_snapshots.take();
+            let snap = self.clone();
+            self.log_snapshots = store;
+            if let Some(list) = self.log_snapshots.as_mut() {
+                list.push(snap);
+            }
+        }
+    }
+
+    /// Start recording a presentation snapshot after each log entry.
+    pub fn begin_log_capture(&mut self) {
+        self.log_snapshots = Some(Vec::new());
+    }
+
+    /// Stop recording and return the snapshots (one per log entry since
+    /// `begin_log_capture`). Snapshots never carry the capture buffer.
+    pub fn take_log_capture(&mut self) -> Vec<Game> {
+        self.log_snapshots.take().unwrap_or_default()
     }
 
     fn log(&mut self, text: impl Into<String>, kind: LogKind) {
@@ -1179,7 +1228,7 @@ impl Game {
             self.deck.extend(jacks);
             self.shuffle_deck();
             self.log(
-                "All four Jacks have been played! They are shuffled back into the deck — this happens only once per game.",
+                "All four Jacks have been played! They are shuffled back into the deck — this happens only once per round.",
                 LogKind::System,
             );
         }
@@ -1265,6 +1314,13 @@ impl Game {
         if self.phase == Phase::GameOver {
             return;
         }
+        // Switch to the new turn's phase before logging, so presentation
+        // snapshots taken at each log entry already show the right actor.
+        self.phase = if pid == HUMAN {
+            Phase::HumanTurn
+        } else {
+            Phase::AiTurn
+        };
         // Statuses keyed to "until your next turn" expire now.
         if self.players[pid].shield_8 {
             self.players[pid].shield_8 = false;
@@ -1290,11 +1346,6 @@ impl Game {
                 LogKind::Info,
             );
         }
-        self.phase = if pid == HUMAN {
-            Phase::HumanTurn
-        } else {
-            Phase::AiTurn
-        };
     }
 
     fn finish_action(&mut self) {
@@ -1408,6 +1459,10 @@ impl Game {
                     self.players[pid].alive = false;
                     self.players[pid].eliminated_reason =
                         Some("knocked out by the loser's shot".to_string());
+                    // Their last hand card is revealed as the final card; move
+                    // it out of their hand so fallen wizards never hold cards.
+                    let cards: Vec<Card> = self.players[pid].hand.drain(..).collect();
+                    self.discard.extend(cards);
                     self.log(
                         format!(
                             "{} drinks the loser's shot (-{} HP) with {} in hand and collapses. (0 HP)",
@@ -1663,54 +1718,113 @@ impl Game {
             return;
         };
         let (nc, nt) = (self.name_of(caster), self.name_of(target));
+        let human_involved = caster == HUMAN || target == HUMAN;
+
+        // Both cards are revealed only to the two wizards comparing them.
+        if caster == HUMAN {
+            self.human_notes.insert(target, b);
+        } else {
+            self.ai_memory[caster].known.insert(target, b);
+        }
+        if target == HUMAN {
+            self.human_notes.insert(caster, a);
+        } else {
+            self.ai_memory[target].known.insert(caster, a);
+        }
+
+        let reveal = |g: &mut Game, line: String| {
+            if human_involved {
+                g.log(line, LogKind::Spell);
+            } else {
+                // Everyone else only learns that a comparison happened.
+                g.log(
+                    format!("{} and {} compare hand cards in secret.", nc, nt),
+                    LogKind::Spell,
+                );
+            }
+        };
+
         if a.is_joker() || b.is_joker() {
-            self.log(
-                format!(
-                    "{} and {} compare cards, but a Joker cannot be beaten in comparison. Neither drops.",
-                    nc, nt
-                ),
-                LogKind::Spell,
+            reveal(
+                self,
+                if caster == HUMAN {
+                    format!(
+                        "You show {}. {} shows {}. A Joker cannot be beaten — neither drops.",
+                        a.name(),
+                        nt,
+                        b.name()
+                    )
+                } else {
+                    format!(
+                        "{} shows {}. You show {}. A Joker cannot be beaten — neither drops.",
+                        nc,
+                        a.name(),
+                        b.name()
+                    )
+                },
             );
             return;
         }
         let (sa, sb) = (a.strength(), b.strength());
         if sa == sb {
-            self.log(
-                format!(
-                    "{} and {} compare cards: a tie ({} each)! Ties count as victories, so neither drops.",
-                    nc,
-                    nt,
-                    a.rank.name()
-                ),
-                LogKind::Spell,
+            reveal(
+                self,
+                if caster == HUMAN {
+                    format!(
+                        "You show {}. {} shows {}. A tie — neither drops.",
+                        a.name(),
+                        nt,
+                        b.name()
+                    )
+                } else {
+                    format!(
+                        "{} shows {}. You show {}. A tie — neither drops.",
+                        nc,
+                        a.name(),
+                        b.name()
+                    )
+                },
             );
             return;
         }
-        if sa < sb {
-            self.log(
+        let (loser, loser_card) = if sa < sb {
+            (caster, a)
+        } else {
+            (target, b)
+        };
+        if human_involved {
+            let (human_card, other_name, other_card) = if caster == HUMAN {
+                (a, nt.as_str(), b)
+            } else {
+                (b, nc.as_str(), a)
+            };
+            let line = if loser == HUMAN {
                 format!(
-                    "{}'s {} is lower than {}'s card. {} drops out of the ritual!",
-                    nc,
-                    a.name(),
-                    nt,
-                    nc
-                ),
-                LogKind::Elimination,
-            );
-            self.eliminate(caster, "lost a card comparison", Some(a));
+                    "You show {}. {} shows {}. Your {} is lower — you drop out!",
+                    human_card.name(),
+                    other_name,
+                    other_card.name(),
+                    loser_card.name()
+                )
+            } else {
+                format!(
+                    "You show {}. {} shows {}. {}'s {} is lower — {} drops out!",
+                    human_card.name(),
+                    other_name,
+                    other_card.name(),
+                    self.name_of(loser),
+                    loser_card.name(),
+                    self.name_of(loser)
+                )
+            };
+            self.log(line, LogKind::Elimination);
         } else {
             self.log(
-                format!(
-                    "{}'s {} is lower than {}'s card. {} drops out of the ritual!",
-                    nt,
-                    b.name(),
-                    nc,
-                    nt
-                ),
-                LogKind::Elimination,
+                format!("{} and {} compare hand cards in secret.", nc, nt),
+                LogKind::Spell,
             );
-            self.eliminate(target, "lost a card comparison", Some(b));
         }
+        self.eliminate(loser, "lost a card comparison", Some(loser_card));
     }
 
     fn resolve_swap_k(&mut self, caster: usize, target: usize) {
@@ -1949,47 +2063,33 @@ impl Game {
         // Remove from the highest index down so earlier indices stay valid.
         idxs.sort_unstable_by(|a, b| b.cmp(a));
         let mut returned_cards = Vec::new();
-        let mut surrendered_pata_q = false;
         for idx in idxs {
             let card = self.players[pid].hand.remove(idx);
-            if card.is_pata_q() {
-                surrendered_pata_q = true;
-                self.discard.push(card);
-                self.players[pid].final_card = Some(card);
-            } else {
-                returned_cards.push(card);
-            }
+            returned_cards.push(card);
         }
+        // The cards go to the bottom of the deck face down. Pata Q is safe
+        // here: its curse only strikes when it is played or forced out by
+        // Pikkupaha or Musta surma, not when it is returned to the deck.
         self.forget_hand(pid);
         let mut names = Vec::new();
         for card in returned_cards {
             names.push(card.name());
             self.deck.push_back(card);
         }
-        let pname = self.name_of(pid);
         if !names.is_empty() {
+            let verb = if pid == HUMAN { "place" } else { "places" };
             self.log(
                 format!(
-                    "{} place{} {} on the bottom of the deck.",
-                    pname,
-                    if names.len() == 1 { "s" } else { "" },
+                    "{} {} {} on the bottom of the deck.",
+                    self.name_of(pid),
+                    verb,
                     names.join(" and ")
                 ),
                 LogKind::Spell,
             );
         }
-        if surrendered_pata_q {
-            self.log(
-                format!("{} surrendered Pata Q to the bottom of the deck — the curse claims them!", pname),
-                LogKind::Elimination,
-            );
-            self.eliminate(pid, "Pata Q was surrendered (Ten's return)", Some(Card::from_id(11)));
-            self.recycle_jacks_if_ready();
-        } else {
-            self.recycle_jacks_if_ready();
-        }
+        self.recycle_jacks_if_ready();
     }
-
     // ---- public player actions (human UI & AI both use these) --------------
 
     pub fn play_plain(&mut self, pid: usize, idx: usize) {
@@ -2406,7 +2506,7 @@ impl Game {
             BlackSpell::Pikkupaha => {
                 self.queue.push_back(Step::SelfDamage {
                     caster: pid,
-                    amount: info.pip_sum,
+                    amount: pip_sum_damage(info.pip_sum),
                     label: format!("Pikkupaha (pip sum {})", info.pip_sum),
                 });
                 if let Some(&t) = targets.first() {
@@ -2416,7 +2516,7 @@ impl Game {
             BlackSpell::VeijariHeitto => {
                 self.queue.push_back(Step::SelfDamage {
                     caster: pid,
-                    amount: info.pip_sum,
+                    amount: pip_sum_damage(info.pip_sum),
                     label: format!("Veijariheitto (pip sum {})", info.pip_sum),
                 });
                 if targets.len() == 2 {
@@ -2487,6 +2587,7 @@ impl Game {
         self.replenish_if_empty(pid);
         self.drive();
     }
+
 
     fn remove_pair_cards(&mut self, pid: usize, indices: [usize; 2]) -> Vec<Card> {
         let mut idxs = indices;
@@ -2831,6 +2932,51 @@ mod tests {
     }
 
     #[test]
+    fn comparisons_between_two_ais_stay_secret() {
+        // Morvan's King beats Selene's Pata Q? No — Pata Q wins, so Morvan
+        // drops, and the public log must not reveal either hand card.
+        let mut g = table();
+        deal(&mut g, [vec![c("3C")], vec![c("2S"), c("KH")], vec![c("QS")], vec![c("4D")]]);
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.play_two(1, 0, 2);
+        assert!(!g.players[1].alive, "Morvan's King loses to Pata Q");
+        assert!(g.players[2].alive);
+        assert!(g.human_notes.is_empty(), "human learns nothing from two AIs comparing");
+        let log = g.log.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(log.contains("Morvan and Selene compare hand cards in secret."));
+        assert!(!log.contains("King of Hearts") && !log.contains("Queen of Spades"));
+        assert!(!log.contains("Pata Q"), "even the special card must not leak");
+
+        // A secret tie is recorded only in the two participants' memories.
+        let mut g = table();
+        deal(&mut g, [vec![c("3C")], vec![c("2S"), c("KH")], vec![c("KS")], vec![c("4D")]]);
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.play_two(1, 0, 2);
+        assert!(g.players[1].alive && g.players[2].alive);
+        assert!(g.human_notes.is_empty());
+        assert_eq!(g.ai_memory[2].known.get(&1), Some(&c("KH")), "Selene saw Morvan's King");
+        assert_eq!(
+            g.ai_memory[1].known.get(&2),
+            None,
+            "Selene then drew a fresh card, so Morvan's note on her old hand is cleared"
+        );
+        let log = g.log.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(!log.contains("King"), "the tie rank stays out of the chronicle");
+
+        // When the human is one of the two, the result is shown and the
+        // opponent's card becomes a SEEN note for the human.
+        let mut g = table();
+        deal(&mut g, [vec![c("2S"), c("KH")], vec![c("5D")], vec![c("KS")], vec![c("4D")]]);
+        g.play_two(HUMAN, 0, 2);
+        assert!(g.players[HUMAN].alive && g.players[2].alive);
+        assert_eq!(g.human_notes.get(&2), Some(&c("KS")));
+        let log = g.log.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(log.contains("You show King of Hearts. Selene shows King of Spades. A tie"));
+    }
+
+    #[test]
     fn jack_guesses_and_pata_q() {
         // Queen guess does not catch Pata Q; Pata Q must be guessed separately.
         let mut g = table();
@@ -2843,11 +2989,17 @@ mod tests {
         g.play_jack(HUMAN, 0, 1, Guess::PataQ);
         assert!(!g.players[1].alive);
 
-        // A Joker is worth any card, so any guess catches it.
+        // A Joker must be guessed specifically as Joker; other guesses miss it.
         let mut g = table();
         deal(&mut g, [vec![c("JS"), c("5D")], vec![joker(0)], vec![c("3C")], vec![c("4D")]]);
         g.play_jack(HUMAN, 0, 1, Guess::Seven);
-        assert!(!g.players[1].alive);
+        assert!(g.players[1].alive, "guessing Seven must not catch a Joker");
+        assert_eq!(Guess::countering(joker(0)), Some(Guess::Joker));
+
+        let mut g = table();
+        deal(&mut g, [vec![c("JS"), c("5D")], vec![joker(0)], vec![c("3C")], vec![c("4D")]]);
+        g.play_jack(HUMAN, 0, 1, Guess::Joker);
+        assert!(!g.players[1].alive, "guessing Joker catches a Joker");
 
         // A plain Queen guess catches a non-spade Queen.
         let mut g = table();
@@ -2950,7 +3102,7 @@ mod tests {
     }
 
     #[test]
-    fn ten_bottoming_pata_q_eliminates() {
+    fn ten_bottoming_pata_q_is_safe() {
         let mut g = table();
         deal(&mut g, [vec![c("10H"), c("QS")], vec![c("AC")], vec![c("3C")], vec![c("4D")]]);
         g.play_ten(HUMAN, 0);
@@ -2958,9 +3110,13 @@ mod tests {
         let hand = g.players[HUMAN].hand.clone();
         let i_qs = hand.iter().position(|x| *x == c("QS")).unwrap();
         let i_other = hand.iter().position(|x| *x != c("QS")).unwrap();
+        let kept = hand.iter().enumerate().find(|(i, _)| *i != i_qs && *i != i_other).unwrap().1;
         g.submit_bottom(&[i_qs, i_other]);
-        assert!(!g.players[HUMAN].alive);
-        assert!(g.discard.contains(&c("QS")));
+        assert!(g.players[HUMAN].alive, "returning Pata Q to the bottom is safe");
+        assert!(!g.discard.contains(&c("QS")), "Pata Q goes to the deck, not the discard pile");
+        assert_eq!(g.deck.back().copied(), Some(c("QS")), "Pata Q is placed on the bottom of the deck");
+        assert_eq!(g.players[HUMAN].hand, vec![*kept]);
+        assert_eq!(g.pata_q_location(), "Deck");
     }
 
     #[test]
@@ -3113,7 +3269,7 @@ mod tests {
         g.deck.retain(|x| *x != top);
         g.deck.push_front(top);
         g.play_black_pair(HUMAN, [0, 1], BlackSpell::Pikkupaha, &[1]);
-        assert_eq!(g.players[HUMAN].hp, MAX_HP - 10);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - pip_sum_damage(10));
         // The empty-handed caster drew the prepared top card (2D) as their
         // replacement; the Pikkupaha victim then drew the next card.
         assert_eq!(g.players[HUMAN].hand, vec![top]);
@@ -3133,7 +3289,7 @@ mod tests {
         let mut g2 = table();
         deal(&mut g2, [vec![c("4C"), c("6S")], vec![c("KH")], vec![c("3D")], vec![c("2S")]]);
         g2.play_black_pair(HUMAN, [0, 1], BlackSpell::VeijariHeitto, &[1, 2]);
-        assert_eq!(g2.players[HUMAN].hp, MAX_HP - 10);
+        assert_eq!(g2.players[HUMAN].hp, MAX_HP - pip_sum_damage(10));
         // Player 1 is next, so after receiving 3D they also take their turn draw.
         assert_eq!(g2.players[1].hand[0], c("3D"));
         assert_eq!(g2.players[1].hand.len(), 2);
@@ -3145,16 +3301,19 @@ mod tests {
         let mut g = table();
         deal(&mut g, [vec![c("7S"), joker(0)], vec![c("KH")], vec![c("3C")], vec![c("4D")]]);
         g.play_black_pair(HUMAN, [0, 1], BlackSpell::Pikkupaha, &[1]);
-        assert_eq!(g.players[HUMAN].hp, MAX_HP - 10);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - pip_sum_damage(10));
+        assert_eq!(pip_sum_damage(7), 1);
+        assert_eq!(pip_sum_damage(10), 2);
+        assert_eq!(pip_sum_damage(13), 3);
     }
 
     #[test]
     fn black_magic_self_knockout_still_resolves() {
         let mut g = table();
         deal(&mut g, [vec![c("3C"), c("7S")], vec![c("KH")], vec![c("5D")], vec![c("4D")]]);
-        g.players[HUMAN].hp = 5;
+        g.players[HUMAN].hp = 2;
         g.play_black_pair(HUMAN, [0, 1], BlackSpell::Pikkupaha, &[1]);
-        assert!(!g.players[HUMAN].alive, "10 damage at 5 HP knocks out the caster");
+        assert!(!g.players[HUMAN].alive, "10 pips (2 damage) at 2 HP knocks out the caster");
         // The target still discarded their card and drew a replacement; since
         // they are next in order they also drew their turn card.
         assert_eq!(g.players[1].hand.len(), 2);
@@ -3190,7 +3349,7 @@ mod tests {
         g.players[HUMAN].shield_8 = true;
 
         // Round wards expire at the start of the owner's next turn; Tulikilpi
-        // waits for its trigger and Bubble Shield lasts the rest of the game.
+        // waits for its trigger and Bubble Shield lasts the rest of the round.
         g.begin_turn(HUMAN);
         assert!(!g.players[HUMAN].court_ward);
         assert!(!g.players[HUMAN].shield_8);

@@ -1,5 +1,5 @@
 //! Player-facing rules, in English, with the original Finnish spell names
-//! kept as flavour. Every page is laid out as sections in two columns.
+//! kept as flavour. Every page is laid out as short sections in two columns.
 
 pub struct RulePage {
     pub kicker: &'static str,
@@ -13,28 +13,28 @@ pub const RULES: &[RulePage] = &[
         title: "The Ritual",
         sections: &[
             (
-                "A Game of Nerve",
-                "You are the Wanhin Wiisain — the oldest and wisest wizard — seated against three CPU rivals: Morvan, Selene and Azrael. Stay alive, out-guess your rivals, and be holding the highest card when the ritual ends. There is no multiplayer: this is a single-player duel of wits against the machine.",
+                "Best of Five",
+                "A full game is a best-of-five match of rounds. Win 3 rounds to take the match; after 5 rounds, the most round wins takes it. Every round deals a fresh 54-card deck and restores everyone to 5 HP with no wards.",
             ),
             (
-                "The Table",
-                "Play uses a 54-card deck: 52 standard cards plus two Jokers. Every wizard starts with 20 HP and one secret hand card. You take the first turn. At the start of each turn you draw one card, so you hold two cards; you then play one (or a 3–7 pair) and keep the other. Your hand is never empty at the start of a turn — if it is, draw a fresh card.",
+                "Your Turn",
+                "You are the Wanhin Wiisain against three CPU rivals: Morvan, Selene and Azrael. Start with one secret card. Each turn, draw one card, then play one card (or a 3–7 pair) and keep the other.",
             ),
             (
-                "Hit Points Instead of Shots",
-                "The drinking-game penalties have become hit points. Each Fireball costs 1 HP; \"drink two fireballs\" costs 2 HP. Pikkupaha and Veijariheitto cost HP equal to the pair's pip sum. At the final showdown each loser takes a 2-HP shot. A wizard who reaches 0 HP collapses and is out of the ritual. Card-based eliminations still apply even at full health.",
+                "HP, Not Shots",
+                "Fireball: 1 HP. Two Fireballs: 2 HP. Kirottu caster: 1 HP. Pikkupaha / Veijariheitto: 1–3 HP by pip sum (6–8 pips: 1, 9–11: 2, 12–13: 3; Joker = 3). Loser's shot: 2 HP. At 0 HP you are out.",
             ),
             (
-                "How the Ritual Ends",
-                "The game ends at the end of any action when: (1) only one wizard remains alive; (2) the deck has no cards left; or (3) all four physical Aces and both Jokers are in the discard pile at the same time. If only one wizard lives, they win. Otherwise the surviving wizard(s) holding the highest final hand card win. Ties count as a win for everyone tied.",
+                "How a Round Ends",
+                "After any action: (1) one wizard left alive; (2) deck empty; or (3) all four Aces and both Jokers in the discard pile. A sole survivor wins; otherwise the highest surviving hand card wins. Ties count as wins.",
             ),
             (
                 "Card Strength",
-                "For comparisons and the final showdown: Pata Q (15) beats Joker (14), which beats King (13), Queen (12), Jack (11), 10, 9, 8, 7, 6, 5, 4, 3, 2 and Ace (1). Suits do not break ties — two Kings tie, for example — except that the Queen of Spades is the unique Pata Q. Aces are low (value 1) despite their explosive spell.",
+                "Pata Q (15) > Joker (14) > K (13) > Q (12) > J (11) > 10 … 2 > Ace (1). Suits never break ties. The Queen of Spades is Pata Q.",
             ),
             (
                 "Discarding & Drawing",
-                "When a rule makes you give up, discard or return a hand card, place it face up in the discard pile and draw a replacement from the deck if you are still alive and empty-handed. (Giving up Pata Q kills you instead.) If the deck cannot supply a replacement, you simply have no hand card; the game will usually end as soon as the action finishes because the deck is spent.",
+                "When a rule makes you give up a card, discard it and draw a replacement if your hand is empty. If the deck is empty, you stay empty-handed and the round usually ends at once.",
             ),
         ],
     },
@@ -44,27 +44,27 @@ pub const RULES: &[RulePage] = &[
         sections: &[
             (
                 "2 · Secret Comparison",
-                "Choose another wizard, then secretly compare your remaining hand card with theirs. The owner of the lower card drops out of the ritual. A tie is a victory for both, so neither drops. A Joker in either hand cannot lose a comparison — neither wizard drops. Pata Q is the strongest card in a comparison. Wizards behind an 8 ward cannot be chosen.",
+                "Compare remaining cards secretly with a target. Lower card drops out; ties and Jokers leave both safe. Pata Q is highest. Only you two see each other's cards. 8 Ward blocks this.",
             ),
             (
                 "3–7 · Pair Magic",
-                "A 3, 4, 5, 6 or 7 has no spell on its own; playing one alone simply discards it. Two matching-colour 3–7 cards unlock pair magic: two black cards (Spades/Clubs) for BLACK MAGIC, or two red cards (Hearts/Diamonds) for PROTECTION MAGIC. A Joker may replace one of the two 3–7 cards. Playing a pair uses both cards and triggers the chosen spell.",
+                "Alone, a 3–7 has no spell. Two 3–7s of the same colour — or one 3–7 plus a Joker — form a pair. Black (Spades/Clubs) is Black Magic; red (Hearts/Diamonds) is Protection Magic.",
             ),
             (
                 "8 · Octet Ward",
-                "Playing an 8 raises a ward around you. Until the start of your next turn you cannot be chosen as the target of any spell: no 2 comparison, no Jack, Queen or King, no Fireball, and no black magic. You can still play normally on your turn. The ward fades automatically when your next turn begins.",
+                "Cannot be targeted by any spell until your next turn. You can still play it on your turn; it fades when your next turn begins.",
             ),
             (
                 "9 · Mandatory",
-                "If you hold a 9 together with a literal 3–7 card, you MUST play the 9. No other card may be played that turn. A Joker does not trigger this rule. If there is no 3–7 in your hand, the 9 has no spell — play it whenever you simply want to cycle it out and keep your other card.",
+                "Holding a 9 with a literal 3–7? You must play the 9. Otherwise it is a plain discard. A Joker does not trigger this rule.",
             ),
             (
                 "10 · Draw Two, Return Two",
-                "Play 10, draw two cards, then choose two cards from your hand to place on the bottom of the deck. Normally you keep exactly one card. If the deck has fewer than two cards, draw what you can and return the same number beyond the one you keep. Surrendering Pata Q to the bottom eliminates you; it is not returned to the deck.",
+                "Draw 2 cards, then put 2 cards from your hand on the bottom of the deck. You keep one. Pata Q placed on the bottom is safe.",
             ),
             (
                 "Pairs at a Glance",
-                "BLACK MAGIC (Spades + Clubs): Kirottu Fireball — take 1 damage and cast Fireball at two different wizards; Pikkupaha — take pip-sum damage, one wizard gives up their card and redraws; Veijariheitto — take pip-sum damage, two wizards swap hand cards. PROTECTION MAGIC (Hearts + Diamonds): Tulikilpi, Bubble Shield or Hovin turva. See Pair Magic for details.",
+                "Black: Kirottu Fireball (1 HP, hit two targets), Pikkupaha (force a redraw), Veijariheitto (swap two hands). Red: Tulikilpi, Bubble Shield, Hovin turva. Details on page 4.",
             ),
         ],
     },
@@ -74,27 +74,27 @@ pub const RULES: &[RulePage] = &[
         sections: &[
             (
                 "J · Jack's Guess",
-                "Choose a valid wizard and name their hand card. You cannot guess a Jack. Pata Q must be guessed separately as \"Pata Q\" — guessing Queen does not catch it. A Joker is worth any card, so any legal guess catches a Joker. If the guess is right, the target drops out; if wrong, the card stays hidden. Jack is a face-card spell: 8 ward and Hovin turva block it, and Tulikilpi can deflect it.",
+                "Name the target's hand card. You cannot guess a Jack. Guess Pata Q and Joker specifically — no other guess catches them. A right guess eliminates; a wrong guess does nothing. Blocked by 8 and Court Ward; Tulikilpi deflects it.",
             ),
             (
                 "Q · Queen's Gaze",
-                "Choose a valid wizard and secretly look at their hand card. The card stays in their hand; only you see it, and the game marks it as SEEN on their panel until that hand changes. A Queen (including Pata Q) cannot be played as a harmless peek if it is Pata Q — Pata Q is covered next. Face-card spell.",
+                "Secretly view the target's hand card. It is marked SEEN on their panel until that hand changes. Blocked by 8 and Court Ward.",
             ),
             (
                 "K · King's Swap",
-                "Choose a valid wizard and swap your remaining hand card with theirs. You have already played the King, so only one card of yours remains to trade. Whatever you receive is now your hand card; Pata Q received in a swap is safe. Face-card spell.",
+                "Swap your remaining hand card with the target's. Pata Q received in a swap is safe. Blocked by 8 and Court Ward.",
             ),
             (
                 "Pata Q · Queen of Spades",
-                "The highest card in the game (strength 15): it beats a Joker and a King. You are immediately out if you PLAY Pata Q, or if you must GIVE IT UP — to Pikkupaha, to the bottom of the deck via 10, or as a Fireball response (Musta surma: 2 damage and out). Receiving Pata Q through a swap or gift is safe. Holding Pata Q lets you play a Joker regardless of Aces.",
+                "The highest card (15). Playing it eliminates you, and Pikkupaha or Musta surma can force it out. Returning it to the bottom of the deck with a 10 is safe, as are swaps and gifts.",
             ),
             (
                 "A · Fireball",
-                "Choose another wizard who is not behind an 8 ward. Hovin turva does not stop Fireballs, and Bubble Shield does not stop them either. The target gives up their hand card face up, suffers the Fireball response printed on that card's rank, and draws a replacement if they survive. Fireball responses are listed on the final rules page.",
+                "Pick any other living wizard — 8 Ward does not stop Fireballs. They discard their hand card, suffer its Fireball response, and draw a replacement if they survive.",
             ),
             (
                 "The Jacks Recycle Once",
-                "When all four Jacks have entered the discard pile, they are shuffled back into the deck — this happens once per game, and only once. The fourth Jack's own spell still finishes resolving. Later Jacks stay in the discard pile.",
+                "When all four Jacks are in the discard pile, shuffle them back into the deck — once per round. The fourth Jack's spell finishes first.",
             ),
         ],
     },
@@ -104,27 +104,27 @@ pub const RULES: &[RulePage] = &[
         sections: &[
             (
                 "Forming a Pair",
-                "You need exactly two cards in hand: two 3–7 cards of the same colour, or one 3–7 card plus a Joker. A black 3–7 with a red 3–7 is not a pair. Mixed schools do not combine. When you play a pair, both cards go to the discard pile; if that leaves you empty-handed, draw one fresh card immediately before the spell resolves.",
+                "You need two matching-colour 3–7s, or one 3–7 plus a Joker. Both cards are discarded. If that leaves you empty-handed, draw one fresh card before the spell resolves.",
             ),
             (
                 "Black Magic · Spades & Clubs",
-                "KIROTTU FIREBALL (Cursed Fireball): Take 1 fire damage, then cast a Fireball at two different wizards. PIKKUPAHA (Lesser Evil): Take fire damage equal to the pair's pip sum. One chosen wizard gives up their hand card and draws a new one; if it was Pata Q, they are eliminated instead. VELJARIHEITTO (Rogue's Switch): Take pip-sum damage; two chosen wizards swap hand cards.",
+                "KIROTTU FIREBALL: take 1 HP, then Fireball two different targets. PIKKUPAHA: take 1–3 HP; one target discards and redraws (Pata Q = out). VELJARIHEITTO: take 1–3 HP; swap two other hands.",
             ),
             (
                 "Protection Magic · Hearts & Diamonds",
-                "TULIKILPI (Fire Shield): The next wizard who plays a Jack against you takes 1 fire damage and their guess is deflected. The shield is then consumed. BUBBLE SHIELD: For the rest of the game you can never be chosen as the target of black magic. HOVIN TURVA (Court Ward): Face-card spells (J, Q, K) cannot target you until the start of your next turn; Fireballs still can. A ward you already have cannot be stacked.",
+                "TULIKILPI: deflects the next Jack aimed at you; its caster takes 1 HP. BUBBLE SHIELD: immune to black magic for the round. HOVIN TURVA: immune to J/Q/K spells until your next turn.",
             ),
             (
-                "Pip Sums & the Joker",
-                "A literal 3–7 contributes its printed value. A Joker substituting for the second card counts as a 3 for the pip sum, keeping Pikkupaha and Veijariheitto affordable. Example: 7 of Clubs + Joker is a black pair worth 10 pip-sum damage. Kirottu Fireball always costs its caster exactly 1 fire damage.",
+                "Pip-Sum Self-Damage",
+                "3–7 cards use their printed value; a Joker counts as 3. Pip sum 6–8 costs 1 HP, 9–11 costs 2 HP, 12–13 costs 3 HP. Kirottu Fireball always costs 1 HP.",
             ),
             (
                 "Targets & Wards",
-                "Black magic cannot target a wizard behind an 8 ward or a permanent Bubble Shield. Hovin turva does NOT protect against black magic — it stops only face-card spells. Kirottu Fireball and Veijariheitto require two different valid targets; Pikkupaha requires one. If there are not enough valid targets, that spell cannot be chosen. For Kirottu Fireball, each Fireball resolves separately, even if the caster is knocked out by self-damage or by the first target's Wastapallo.",
+                "Black magic ignores Court Ward but is blocked by 8 and Bubble Shield. Kirottu and Veijariheitto need two different valid targets; Pikkupaha needs one.",
             ),
             (
                 "Self-Damage Timing",
-                "For Pikkupaha and Veijariheitto, the caster pays the pip-sum damage first, then the effect still resolves — a spell already paid for finishes even if its caster collapses. All living wizards present still resolve their part. The game then checks for a sole survivor or another end condition once the whole action is complete.",
+                "Pay the self-damage first. A spell already paid for still resolves if its caster falls. Check whether the round has ended only after the whole action finishes.",
             ),
         ],
     },
@@ -133,28 +133,28 @@ pub const RULES: &[RulePage] = &[
         title: "The Joker & Pata Q",
         sections: &[
             (
-                "When the Joker Awakens",
-                "A Joker may always be used as the substitute partner for a 3–7 card in pair magic. To play a Joker on its own as a copied spell, either (a) at least two physical Aces are currently in the discard pile, or (b) your other hand card is Pata Q. Wastapallo can return Aces to the deck and temporarily make the Joker dormant again.",
+                "When the Joker Wakes",
+                "A Joker can always pair with a 3–7. It can copy a spell only if two physical Aces are in the discard pile, or your other hand card is Pata Q.",
             ),
             (
                 "Any Spell",
-                "When played alone, a Joker copies the spell of a 2, 8, 10, J, Q, K or A: secret comparison, Octet Ward, draw two and return two, a guess (with its own guess), a peek, a hand swap, or a Fireball. It cannot copy a 9 (no spell) and cannot perform pair magic without a 3–7 partner. A copied 10 or J works exactly like the real card, including Pata Q's special guess and 10's danger.",
+                "Copy 2, 8, 10, J, Q, K or A. A copied 10 returns two cards; a copied J uses the normal guess. It cannot copy 9 or join pair magic without a 3–7.",
             ),
             (
                 "The Master's Defences",
-                "A Joker cannot be beaten in a 2 comparison — if either compared hand holds a Joker, neither wizard drops. At the final showdown a Joker is worth 14: it beats every King and lower card but loses to Pata Q. A Joker is worth \"any card\", so it can never dodge a Jack's guess — any legal guess catches it.",
+                "A Joker cannot lose a 2 comparison. Final value 14: beats every King or lower, loses to Pata Q. In a Jack guess it must be guessed specifically as Joker.",
             ),
             (
                 "Pata Q & the Joker",
-                "Holding Pata Q alongside the Joker unlocks the Joker's copied spell. Play the Joker to keep Pata Q safely in hand; playing Pata Q still eliminates you. A Joker played or discarded as a Joker counts as a Joker in the discard pile, never as an Ace, even if it copied an Ace. Wastapallo returns physical Aces only.",
+                "Holding Pata Q unlocks the Joker's copied spell. A Joker is discarded as a Joker, never as an Ace. Wastapallo returns physical Aces only.",
             ),
             (
-                "Wastapallo · Counter-Fireball",
-                "When the recipient of a Fireball gives up an Ace or a Joker, Wastapallo erupts: the attacker takes 2 fire damage and drops out of the ritual. Every physical Ace currently in the discard pile — including the reflected Ace or an Ace discarded from the attacker's hand — is shuffled back into the deck. The target then draws a replacement. A reflected Joker stays in the discard pile.",
+                "Wastapallo · Counter",
+                "Ace or Joker given up to a Fireball: the attacker takes 2 HP and is out. All discarded physical Aces shuffle back into the deck. The target redraws. A reflected Joker stays discarded.",
             ),
             (
-                "Ritual Completion",
-                "One way for the game to end is when all four physical Aces and both Jokers are in the discard pile at the same time. Wastapallo can undo this by pulling Aces back into the deck. After any action, the game checks in order: everyone fallen, sole survivor, empty deck, complete ritual. The showdown rules stay the same: highest surviving hand card wins, ties are victories.",
+                "Round Completion",
+                "A round also ends when all four Aces and both Jokers sit in the discard pile. Wastapallo can undo this. Check order: everyone fallen, sole survivor, empty deck, complete ritual.",
             ),
         ],
     },
@@ -163,32 +163,31 @@ pub const RULES: &[RulePage] = &[
         title: "Fireballs, Guess & Timing",
         sections: &[
             (
-                "Fireball vs. 2–10 or 8",
-                "The target gives up their card, takes 1 fire damage, then draws a replacement. Example: a Fireball hitting a 7 costs the target 7 of their fiery HP. If the damage knocks them to 0 HP they collapse; no replacement is drawn.",
+                "vs. 2–10 or 8",
+                "Target discards, takes 1 HP, then redraws if alive. Always just 1 HP, whatever the card's pips.",
             ),
             (
-                "Fireball vs. J · Narrin kosto",
-                "The target takes 1 fire damage, then may guess the attacker's remaining hand card. The target may decline; the guess follows normal Jack rules — no Jack guess, Pata Q separate, any guess catches a Joker. A correct guess eliminates the attacker. The target then draws a replacement.",
+                "vs. J · Narrin kosto",
+                "Target takes 1 HP, then may guess the attacker's remaining hand. Normal Jack guess rules apply. Target redraws afterward.",
             ),
             (
-                "Fireball vs. Q · Kuningattaren katse",
-                "The target takes 1 fire damage and secretly looks at the attacker's remaining hand. In this game the card is shown to you and noted on the attacker's panel. Then the target draws a replacement.",
+                "vs. Q · Kuningattaren katse",
+                "Target takes 1 HP, secretly views the attacker's remaining hand, then redraws.",
             ),
             (
-                "Fireball vs. K or Pata Q",
-                "K · Kruunun kilpi: the target takes 1 damage; the attacker hands their own remaining hand card to the target and draws a fresh one. Pata Q · Musta surma: the target takes 2 damage and is immediately out of the ritual, regardless of remaining HP.",
+                "vs. K or Pata Q",
+                "K (Kruunun kilpi): target takes 1 HP; attacker hands over their remaining card and redraws. Pata Q (Musta surma): target takes 2 HP and is out.",
             ),
             (
-                "Fireball vs. A or Joker · Wastapallo",
-                "The attacker takes 2 fire damage and is knocked out of the ritual. All physical Aces in the discard pile are shuffled back into the deck. The target then draws a replacement.",
+                "vs. A or Joker · Wastapallo",
+                "Attacker takes 2 HP and is out. All discarded physical Aces return to the deck. Target redraws.",
             ),
             (
-                "General Timing & Edge Rulings",
-                "Damage is applied before the follow-up of a 2–10/J/Q/K Fireball response: if it knocks the target to 0 HP, the revenge guess, gaze or card gift does not happen. A wrong guess never reveals the card. A Joker counts as any guessed value. A spell with no legal target cannot be played; if you have no safe legal play, a PASS button appears. Playing Pata Q asks for confirmation first. Old round-wards (8, Hovin turva) expire at the start of your own next turn; Tulikilpi waits until triggered; Bubble Shield lasts the whole game.",
+                "Timing & Edge Cases",
+                "Damage applies before any follow-up. A wrong guess never reveals the card. No legal targets means no spell. No safe play shows PASS. 8 and Court Ward expire at your next turn; Bubble Shield lasts the round.",
             ),
         ],
     },
 ];
 
-/// Short rules text used in hover-like info and README generation if needed.
 pub const RULES_PAGE_COUNT: usize = RULES.len();

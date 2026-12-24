@@ -3,6 +3,7 @@ mod ai;
 mod devshot;
 mod game;
 mod overlays;
+mod presentation;
 mod rules;
 mod ui;
 
@@ -40,7 +41,7 @@ fn main() {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "VELEHO 2.0 — Arcane Card Ritual".into(),
-                        resolution: WindowResolution::new(1440.0, 900.0),
+                        resolution: WindowResolution::new(1440, 900),
                         resizable: true,
                         // On the web, render into the canvas defined by web/index.html.
                         canvas: Some("#veleho-canvas".into()),
@@ -52,16 +53,24 @@ fn main() {
         )
         .insert_resource(UiScale(1.0))
         .init_resource::<ui::UiState>()
+        .add_observer(ui::on_button_activate)
         .add_systems(Startup, ui::setup)
         .add_systems(
             Update,
             (
                 ui::update_ui_scale,
                 ui::handle_escape,
-                ui::handle_actions,
+                presentation::play_sfx_system,
                 ui::ai_timer_system,
+                presentation::presentation_system,
+                presentation::animate_hp_system,
+                presentation::spawn_fx_system,
+                presentation::update_toasts_system,
+                presentation::update_fx_system,
+                presentation::update_fx_fade_system,
                 ui::rebuild_ui,
                 ui::hover_buttons,
+                presentation::animate_pulse_dots,
                 ui::animate_thinking,
             )
                 .chain(),
