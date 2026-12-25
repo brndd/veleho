@@ -2515,7 +2515,7 @@ mod tests {
                 "JACK'S SHAKEDOWN",
             ),
             (
-                "You play Queen's Mercy (Queen of Hearts) and restore 3 HP; every rival restores 1 HP. (10/10 HP)",
+                "You play Queen's Mercy (Queen of Hearts) and restore 5 HP; every rival restores 1 HP. (10/10 HP)",
                 "QUEEN'S MERCY",
             ),
             (

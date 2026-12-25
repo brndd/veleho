@@ -26,7 +26,7 @@ pub const COMMAND_DAMAGE: i32 = 2;
 pub const HEX_BONUS: i32 = 1;
 pub const VOW_HEAL: i32 = 2;
 pub const VOW_WARD: i32 = 2;
-pub const MERCY_HEAL: i32 = 3;
+pub const MERCY_HEAL: i32 = 5;
 pub const MERCY_RIVAL_HEAL: i32 = 1;
 pub const WINDFALL_DRAW: usize = 2;
 pub const STANDARD_DAMAGE: i32 = 1;
@@ -510,7 +510,7 @@ impl CourtCard {
             CourtCard::QueenOfSpades => "Cursed trump",
             CourtCard::KingOfSpades => "Damage curse",
             CourtCard::JackOfHearts => "Heal 2 + 2 Ward",
-            CourtCard::QueenOfHearts => "Heal 3 + 1 each",
+            CourtCard::QueenOfHearts => "Heal 5 + 1 each",
             CourtCard::KingOfHearts => "Secret swap",
             CourtCard::JackOfDiamonds => "Draw 2 cards",
             CourtCard::QueenOfDiamonds => "Full hand peek",
@@ -537,7 +537,7 @@ impl CourtCard {
                 "Restore 2 HP and gain 2 Ward. A steady swing that blunts the next attack."
             }
             CourtCard::QueenOfHearts => {
-                "Restore 3 HP to yourself. Every living rival also restores 1 HP."
+                "Restore 5 HP to yourself. Every living rival also restores 1 HP."
             }
             CourtCard::KingOfHearts => {
                 "You and the target each secretly give one card, then swap. A safe way to pass Cursed Queen — if they do not pass it back."
@@ -5252,7 +5252,7 @@ mod tests {
         assert_eq!(g.players[HUMAN].hand.len(), 3, "kept 4♣ + 2 drawn");
         assert!(g.discard.contains(&c("JD")), "Windfall itself is in the discard pile");
 
-        // Q♥ Queen's Mercy: self +3, every living rival +1, capped at 10.
+        // Q♥ Queen's Mercy: self +5, every living rival +1, capped at 10.
         let mut g = table();
         deal(
             &mut g,
@@ -5264,7 +5264,7 @@ mod tests {
         g.players[3].alive = false;
         g.players[3].hp = 4;
         g.play_court(HUMAN, 0, None, None);
-        assert_eq!(g.players[HUMAN].hp, 7);
+        assert_eq!(g.players[HUMAN].hp, 9, "restores 5 HP");
         assert_eq!(g.players[1].hp, 9);
         assert_eq!(g.players[2].hp, 10, "rival healing caps at 10");
         assert_eq!(g.players[3].hp, 4, "dead rivals are not healed");

@@ -79,7 +79,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Hearts: Mercy & Gifts",
-                "Jack's Vow: restore 2 HP and gain 2 Ward. Queen's Mercy: restore 3 HP; every living rival restores 1 HP. King's Gift: both secretly give one card, then swap.",
+                "Jack's Vow: restore 2 HP and gain 2 Ward. Queen's Mercy: restore 5 HP; every living rival restores 1 HP. King's Gift: both secretly give one card, then swap.",
             ),
             (
                 "Diamonds: Fortune & Sight",

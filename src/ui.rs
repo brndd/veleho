@@ -872,7 +872,7 @@ pub fn copy_blurb(copy: CopySpell) -> &'static str {
 pub fn court_action_label(court: CourtCard) -> &'static str {
     match court {
         CourtCard::JackOfHearts => "INVOKE JACK'S VOW · HEAL 2 + 2 WARD",
-        CourtCard::QueenOfHearts => "CALL QUEEN'S MERCY · HEAL 3 + 1 EACH",
+        CourtCard::QueenOfHearts => "CALL QUEEN'S MERCY · HEAL 5 + 1 EACH",
         CourtCard::JackOfDiamonds => "CAST JACK'S WINDFALL · DRAW 2",
         CourtCard::KingOfClubs => "RAISE KING'S STANDARD · RALLY",
         _ => "PLAY COURT CARD",
@@ -883,7 +883,7 @@ pub fn court_action_label(court: CourtCard) -> &'static str {
 pub fn court_action_hint(court: CourtCard) -> &'static str {
     match court {
         CourtCard::JackOfHearts => "Restore 2 HP and gain 2 Ward.",
-        CourtCard::QueenOfHearts => "Every living rival also restores 1 HP.",
+        CourtCard::QueenOfHearts => "You restore 5 HP; every living rival restores 1 HP.",
         CourtCard::JackOfDiamonds => "Draw 2 cards; the deck may rise in stakes.",
         CourtCard::KingOfClubs => "1 fire damage to each rival; gain 1 Ward for each struck.",
         _ => "",
