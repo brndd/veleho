@@ -136,6 +136,61 @@
     #veleho-loading.error p { color: #ff9c88; font-style: normal; white-space: pre-wrap; }
     @keyframes sweep { from { background-position: 200% 0; } to { background-position: -200% 0; } }
   </style>
+  <script>
+    // Mobile browsers create the game's Web Audio context before the first
+    // touch, so it can start suspended, and they suspend it again when the app
+    // is backgrounded. Bevy/cpal only resume at creation, so resume every
+    // context we create on the next user gesture and when returning to the app.
+    // This must run before the wasm module loads because its generated JS
+    // captures `AudioContext` at module-evaluation time.
+    (() => {
+      const NativeAudioContext = window.AudioContext || window.webkitAudioContext;
+      if (!NativeAudioContext) return;
+      const contexts = [];
+      const unlockAudio = () => {
+        for (const ctx of contexts) {
+          if (ctx.state === 'running') continue;
+          try {
+            const pending = ctx.resume();
+            if (pending && typeof pending.catch === 'function') {
+              pending.catch(() => {});
+            }
+          } catch (_) {}
+        }
+      };
+      const TrackedAudioContext = function (...args) {
+        const ctx = new NativeAudioContext(...args);
+        contexts.push(ctx);
+        return ctx;
+      };
+      TrackedAudioContext.prototype = NativeAudioContext.prototype;
+      try {
+        Object.setPrototypeOf(TrackedAudioContext, NativeAudioContext);
+        window.AudioContext = TrackedAudioContext;
+        if (window.webkitAudioContext) {
+          window.webkitAudioContext = TrackedAudioContext;
+        }
+      } catch (_) {
+        return;
+      }
+      for (const eventName of [
+        'pointerdown',
+        'pointerup',
+        'touchstart',
+        'touchend',
+        'mousedown',
+        'keydown',
+        'click',
+      ]) {
+        window.addEventListener(eventName, unlockAudio, { capture: true, passive: true });
+      }
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) unlockAudio();
+      });
+      window.addEventListener('pageshow', unlockAudio);
+      window.addEventListener('focus', unlockAudio);
+    })();
+  </script>
 </head>
 <body>
   <div id="veleho-shell">
