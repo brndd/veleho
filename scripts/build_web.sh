@@ -24,6 +24,7 @@ mkdir -p dist
 wasm-bindgen --target web --out-dir dist --out-name veleho "$TARGET_DIR/veleho.wasm"
 cp -r assets dist/assets
 cp web/index.html dist/index.html
+cp web/manifest.webmanifest dist/manifest.webmanifest
 touch dist/.nojekyll
 
 if command -v wasm-opt >/dev/null 2>&1; then

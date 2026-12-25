@@ -31,11 +31,11 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Stay Alive",
-                "Damage lowers HP; at 0 HP you are out. Ward absorbs damage, healing restores HP, Fire Shield turns a hit back, and Court Ward blocks targeted cards. Cursed Queen is a lethal hot potato.",
+                "Damage lowers HP; at 0 HP you are out. Ward absorbs damage, healing restores HP, Fire Shield turns a hit back, and Court Ward blocks targeted cards. Discarding Cursed Queen from your hand eliminates you.",
             ),
             (
                 "Rising Stakes",
-                "When the deck empties, the discard pile is reshuffled and the stakes rise: all card damage to rivals increases by 1. The top bar tracks the stakes, deck and Cursed Queen. Details follow on the next pages.",
+                "When the deck empties, the discard pile is reshuffled and the stakes rise: all card damage to rivals increases by 1. Details follow on the next pages.",
             ),
         ],
     },
@@ -45,7 +45,7 @@ pub const RULES: &[RulePage] = &[
         sections: &[
             (
                 "A · Fireball",
-                "Deal 2 fire damage to any rival. An Ace is also the weakest card to wager in a duel.",
+                "Deal 2 fire damage to any rival.",
             ),
             (
                 "2 · Duel",
@@ -65,7 +65,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "10 · Reclaim",
-                "Draw 2 cards, then put 1 card from your hand on the bottom of the deck. A safe place to bury Cursed Queen, and your hand grows by one.",
+                "Draw 2 cards, then put 1 card from your hand on the bottom of the deck.",
             ),
         ],
     },
@@ -75,7 +75,7 @@ pub const RULES: &[RulePage] = &[
         sections: &[
             (
                 "Spades: Secrets & Curses",
-                "Jack's Guess: name a rank; hit = discard it + 2 damage, miss = 1 damage to you. Cursed Queen: unplayable 15; if discarded from your hand you are eliminated. King's Hex: a rival takes +1 damage per hit until the end of your next turn.",
+                "Jack's Guess: name any rank (including Jack); hit = discard it + 2 damage, miss = no effect. Cursed Queen: unplayable 15; if discarded from your hand you are eliminated. King's Hex: a rival takes +1 damage per hit until the end of your next turn.",
             ),
             (
                 "Hearts: Mercy & Gifts",
@@ -125,7 +125,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Hex, Command & Cursed Queen",
-                "King's Hex adds +1 to every damage event on its target; a hit prevented by Fire Shield is not amplified. A refused Queen's Command deals 2 card damage (Rising Stakes, Fire Shield and Hex apply). A Cursed Queen forced out by Guess, Lesser Evil, Shakedown or Command eliminates its holder; gifting, ransoming, stealing or bottoming it is safe.",
+                "King's Hex adds +1 to every damage event on its target; a hit prevented by Fire Shield is not amplified. A refused Queen's Command deals 2 card damage (Rising Stakes, Fire Shield and Hex apply). A Cursed Queen forced out by Guess, Lesser Evil, Shakedown or Command eliminates its holder; gifting, ransoming, stealing or bottoming it does not eliminate its holder.",
             ),
         ],
     },

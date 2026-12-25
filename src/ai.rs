@@ -216,8 +216,7 @@ impl Game {
     }
 
     /// Positive "badness" of `pid` taking `amount` damage from their own
-    /// card, a failed guess or another non-reflectable source. Ward soaks
-    /// first.
+    /// card or another non-reflectable source. Ward soaks first.
     fn self_harm_cost(&self, pid: usize, amount: i32) -> f32 {
         if amount <= 0 {
             return 0.0;
@@ -546,7 +545,6 @@ impl Game {
 
     /// Best guess against `target` and its expected value for `guesser`.
     pub(crate) fn ai_best_guess(&self, guesser: usize, target: usize) -> (Guess, f32) {
-        let miss_cost = self.self_harm_cost(guesser, JACK_MISS_DAMAGE);
         let mut best = (Guess::Ace, f32::MIN);
         for g in Guess::ALL {
             let p = self.guess_hit_chance(guesser, target, g);
@@ -561,13 +559,14 @@ impl Game {
                     Guess::Two => 38.0,
                     Guess::King => 56.0,
                     Guess::Queen => 52.0,
+                    Guess::Jack => 40.0,
                     Guess::Nine | Guess::Eight => 34.0,
                     Guess::Seven | Guess::Six | Guess::Five | Guess::Four | Guess::Three => 20.0,
                     Guess::CursedQueen => 0.0,
                 };
                 self.damage_payoff(guesser, target, self.card_damage(JACK_HIT_DAMAGE)) + strip + 6.0
             };
-            let ev = p * hit_pay - (1.0 - p) * miss_cost;
+            let ev = p * hit_pay;
             // A sliver of preference for more likely hits breaks ties sanely.
             let key = ev + p * 0.01;
             if key > best.1 {

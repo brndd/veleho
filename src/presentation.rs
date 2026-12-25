@@ -16,6 +16,7 @@ use bevy::picking::Pickable;
 use bevy::prelude::*;
 
 use crate::game::*;
+use crate::layout::{LayoutMetrics, ToastLayout};
 use crate::ui::*;
 
 /// Global presentation tempo. Raising this lengthens every beat and keeps
@@ -760,11 +761,6 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
         tone = BeatTone::Arcane;
         cue = SfxCue::Peek;
         hold = 0.95;
-    } else if text.contains("Fool's Revenge") && text.contains("fire damage") {
-        kicker = "FOOL'S REVENGE".into();
-        tone = BeatTone::Damage;
-        cue = SfxCue::Damage;
-        hold = 0.85;
     } else if text.contains("fire damage") {
         let heavy = visual.damage.iter().any(|(_, d)| -*d >= 3);
         kicker = if text.contains("Fire Shield") {
@@ -1012,37 +1008,10 @@ pub struct FxFade {
     pub one_shot: bool,
 }
 
-/// Anchor points (in 1600x1000 board coordinates) for each wizard.
-pub fn anchor(pid: usize) -> Vec2 {
-    match pid {
-        0 => Vec2::new(248.0, 760.0),
-        1 => Vec2::new(98.0, 310.0),
-        2 => Vec2::new(702.0, 186.0),
-        _ => Vec2::new(98.0, 538.0),
-    }
+/// Anchor points (in virtual board coordinates) for each wizard.
+pub fn anchor(layout: &LayoutMetrics, pid: usize) -> Vec2 {
+    layout.wizard_anchor(pid)
 }
-
-/// Centre of each wizard's hand, where a played card's spell is launched from.
-fn cast_origin(pid: usize) -> Vec2 {
-    match pid {
-        0 => Vec2::new(738.0, 834.0), // centre of the human hand fan
-        1 => Vec2::new(374.0, 326.0), // Morvan's mini hand
-        2 => Vec2::new(902.0, 190.0), // Selene's mini hand
-        _ => Vec2::new(374.0, 554.0), // Azrael's mini hand
-    }
-}
-
-/// Top-left corner of the flying card, starting near the actor's hand area.
-fn card_origin(pid: usize) -> Vec2 {
-    match pid {
-        0 => Vec2::new(690.0, 770.0),
-        1 => Vec2::new(300.0, 288.0),
-        2 => Vec2::new(902.0, 174.0),
-        _ => Vec2::new(300.0, 516.0),
-    }
-}
-
-const DISCARD_POS: Vec2 = Vec2::new(972.0, 392.0);
 
 /// Flight time for a projectile family. Damage spells take a beat longer so
 /// the impact lands just before the following damage beat; self-cast effects
@@ -1359,7 +1328,7 @@ fn render_beat_fx(
 
     // Every card that affects players throws a colour-coded projectile from
     // the caster's hand to each affected wizard (including the caster for
-    // self-cast wards, heals, draws, costs and backfiring guesses).
+    // self-cast wards, heals, draws and costs).
     for (i, shot) in visual.projectiles.iter().enumerate() {
         ui.pending_fx.push(FxRequest::Projectile {
             delay: base_delay + 0.05 + i as f32 * 0.06,
@@ -1558,20 +1527,14 @@ fn base_fx_bundle(kind: FxKind, delay: f32, life: f32) -> impl Bundle {
 // Scrolling toast feed (vertical cards floating in a dedicated right-side area, newest at the bottom)
 // ===========================================================================
 
-pub const TOAST_MAX: usize = 4;
-pub const TOAST_W: f32 = 428.0;
-pub const TOAST_H: f32 = 120.0;
-pub const TOAST_GAP: f32 = 10.0;
-pub const TOAST_LEFT: f32 = 1152.0;
-pub const TOAST_TOP: f32 = 160.0;
 /// How long each toast remains fully readable before fading out on its own.
 pub const TOAST_TTL: f32 = 8.5;
 const TOAST_IN: f32 = 0.30;
 const TOAST_OUT: f32 = 0.45;
-const TOAST_SLIDE: f32 = 96.0;
+const TOAST_SLIDE: f32 = 84.0;
 
-fn toast_row_y(row: usize) -> f32 {
-    TOAST_TOP + row as f32 * (TOAST_H + TOAST_GAP)
+fn toast_row_y(tl: &ToastLayout, row: usize) -> f32 {
+    tl.top + row as f32 * (tl.height + tl.gap)
 }
 
 /// A floating toast card in the scrolling feed. Cards are ordered by `seq`,
@@ -1605,14 +1568,20 @@ fn spawn_toast(
     text: &str,
     tone: BeatTone,
     f: &Fonts,
+    layout: &LayoutMetrics,
     seq: u64,
 ) {
+    let tl = layout.toast_layout();
+    let compact = layout.is_compact();
     let bg = tone.bg().with_alpha(1.0);
     let border = tone.border();
     let accent = tone.accent();
-    // New toasts enter from just below the bottom row and slide up into it.
-    let start_y = toast_row_y(TOAST_MAX) + 8.0;
-    let text_w = TOAST_W - 36.0;
+    let start_y = toast_row_y(&tl, tl.max_visible) + 8.0;
+    let pad_x = if compact { 12.0 } else { 15.0 };
+    let text_w = (tl.width - pad_x * 2.0 - 4.0).max(160.0);
+    let kicker_fs = if compact { 8.4 } else { 9.6 };
+    let body_fs = if compact { 11.4 } else { 13.0 };
+    let body_max_h = (tl.height - if compact { 26.0 } else { 32.0 }).max(32.0);
     fx.spawn((
         ToastCard {
             seq,
@@ -1627,17 +1596,17 @@ fn spawn_toast(
         },
         Node {
             position_type: PositionType::Absolute,
-            left: Val::Px(TOAST_LEFT),
+            left: Val::Px(tl.left),
             top: Val::Px(start_y),
-            width: Val::Px(TOAST_W),
-            height: Val::Px(TOAST_H),
+            width: Val::Px(tl.width),
+            height: Val::Px(tl.height),
             flex_direction: FlexDirection::Column,
             justify_content: JustifyContent::Center,
             align_items: AlignItems::FlexStart,
-            row_gap: Val::Px(2.0),
-            padding: UiRect::px(16.0, 16.0, 7.0, 9.0),
+            row_gap: Val::Px(if compact { 1.0 } else { 2.0 }),
+            padding: UiRect::px(pad_x, pad_x, if compact { 5.0 } else { 7.0 }, if compact { 5.0 } else { 8.0 }),
             border: UiRect::all(Val::Px(2.0)),
-            border_radius: BorderRadius::all(Val::Px(14.0)),
+            border_radius: BorderRadius::all(Val::Px(if compact { 11.0 } else { 13.0 })),
             overflow: Overflow::clip(),
             ..default()
         },
@@ -1651,7 +1620,7 @@ fn spawn_toast(
             Text::new(truncate_chars(kicker, 44).to_uppercase()),
             TextFont {
                 font: f.heading_black.clone().into(),
-                font_size: FontSize::Px(readable_size(9.8)),
+                font_size: FontSize::Px(readable_size(kicker_fs)),
                 ..default()
             },
             TextColor(accent.with_alpha(0.0)),
@@ -1662,7 +1631,7 @@ fn spawn_toast(
             TextLayout::default(),
             Node {
                 width: Val::Px(text_w),
-                max_height: Val::Px(20.0),
+                max_height: Val::Px(18.0),
                 overflow: Overflow::clip(),
                 flex_shrink: 0.0,
                 ..default()
@@ -1674,7 +1643,7 @@ fn spawn_toast(
             Text::new(text),
             TextFont {
                 font: f.body_semibold.clone().into(),
-                font_size: FontSize::Px(readable_size(13.8)),
+                font_size: FontSize::Px(readable_size(body_fs)),
                 ..default()
             },
             TextColor(BONE.with_alpha(0.0)),
@@ -1685,7 +1654,7 @@ fn spawn_toast(
             TextLayout::default(),
             Node {
                 width: Val::Px(text_w),
-                max_height: Val::Px(82.0),
+                max_height: Val::Px(body_max_h),
                 overflow: Overflow::clip(),
                 flex_shrink: 0.0,
                 ..default()
@@ -1703,6 +1672,7 @@ fn spawn_toast(
 #[allow(clippy::type_complexity)]
 pub fn update_toasts_system(
     time: Res<Time>,
+    layout: Res<LayoutMetrics>,
     mut commands: Commands,
     mut cards: Query<(
         Entity,
@@ -1716,6 +1686,7 @@ pub fn update_toasts_system(
     mut texts: Query<(&ToastText, &mut TextColor)>,
 ) {
     let dt = time.delta_secs();
+    let tl = layout.toast_layout();
     struct Info {
         entity: Entity,
         seq: u64,
@@ -1747,9 +1718,9 @@ pub fn update_toasts_system(
     }
     infos.sort_by_key(|i| i.seq);
 
-    // Keep only the newest four active cards; oldest ones start exiting.
+    // Keep only the newest active cards allowed by the current layout.
     let active_count = infos.iter().filter(|i| !i.exiting).count();
-    let mut excess = active_count.saturating_sub(TOAST_MAX);
+    let mut excess = active_count.saturating_sub(tl.max_visible);
     for info in infos.iter_mut() {
         if info.exiting {
             continue;
@@ -1765,18 +1736,17 @@ pub fn update_toasts_system(
         }
     }
 
-    // Newest at the bottom: the newest active toast always occupies the
-    // bottom row, older ones stack upward from it.
+    // Newest at the bottom: older ones stack upward from it.
     let active: Vec<Entity> = infos
         .iter()
         .filter(|i| !i.exiting)
         .map(|i| i.entity)
-        .collect(); // infos is sorted oldest -> newest
+        .collect();
     let n = active.len();
     let mut target_y: HashMap<Entity, f32> = HashMap::new();
     for (rank, &entity) in active.iter().enumerate() {
-        let row = TOAST_MAX.saturating_sub(n) + rank;
-        target_y.insert(entity, toast_row_y(row));
+        let row = tl.max_visible.saturating_sub(n) + rank;
+        target_y.insert(entity, toast_row_y(&tl, row));
     }
 
     for info in &infos {
@@ -1790,7 +1760,6 @@ pub fn update_toasts_system(
             let p = (card.exit_age / TOAST_OUT).clamp(0.0, 1.0);
             let e = p * p * p;
             let from = card.exit_from.unwrap_or(card.cur_y);
-            // Pushed off the top of the feed.
             (1.0 - p, from - TOAST_SLIDE * 0.95 * e)
         } else {
             let ty = target_y.get(&entity).copied().unwrap_or(card.cur_y);
@@ -1801,8 +1770,10 @@ pub fn update_toasts_system(
             (alpha, card.cur_y)
         };
         card.cur_y = y;
-        node.left = Val::Px(TOAST_LEFT);
+        node.left = Val::Px(tl.left);
         node.top = Val::Px(y);
+        node.width = Val::Px(tl.width);
+        node.height = Val::Px(tl.height);
         *vis = Visibility::Inherited;
         bg.0 = card.bg.with_alpha(card.bg.alpha() * alpha);
         border.set_all(card.border.with_alpha(card.border.alpha() * alpha));
@@ -1824,6 +1795,7 @@ pub fn spawn_fx_system(
     mut ui: ResMut<UiState>,
     fonts: Option<Res<Fonts>>,
     art: Option<Res<Art>>,
+    layout: Res<LayoutMetrics>,
     layer_q: Query<Entity, With<FxLayer>>,
     mut toast_seq: Local<u64>,
 ) {
@@ -1858,15 +1830,22 @@ pub fn spawn_fx_system(
             {
                 let seq = *toast_seq;
                 *toast_seq += 1;
-                spawn_toast(fx, delay, &kicker, &text, tone, &fonts, seq);
+                spawn_toast(fx, delay, &kicker, &text, tone, &fonts, &layout, seq);
             } else {
-                spawn_one_fx(fx, req, &fonts, &art);
+                spawn_one_fx(fx, req, &fonts, &art, &layout);
             }
         }
     });
 }
 
-fn spawn_one_fx(fx: &mut ChildSpawnerCommands, req: FxRequest, f: &Fonts, art: &Art) {
+fn spawn_one_fx(
+    fx: &mut ChildSpawnerCommands,
+    req: FxRequest,
+    f: &Fonts,
+    art: &Art,
+    layout: &LayoutMetrics,
+) {
+    let s = layout.fx_scale();
     match req {
         FxRequest::Toast { .. } => {}
         FxRequest::Popup {
@@ -1878,31 +1857,38 @@ fn spawn_one_fx(fx: &mut ChildSpawnerCommands, req: FxRequest, f: &Fonts, art: &
             tone,
             style,
         } => {
-            let (top, width) = (10.0, 700.0);
+            let (left, top, width) = layout.banner_rect();
+            let compact = layout.is_compact();
             let node = Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px((1600.0 - width) * 0.5),
+                left: Val::Px(left),
                 top: Val::Px(top),
                 width: Val::Px(width),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
                 row_gap: Val::Px(1.0),
-                padding: UiRect::px(26.0, 26.0, 11.0, 13.0),
-                border: UiRect::all(Val::Px(2.4)),
-                border_radius: BorderRadius::all(Val::Px(22.0)),
+                padding: UiRect::px(
+                    if compact { 16.0 } else { 26.0 },
+                    if compact { 16.0 } else { 26.0 },
+                    if compact { 7.0 } else { 11.0 },
+                    if compact { 8.0 } else { 13.0 },
+                ),
+                border: UiRect::all(Val::Px(2.2)),
+                border_radius: BorderRadius::all(Val::Px(if compact { 15.0 } else { 22.0 })),
                 ..default()
             };
-            // Banners sit over the busy title/tracker strip, so keep their
-            // backdrop fully opaque; otherwise linear-space blending lets the
-            // large title ghost through.
             let bg = tone.bg().with_alpha(1.0);
             let border = tone.accent();
             let fade_in = 0.24;
             let fade_out = 0.32;
-            let (kicker_size, text_size, sub_size) = (12.2, 31.0, 16.5);
+            let (kicker_size, text_size, sub_size) = if compact {
+                (9.6, 22.0, 12.8)
+            } else {
+                (12.2, 31.0, 16.5)
+            };
             let _ = style;
-            let content_width = width - 56.0;
+            let content_width = (width - if compact { 36.0 } else { 56.0 }).max(200.0);
             fx.spawn((
                 node,
                 base_fx_bundle(FxKind::Popup { bg, border }, delay, life),
@@ -1974,14 +1960,14 @@ fn spawn_one_fx(fx: &mut ChildSpawnerCommands, req: FxRequest, f: &Fonts, art: &
             big,
             life,
         } => {
-            let a = anchor(pid);
-            let size = if big { 40.0 } else { 33.0 };
-            let width = 380.0;
+            let a = anchor(layout, pid);
+            let size = (if big { 40.0 } else { 33.0 }) * s;
+            let width = 340.0 * s;
             fx.spawn((
                 Node {
                     position_type: PositionType::Absolute,
                     left: Val::Px(a.x - width * 0.5),
-                    top: Val::Px(a.y - 18.0),
+                    top: Val::Px(a.y - 18.0 * s),
                     width: Val::Px(width),
                     justify_content: JustifyContent::Center,
                     ..default()
@@ -2006,16 +1992,18 @@ fn spawn_one_fx(fx: &mut ChildSpawnerCommands, req: FxRequest, f: &Fonts, art: &
             card_id,
             actor,
         } => {
-            let from = card_origin(actor);
-            let to = DISCARD_POS;
+            let from = layout.card_origin(actor);
+            let to = layout.discard_pos();
             let color = Color::WHITE;
+            let cw = 110.0 * s;
+            let ch = cw * 1.4;
             fx.spawn((
                 Node {
                     position_type: PositionType::Absolute,
                     left: Val::Px(to.x),
                     top: Val::Px(to.y),
-                    width: Val::Px(116.0),
-                    height: Val::Px(162.0),
+                    width: Val::Px(cw),
+                    height: Val::Px(ch),
                     border: UiRect::all(Val::Px(2.0)),
                     border_radius: BorderRadius::all(Val::Px(9.0)),
                     overflow: Overflow::clip(),
@@ -2045,9 +2033,10 @@ fn spawn_one_fx(fx: &mut ChildSpawnerCommands, req: FxRequest, f: &Fonts, art: &
             duration,
             kind,
         } => {
-            let a = cast_origin(from);
-            let b = anchor(to);
-            let (_, _, size) = projectile_palette(kind);
+            let a = layout.cast_origin(from);
+            let b = anchor(layout, to);
+            let (_, _, raw_size) = projectile_palette(kind);
+            let size = raw_size * s;
             fx.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -2077,7 +2066,7 @@ fn spawn_one_fx(fx: &mut ChildSpawnerCommands, req: FxRequest, f: &Fonts, art: &
             color,
             radius,
         } => {
-            let c = anchor(pid);
+            let c = anchor(layout, pid);
             fx.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -2093,7 +2082,7 @@ fn spawn_one_fx(fx: &mut ChildSpawnerCommands, req: FxRequest, f: &Fonts, art: &
                     FxKind::Ring {
                         center: c,
                         color,
-                        max_radius: radius,
+                        max_radius: radius * s,
                     },
                     delay,
                     1.15,
@@ -2106,8 +2095,8 @@ fn spawn_one_fx(fx: &mut ChildSpawnerCommands, req: FxRequest, f: &Fonts, art: &
             color,
             life,
         } => {
-            let c = anchor(pid);
-            let radius = 68.0;
+            let c = anchor(layout, pid);
+            let radius = 64.0 * s;
             fx.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -2128,8 +2117,8 @@ fn spawn_one_fx(fx: &mut ChildSpawnerCommands, req: FxRequest, f: &Fonts, art: &
                     position_type: PositionType::Absolute,
                     left: Val::Px(0.0),
                     top: Val::Px(0.0),
-                    width: Val::Px(1600.0),
-                    height: Val::Px(1000.0),
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
                     ..default()
                 },
                 base_fx_bundle(FxKind::Tint { color }, delay, life),
@@ -2141,8 +2130,8 @@ fn spawn_one_fx(fx: &mut ChildSpawnerCommands, req: FxRequest, f: &Fonts, art: &
                     position_type: PositionType::Absolute,
                     left: Val::Px(0.0),
                     top: Val::Px(0.0),
-                    width: Val::Px(1600.0),
-                    height: Val::Px(1000.0),
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
                     ..default()
                 },
                 base_fx_bundle(

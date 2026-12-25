@@ -1,0 +1,9 @@
+{
+  "name": "VELEHO 3.0",
+  "short_name": "VELEHO",
+  "start_url": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#030509",
+  "theme_color": "#030509"
+}

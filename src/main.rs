@@ -2,6 +2,7 @@ mod ai;
 #[cfg(debug_assertions)]
 mod devshot;
 mod game;
+mod layout;
 mod overlays;
 mod presentation;
 mod rules;
@@ -52,6 +53,7 @@ fn main() {
                 }),
         )
         .insert_resource(UiScale(1.0))
+        .init_resource::<layout::LayoutMetrics>()
         .init_resource::<ui::UiState>()
         .add_observer(ui::on_button_activate)
         .add_systems(Startup, ui::setup)

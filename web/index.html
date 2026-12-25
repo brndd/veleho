@@ -2,8 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#030509" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="VELEHO 3.0" />
+  <link rel="manifest" href="./manifest.webmanifest" />
   <title>VELEHO 3.0</title>
   <style>
     :root { color-scheme: dark; }
@@ -21,7 +26,17 @@
     #veleho-shell {
       position: fixed;
       inset: 0;
+      width: 100vw;
+      height: 100dvh;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+      box-sizing: border-box;
       background: radial-gradient(ellipse at 50% 35%, #101d30 0%, #050911 62%, #020408 100%);
+    }
+    #veleho-shell:fullscreen,
+    #veleho-shell:-webkit-full-screen {
+      width: 100%;
+      height: 100%;
+      background: #030509;
     }
     #veleho-canvas {
       display: block;
@@ -30,6 +45,59 @@
       outline: none;
       touch-action: none;
       -webkit-tap-highlight-color: transparent;
+    }
+    #veleho-fs-btn {
+      position: fixed;
+      bottom: max(8px, env(safe-area-inset-bottom));
+      left: max(8px, env(safe-area-inset-left));
+      z-index: 20;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 999px;
+      border: 1.5px solid rgba(205, 163, 82, 0.72);
+      background: rgba(11, 19, 32, 0.86);
+      color: #f7da94;
+      font: 700 11px/1 system-ui, -apple-system, sans-serif;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      cursor: pointer;
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+      transition: opacity 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+    }
+    #veleho-fs-btn:hover,
+    #veleho-fs-btn:active {
+      background: rgba(24, 38, 60, 0.96);
+      border-color: #f7da94;
+    }
+    #veleho-fs-btn.in-fs {
+      opacity: 0.55;
+      padding: 0 8px;
+    }
+    #veleho-fs-btn.in-fs:hover,
+    #veleho-fs-btn.in-fs:active {
+      opacity: 1;
+    }
+    #veleho-fs-btn.in-fs .fs-label {
+      display: none;
+    }
+    #veleho-fs-btn.hidden {
+      display: none;
+    }
+    #veleho-fs-btn svg {
+      width: 15px;
+      height: 15px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      flex-shrink: 0;
     }
     #veleho-loading {
       position: fixed;
@@ -72,6 +140,15 @@
 <body>
   <div id="veleho-shell">
     <canvas id="veleho-canvas" tabindex="0" aria-label="VELEHO 3.0 game canvas"></canvas>
+    <button id="veleho-fs-btn" type="button" aria-label="Toggle fullscreen" title="Fullscreen">
+      <svg id="veleho-fs-icon-expand" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />
+      </svg>
+      <svg id="veleho-fs-icon-exit" viewBox="0 0 24 24" aria-hidden="true" style="display:none">
+        <path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3" />
+      </svg>
+      <span class="fs-label">Fullscreen</span>
+    </button>
   </div>
   <div id="veleho-loading" role="status" aria-live="polite">
     <h1>VELEHO 3.0</h1>
@@ -80,13 +157,126 @@
   </div>
   <script type="module">
     import init from './veleho.js';
+    const shell = document.getElementById('veleho-shell');
+    const canvas = document.getElementById('veleho-canvas');
+    const fsBtn = document.getElementById('veleho-fs-btn');
+    const fsIconExpand = document.getElementById('veleho-fs-icon-expand');
+    const fsIconExit = document.getElementById('veleho-fs-icon-exit');
     const loading = document.getElementById('veleho-loading');
     const status = document.getElementById('veleho-status');
+
+    const getFullscreenElement = () =>
+      document.fullscreenElement || document.webkitFullscreenElement || null;
+
+    const isStandalone = () =>
+      window.matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches ||
+      window.navigator.standalone === true;
+
+    const fsSupported =
+      typeof shell.requestFullscreen === 'function' ||
+      typeof shell.webkitRequestFullscreen === 'function';
+
+    let userToggledFs = false;
+
+    const syncViewport = () => {
+      window.dispatchEvent(new Event('resize'));
+      setTimeout(() => window.dispatchEvent(new Event('resize')), 150);
+    };
+
+    const updateFsButton = () => {
+      if (!fsSupported || isStandalone()) {
+        fsBtn.classList.add('hidden');
+        return;
+      }
+      const active = Boolean(getFullscreenElement());
+      fsBtn.classList.toggle('in-fs', active);
+      fsBtn.setAttribute('aria-label', active ? 'Exit fullscreen' : 'Enter fullscreen');
+      fsBtn.setAttribute('title', active ? 'Exit fullscreen' : 'Fullscreen');
+      fsIconExpand.style.display = active ? 'none' : '';
+      fsIconExit.style.display = active ? '' : 'none';
+    };
+
+    const enterFullscreen = () => {
+      if (!fsSupported || isStandalone() || getFullscreenElement()) return Promise.resolve();
+      const tryLock = () => {
+        if (screen.orientation && typeof screen.orientation.lock === 'function') {
+          screen.orientation.lock('landscape').catch(() => {});
+        }
+      };
+      try {
+        if (typeof shell.requestFullscreen === 'function') {
+          let req;
+          try {
+            req = shell.requestFullscreen({ navigationUI: 'hide' });
+          } catch (_) {
+            req = shell.requestFullscreen();
+          }
+          if (req && typeof req.then === 'function') {
+            return req.then(() => { tryLock(); syncViewport(); }).catch(() => {});
+          }
+          tryLock();
+          syncViewport();
+          return Promise.resolve();
+        }
+        if (typeof shell.webkitRequestFullscreen === 'function') {
+          shell.webkitRequestFullscreen();
+          tryLock();
+          syncViewport();
+        }
+      } catch (_) {}
+      return Promise.resolve();
+    };
+
+    const exitFullscreen = () => {
+      if (!getFullscreenElement()) return;
+      try {
+        if (typeof document.exitFullscreen === 'function') {
+          document.exitFullscreen().catch(() => {});
+        } else if (typeof document.webkitExitFullscreen === 'function') {
+          document.webkitExitFullscreen();
+        }
+      } catch (_) {}
+    };
+
+    fsBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    fsBtn.addEventListener('pointerup', (e) => e.stopPropagation());
+    fsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      userToggledFs = true;
+      if (getFullscreenElement()) {
+        exitFullscreen();
+      } else {
+        enterFullscreen();
+      }
+      canvas.focus();
+    });
+
+    const isCoarse = window.matchMedia('(pointer: coarse)').matches;
+    if (isCoarse && fsSupported && !isStandalone()) {
+      const autoEnter = () => {
+        if (!userToggledFs && !getFullscreenElement()) {
+          enterFullscreen();
+        }
+        canvas.removeEventListener('pointerup', autoEnter);
+        canvas.removeEventListener('click', autoEnter);
+      };
+      canvas.addEventListener('pointerup', autoEnter, { once: true });
+      canvas.addEventListener('click', autoEnter, { once: true });
+    }
+
+    document.addEventListener('fullscreenchange', () => { updateFsButton(); syncViewport(); });
+    document.addEventListener('webkitfullscreenchange', () => { updateFsButton(); syncViewport(); });
+    window.addEventListener('orientationchange', syncViewport);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', syncViewport);
+    }
+    updateFsButton();
+
     init()
       .then(() => {
         loading.style.opacity = '0';
         setTimeout(() => loading.remove(), 650);
-        document.getElementById('veleho-canvas').focus();
+        canvas.focus();
       })
       .catch((err) => {
         console.error(err);

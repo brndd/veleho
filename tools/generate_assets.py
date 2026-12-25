@@ -13,7 +13,7 @@ import argparse
 import math
 import os
 import random
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "assets", "generated")
@@ -21,7 +21,7 @@ FONTS = os.path.join(ROOT, "assets", "fonts")
 
 # Supersampling factor: every canvas is authored in design pixels and rendered
 # at S x resolution before being downsampled with Lanczos.
-S = 2
+S = 3
 
 # ----------------------------------------------------------------------------
 # Palette
@@ -139,59 +139,183 @@ class Canvas:
 
 
 # ----------------------------------------------------------------------------
-# Suit glyphs (vector shapes, size = full height in design pixels)
+# Suit glyphs (single closed-contour vector shapes, size = full height in design px)
 # ----------------------------------------------------------------------------
+def _circle_intersections(x0, y0, r0, x1, y1, r1):
+    """Two intersection points of circles (x0,y0,r0) and (x1,y1,r1)."""
+    dx, dy = x1 - x0, y1 - y0
+    d = math.hypot(dx, dy)
+    a = (r0 * r0 - r1 * r1 + d * d) / (2.0 * d)
+    h = math.sqrt(max(0.0, r0 * r0 - a * a))
+    xm = x0 + a * dx / d
+    ym = y0 + a * dy / d
+    rx = -dy * (h / d)
+    ry = dx * (h / d)
+    return (xm + rx, ym + ry), (xm - rx, ym - ry)
+
+
+def _arc_points(cx, cy, r, a0, a1, n=18, ccw=True):
+    """Sample circular arc from angle a0 to a1 in chosen winding direction."""
+    if ccw:
+        while a1 <= a0:
+            a1 += 2.0 * math.pi
+    else:
+        while a1 >= a0:
+            a1 -= 2.0 * math.pi
+    return [(cx + r * math.cos(a0 + (a1 - a0) * i / n), cy + r * math.sin(a0 + (a1 - a0) * i / n)) for i in range(n + 1)]
+
+
+def _quad_pts(p0, p1, p2, n=10):
+    return [
+        (
+            (1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t ** 2 * p2[0],
+            (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t ** 2 * p2[1],
+        )
+        for t in (i / n for i in range(n + 1))
+    ]
+
+
+def _cubic_pts(p0, p1, p2, p3, n=16):
+    return [
+        (
+            (1 - t) ** 3 * p0[0] + 3 * (1 - t) ** 2 * t * p1[0] + 3 * (1 - t) * t ** 2 * p2[0] + t ** 3 * p3[0],
+            (1 - t) ** 3 * p0[1] + 3 * (1 - t) ** 2 * t * p1[1] + 3 * (1 - t) * t ** 2 * p2[1] + t ** 3 * p3[1],
+        )
+        for t in (i / n for i in range(n + 1))
+    ]
+
+
+def _raw_suit_contour(suit):
+    """Unit-space ([-1, 1]) single closed contour for each suit symbol."""
+    if suit in ("diamond", "diamonds"):
+        # Classic slightly concave-faceted playing card diamond
+        top, right, bot, left = (0.0, -0.98), (0.74, 0.0), (0.0, 0.98), (-0.74, 0.0)
+        c = 0.055
+        pts = (
+            _quad_pts(top, (0.37 - c, -0.49 + c), right, 10)[:-1]
+            + _quad_pts(right, (0.37 - c, 0.49 - c), bot, 10)[:-1]
+            + _quad_pts(bot, (-0.37 + c, 0.49 - c), left, 10)[:-1]
+            + _quad_pts(left, (-0.37 + c, -0.49 + c), top, 10)[:-1]
+        )
+        return pts
+
+    if suit in ("heart", "hearts"):
+        # Clean symmetric bezier heart with crisp top cleft and sharp bottom point
+        pts = (
+            _cubic_pts((0.0, -0.50), (0.16, -0.98), (0.88, -0.96), (0.88, -0.34), 16)[:-1]
+            + _cubic_pts((0.88, -0.34), (0.88, 0.16), (0.28, 0.56), (0.0, 0.95), 16)[:-1]
+            + _cubic_pts((0.0, 0.95), (-0.28, 0.56), (-0.88, 0.16), (-0.88, -0.34), 16)[:-1]
+            + _cubic_pts((-0.88, -0.34), (-0.88, -0.96), (-0.16, -0.98), (0.0, -0.50), 16)[:-1]
+        )
+        return pts
+
+    if suit in ("spade", "spades"):
+        # Single unified spade silhouette: pointed leaf + curved lower lobes + flaring stem
+        pts = (
+            _cubic_pts((0.0, -0.96), (0.24, -0.58), (0.86, -0.18), (0.86, 0.24), 16)[:-1]
+            + _cubic_pts((0.86, 0.24), (0.86, 0.64), (0.32, 0.66), (0.10, 0.34), 12)[:-1]
+            + _quad_pts((0.10, 0.34), (0.13, 0.72), (0.36, 0.94), 10)[:-1]
+            + _quad_pts((0.36, 0.94), (0.0, 0.87), (-0.36, 0.94), 8)[:-1]
+            + _quad_pts((-0.36, 0.94), (-0.13, 0.72), (-0.10, 0.34), 10)[:-1]
+            + _cubic_pts((-0.10, 0.34), (-0.32, 0.66), (-0.86, 0.64), (-0.86, 0.24), 12)[:-1]
+            + _cubic_pts((-0.86, 0.24), (-0.86, -0.18), (-0.24, -0.58), (0.0, -0.96), 16)[:-1]
+        )
+        return pts
+
+    if suit in ("club", "clubs"):
+        # Single unified trefoil club silhouette: 3 circular lobes + flaring stem
+        tc = (0.0, -0.47)
+        lc = (-0.43, 0.11)
+        rc = (0.43, 0.11)
+        rt, rl = 0.43, 0.42
+        # Outer cusps between top lobe and side lobes
+        p1, p2 = _circle_intersections(lc[0], lc[1], rl, tc[0], tc[1], rt)
+        cusp_lt = p1 if p1[0] < p2[0] else p2
+        cusp_rt = (-cusp_lt[0], cusp_lt[1])
+        # Stem attachment points on the inner-bottom of left and right lobes
+        ang_l_end = math.radians(52)
+        stem_l = (lc[0] + rl * math.cos(ang_l_end), lc[1] + rl * math.sin(ang_l_end))
+        stem_r = (-stem_l[0], stem_l[1])
+
+        a_lt_on_l = math.atan2(cusp_lt[1] - lc[1], cusp_lt[0] - lc[0])
+        a_lt_on_t = math.atan2(cusp_lt[1] - tc[1], cusp_lt[0] - tc[0])
+        a_rt_on_t = math.atan2(cusp_rt[1] - tc[1], cusp_rt[0] - tc[0])
+        a_rt_on_r = math.atan2(cusp_rt[1] - rc[1], cusp_rt[0] - rc[0])
+        a_sr_on_r = math.atan2(stem_r[1] - rc[1], stem_r[0] - rc[0])
+
+        # Trace clockwise in screen coords (increasing angle = clockwise when y points down!)
+        arc_top = _arc_points(tc[0], tc[1], rt, a_lt_on_t, a_rt_on_t, n=22, ccw=True)
+        arc_right = _arc_points(rc[0], rc[1], rl, a_rt_on_r, a_sr_on_r, n=22, ccw=True)
+        arc_left = _arc_points(lc[0], lc[1], rl, ang_l_end, a_lt_on_l, n=22, ccw=True)
+
+        pts = (
+            arc_top[:-1]
+            + arc_right[:-1]
+            + _quad_pts(stem_r, (0.14, 0.70), (0.37, 0.94), 9)[:-1]
+            + _quad_pts((0.37, 0.94), (0.0, 0.87), (-0.37, 0.94), 8)[:-1]
+            + _quad_pts((-0.37, 0.94), (-0.14, 0.70), stem_l, 9)[:-1]
+            + arc_left[:-1]
+        )
+        return pts
+
+    return []
+
+
+_SUIT_CONTOUR_CACHE = {}
+
+
 def suit_points(suit, cx, cy, size, rot=0.0):
-    """Return a list of polygons (in design px) forming a suit symbol."""
+    """Return a single-element list containing the closed polygon for a suit symbol."""
+    if suit not in _SUIT_CONTOUR_CACHE:
+        _SUIT_CONTOUR_CACHE[suit] = _raw_suit_contour(suit)
+    raw = _SUIT_CONTOUR_CACHE[suit]
+    if not raw:
+        return []
     s = size / 2.0
     cr, sr = math.cos(rot), math.sin(rot)
-
-    def tr(pts):
-        res = []
-        for x, y in pts:
-            x, y = x * s, y * s
-            res.append((cx + x * cr - y * sr, cy + x * sr + y * cr))
-        return res
-
-    if suit in ("diamond", "diamonds"):
-        return [tr([(0, -1.0), (0.72, 0), (0, 1.0), (-0.72, 0)])]
-    if suit in ("heart", "hearts"):
-        pts = []
-        for i in range(48):
-            t = 2 * math.pi * i / 48
-            x = 16 * math.sin(t) ** 3
-            y = -(13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t))
-            pts.append((x / 16.5, y / 16.5))
-        return [tr(pts)]
-    if suit in ("spade", "spades"):
-        pts = []
-        # upside-down heart for the body
-        for i in range(48):
-            t = 2 * math.pi * i / 48
-            x = 16 * math.sin(t) ** 3
-            y = -(13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t))
-            pts.append((x / 16.5, -y / 17.5 - 0.08))
-        stem = [tr([(0, 0.12), (0.36, 0.92), (0.0, 0.80), (-0.36, 0.92)])]
-        return [tr(pts), stem[0]]
-    if suit in ("club", "clubs"):
-        polys = []
-        polys.append(tr([(0, -0.95), (0.34, -0.55), (0.34, -0.18), (-0.34, -0.18), (-0.34, -0.55)]))
-        circle_pts = lambda ox, oy, r: tr([(ox + r * math.cos(2 * math.pi * i / 24), oy + r * math.sin(2 * math.pi * i / 24)) for i in range(25)])
-        polys.append(circle_pts(0, -0.40, 0.43))
-        polys.append(circle_pts(-0.47, 0.22, 0.43))
-        polys.append(circle_pts(0.47, 0.22, 0.43))
-        polys.append(tr([(0, 0.05), (0.40, 0.96), (0.0, 0.82), (-0.40, 0.96)]))
-        return polys
-    return []
+    return [[(cx + (x * cr - y * sr) * s, cy + (x * sr + y * cr) * s) for x, y in raw]]
 
 
 def draw_suit(canvas, suit, cx, cy, size, fill, outline=None, rot=0.0, hi=None):
     polys = suit_points(suit, cx, cy, size, rot)
-    for p in polys:
-        canvas.polygon(p, fill=fill, outline=outline, width=max(0.8, size * 0.012))
+    if not polys:
+        return
+    poly = polys[0]
+    canvas.polygon(poly, fill=fill)
     if hi is not None:
-        # tiny specular crescent on upper-left
-        canvas.ellipse((cx - size * 0.28, cy - size * 0.35, cx - size * 0.15, cy - size * 0.22), fill=hi)
+        # Strictly silhouette-masked inner bevel highlight (never bleeds outside the suit!)
+        pad = size * 0.62
+        x0 = max(0, int((cx - pad) * S))
+        y0 = max(0, int((cy - pad) * S))
+        x1 = min(canvas.w * S, int(math.ceil((cx + pad) * S)))
+        y1 = min(canvas.h * S, int(math.ceil((cy + pad) * S)))
+        if x1 > x0 and y1 > y0:
+            bw, bh = x1 - x0, y1 - y0
+            local_pts = [(px * S - x0, py * S - y0) for px, py in poly]
+            m_full = Image.new("L", (bw, bh), 0)
+            ImageDraw.Draw(m_full).polygon(local_pts, fill=255)
+            # Offset mask downward-right and subtract to get a crisp upper-left inner rim bevel
+            off = max(1, int(round(size * 0.055 * S)))
+            inset = max(1, int(round(size * 0.03 * S)))
+            m_shifted = ImageChops.offset(m_full, off, off)
+            # Zero out wrapped border from offset
+            d_sh = ImageDraw.Draw(m_shifted)
+            d_sh.rectangle((0, 0, bw - 1, off), fill=0)
+            d_sh.rectangle((0, 0, off, bh - 1), fill=0)
+            rim = ImageChops.subtract(m_full, m_shifted)
+            if inset >= 1:
+                m_eroded = m_full.filter(ImageFilter.MinFilter(3))
+                rim = ImageChops.multiply(rim, m_eroded)
+            rim = rim.filter(ImageFilter.GaussianBlur(max(0.6, size * 0.015 * S)))
+            hi_rgba = rgb(hi) if len(hi) == 3 else hi
+            hi_layer = Image.new("RGBA", (bw, bh), (hi_rgba[0], hi_rgba[1], hi_rgba[2], 0))
+            # Scale alpha by hi_rgba[3]
+            rim_scaled = rim.point(lambda p: int(p * hi_rgba[3] / 255))
+            hi_layer.putalpha(rim_scaled)
+            canvas.img.alpha_composite(hi_layer, (x0, y0))
+            canvas.d = ImageDraw.Draw(canvas.img, "RGBA")
+    if outline is not None:
+        canvas.line(list(poly) + [poly[0]], outline, max(0.9, size * 0.016))
 
 
 # ----------------------------------------------------------------------------
@@ -284,581 +408,99 @@ def diamond(c, x, y, r, fill, outline=None):
 # BOARD BACKGROUND
 # ----------------------------------------------------------------------------
 def make_board(path):
+    """Seamless responsive arcane parchment tabletop — no sidebars, dividers, or edge props."""
     import numpy as np
     W, H = 1600, 1000
-    rng = random.Random(23122026)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
 
-    # ---- dark starfield base ----
+    # Warm medium-light parchment gradient so dark INK labels stay crisp on every screen size.
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
-    vig = np.sqrt(((xx - W / 2) / (W * 0.62)) ** 2 + ((yy - H / 2) / (H * 0.62)) ** 2)
-    vig = np.clip(vig, 0, 1)
-    base = np.zeros((H, W, 3), dtype=np.float32)
-    deep = np.array([5, 10, 19], dtype=np.float32)
-    blue = np.array([17, 36, 61], dtype=np.float32)
-    warm = np.array([30, 28, 38], dtype=np.float32)
-    t = np.clip(vig ** 1.4, 0, 1)
-    base = blue[None, None, :] * (1 - t[..., None]) + deep[None, None, :] * t[..., None]
-    glow = radial_gradient_array(W, H, W * 0.5, H * 0.1, W * 0.5, H * 0.4) * 0.25
-    base = base * (1 - glow[..., None]) + warm[None, None, :] * glow[..., None]
-    n = noise_layer(W, H, 11, scales=((1.2, 18), (4, 8)))
-    base += (n[..., None] * 5.5)
-    # subtle vertical gradient
-    bg = Image.fromarray(np.clip(base, 0, 255).astype(np.uint8), "RGB").convert("RGBA").resize((W * S, H * S), Image.Resampling.BICUBIC)
+    dx = (xx - W * 0.5) / (W * 0.60)
+    dy = (yy - H * 0.5) / (H * 0.60)
+    t = np.clip(np.sqrt(dx * dx + dy * dy), 0.0, 1.0) ** 1.35
+    center = np.array([226.0, 200.0, 152.0], dtype=np.float32)
+    edge = np.array([166.0, 130.0, 84.0], dtype=np.float32)
+    arr = center[None, None, :] * (1.0 - t[..., None]) + edge[None, None, :] * t[..., None]
+
+    # Layered organic vellum texture: fine paper fiber + soft mottling.
+    mottle = noise_layer(W, H, 11, scales=((6, 10), (18, 8), (48, 5)))
+    fiber = noise_layer(W, H, 23, scales=((0.9, 14), (2.2, 10)))
+    arr = arr + mottle[..., None] * 6.5 + fiber[..., None] * 4.5
+    # Subtle warm horizontal laid-paper grain
+    grain = (np.sin(yy * 0.42) * 0.5 + np.sin(yy * 1.13 + 0.7) * 0.5) * 1.2
+    arr = np.clip(arr + grain[..., None], 0, 255).astype(np.uint8)
+
     c = Canvas(W, H)
-    c.img.paste(bg, (0, 0))
+    c.img.paste(Image.fromarray(arr, "RGB").convert("RGBA").resize((W * S, H * S), Image.Resampling.BICUBIC), (0, 0))
     c.d = ImageDraw.Draw(c.img, "RGBA")
 
-    # tiny stars in frame
-    for _ in range(420):
-        x = rng.uniform(6, W - 6)
-        y = rng.uniform(6, H - 6)
-        # concentrate stars on frame and side strips
-        in_side = x < 150 or x > 1450
-        if not in_side and not (y < 22 or y > 978):
-            if rng.random() > 0.07:
-                continue
-        r = rng.choice([0.55, 0.7, 0.85, 1.1, 1.4, 1.8])
-        col = rng.choice([(236, 214, 164), (180, 200, 232), (255, 226, 164), (150, 180, 220)])
-        c.circle(x, y, r, fill=rgb(col, rng.randint(110, 230)))
-    for _ in range(18):
-        x = rng.choice([rng.uniform(20, 140), rng.uniform(1460, 1580)])
-        y = rng.uniform(30, 970)
-        draw_sparkle(c, x, y, rng.uniform(3.0, 5.2), rgb(GOLD_LIGHT, 220), GOLD)
+    # Refined centered sepia astrolabe / compass rose watermark (zero sidebars, lines, or props).
+    cx, cy = W * 0.5, H * 0.5
+    # Soft warm inner parchment halo
+    halo = Canvas(W, H)
+    halo.circle(cx, cy, 240, fill=(248, 228, 186, 36))
+    c.paste(halo.blur(26))
 
-    # ---- outer ornamental frame ----
-    c.rect((10, 10, W - 10, H - 10), outline=rgb(GOLD, 230), width=2.2, radius=18)
-    c.rect((18, 18, W - 18, H - 18), outline=rgb(GOLD_DARK, 220), width=1.2, radius=13)
-    c.rect((25, 25, W - 25, H - 25), outline=rgb(GOLD, 90), width=0.8, radius=10)
-    # border beads
-    for x in range(60, W - 50, 34):
-        for y, sz in ((11, 2.4), (H - 11, 2.4)):
-            c.polygon([(x, y - sz), (x + sz * 0.7, y), (x, y + sz), (x - sz * 0.7, y)], fill=rgb(GOLD_LIGHT, 190))
-    for y in range(60, H - 50, 34):
-        for x in (11, W - 11):
-            c.polygon([(x - 2.4, y), (x, y - 1.8), (x + 2.4, y), (x, y + 1.8)], fill=rgb(GOLD_LIGHT, 170))
-    for cx, cy in ((9, 9), (W - 9, 9), (9, H - 9), (W - 9, H - 9)):
-        c.circle(cx, cy, 6, fill=rgb(NAVY_DEEP), outline=rgb(GOLD, 255), width=1.5)
+    # Concentric double astrolabe rings
+    for r, w, a in [
+        (256, 1.5, 42),
+        (246, 0.9, 32),
+        (216, 1.6, 52),
+        (206, 0.9, 36),
+        (152, 1.2, 42),
+        (144, 0.8, 30),
+        (82, 1.1, 36),
+        (40, 0.9, 30),
+    ]:
+        c.circle(cx, cy, r, outline=rgb(INK_SOFT, a), width=w)
 
-    # ---- side clutter ----
-    draw_side_left(c, rng)
-    draw_side_right(c, rng)
+    # 32-tick outer compass dial
+    for i in range(32):
+        ang = 2 * math.pi * i / 32
+        r0 = 216 if i % 4 == 0 else 224 if i % 2 == 0 else 232
+        r1 = 246
+        c.line(
+            [(cx + r0 * math.cos(ang), cy + r0 * math.sin(ang)), (cx + r1 * math.cos(ang), cy + r1 * math.sin(ang))],
+            rgb(INK_SOFT, 46 if i % 4 == 0 else 32),
+            1.2 if i % 4 == 0 else 0.8,
+        )
 
-    # ---- parchment ----
-    pw, ph = W, H
-    # parchment texture at final-resolution grid, then upscale
-    py, px = np.mgrid[0:ph, 0:pw].astype(np.float32)
-    edge = np.maximum(np.abs(px - pw / 2) / (pw / 2), np.abs(py - ph * 0.5) / (ph * 0.5))
-    center_glow = np.clip(1.0 - np.sqrt(((px - pw * 0.5) / (pw * 0.58)) ** 2 + ((py - ph * 0.48) / (ph * 0.68)) ** 2), 0, 1)
-    light = np.array([238, 206, 148], dtype=np.float32)
-    mid = np.array([214, 172, 108], dtype=np.float32)
-    dark = np.array([151, 108, 58], dtype=np.float32)
-    t = np.clip((1 - center_glow) * 1.1, 0, 1) ** 1.25
-    tex = mid[None, None, :] * (1 - t[..., None]) + dark[None, None, :] * t[..., None]
-    t2 = np.clip(center_glow * 0.75, 0, 1)
-    tex = tex * (1 - t2[..., None]) + light[None, None, :] * t2[..., None]
-    n1 = noise_layer(pw, ph, 71, scales=((1.3, 16), (4, 8), (12, 3)))
-    n2 = noise_layer(pw, ph, 72, scales=((0.6, 12), (1.8, 6)))
-    # paper fibres: fine grain + faint horizontal streaks
-    fib = np.asarray(Image.fromarray((np.random.default_rng(5).random((ph, pw)) * 255).astype(np.uint8), "L").filter(ImageFilter.GaussianBlur(0.5)), dtype=np.float32) / 255.0
-    fib = (fib - fib.mean()) * 16
-    tex += (n1 * 4.6 + n2 * 3.1 + fib * 0.6)[..., None]
-    tex += np.array([3.5, 1.0, -2.5], dtype=np.float32)[None, None, :] * n1[..., None]
-    # stains
-    for (sx, sy, sr, alpha, col) in [(430, 610, 150, 22, (92, 56, 22)), (1170, 300, 190, 18, (104, 64, 28)), (300, 180, 120, 15, (255, 225, 172)), (860, 640, 240, 12, (255, 232, 188)), (1320, 760, 130, 20, (94, 58, 25)), (1180, 880, 85, 16, (88, 52, 22)), (600, 880, 70, 12, (100, 64, 30))]:
-        g = np.exp(-(((px - sx) ** 2 + (py - sy) ** 2) / (2 * sr * sr)))
-        tex = tex * (1 - (g * alpha / 255.0)[..., None]) + np.array(col, dtype=np.float32)[None, None, :] * (g * alpha / 255.0)[..., None]
-    tex = np.clip(tex, 0, 255).astype(np.uint8)
-    par = Image.fromarray(tex, "RGB").convert("RGBA").resize((pw * S, ph * S), Image.Resampling.BICUBIC)
+    # Subtle {8/3} star polygon & rotated square framing the inner ring
+    pts_star = [
+        (cx + 152 * math.cos(-math.pi / 2 + 2 * math.pi * i * 3 / 8), cy + 152 * math.sin(-math.pi / 2 + 2 * math.pi * i * 3 / 8))
+        for i in range(8)
+    ]
+    c.polygon(pts_star, outline=rgb(INK_SOFT, 38), width=1.1)
+    pts_oct = [
+        (cx + 152 * math.cos(-math.pi / 2 + 2 * math.pi * i / 8), cy + 152 * math.sin(-math.pi / 2 + 2 * math.pi * i / 8))
+        for i in range(8)
+    ]
+    c.polygon(pts_oct, outline=rgb(INK_SOFT, 30), width=0.9)
 
-    # parchment mask with softly irregular hand-cut edge
-    mask = Image.new("L", (pw * S, ph * S), 0)
-    md = ImageDraw.Draw(mask)
-    x0, y0, x1, y1 = 152, 20, 1448, 980
-    md.rounded_rectangle((x0 * S, y0 * S, x1 * S, y1 * S), radius=26 * S, fill=255)
-    # drop shadow + dark edge behind
-    sh = Canvas(W, H)
-    sh.rect((x0 - 2, y0 + 4, x1 + 2, y1 + 12), fill=(0, 0, 0, 190), radius=28)
-    c.paste(sh.blur(11))
-    c.rect((x0 - 5, y0 - 5, x1 + 5, y1 + 5), fill=rgb((34, 22, 12)), radius=31)
-    c.rect((x0 - 3, y0 - 3, x1 + 3, y1 + 3), fill=rgb(GOLD_DARK), radius=29)
-    c.rect((x0 - 1, y0 - 1, x1 + 1, y1 + 1), fill=rgb((238, 203, 140)), radius=27)
-    c.img.paste(par, (0, 0), mask)
-    c.d = ImageDraw.Draw(c.img, "RGBA")
-
-    # inner gold line just inside parchment
-    c.rect((x0 + 8, y0 + 8, x1 - 8, y1 - 8), outline=rgb(GOLD_DARK, 180), width=1.6, radius=20)
-    c.rect((x0 + 15, y0 + 15, x1 - 15, y1 - 15), outline=rgb((110, 72, 30), 115), width=0.9, radius=16)
-
-    # faint parchment corner flourishes
-    for (cx, cy, sx, sy) in [(186, 112, 1, 1), (1414, 112, -1, 1), (186, 936, 1, -1), (1414, 936, -1, -1)]:
-        # keep top corners clear of buttons a little lower
-        scroll_corner(c, cx, cy, sx, sy, rgb(INK_SOFT, 105), size=46, width=1.5)
-
-    # title divider (UI draws the title text)
-    for sgn in (-1, 1):
-        x0d = 800 + sgn * 246
-        x1d = 800 + sgn * 360
-        c.line([(x0d, 67), (x1d, 67)], rgb(INK_SOFT, 140), 1.5)
-        c.line([(x0d + sgn * 12, 72), (x1d - sgn * 30, 72)], rgb(INK_SOFT, 75), 0.8)
-        diamond(c, x0d - sgn * 4, 67, 4.2, rgb(INK_SOFT, 170))
-        c.circle(x1d, 67, 2.6, fill=rgb(INK_SOFT, 160))
-        draw_sparkle(c, 800 + sgn * 288, 67, 4.2, rgb(INK_SOFT, 140))
-
-    # ---- arena frame ----
-    ax0, ay0, ax1, ay1 = 176, 130, 1424, 704
-    c.rect((ax0, ay0, ax1, ay1), outline=rgb((93, 58, 28), 150), width=2.0, radius=6)
-    c.rect((ax0 + 5, ay0 + 5, ax1 - 5, ay1 - 5), outline=rgb(GOLD_DARK, 110), width=0.9, radius=4)
-    for (cx, cy, sx, sy) in [(ax0, ay0, 1, 1), (ax1, ay0, -1, 1), (ax0, ay1, 1, -1), (ax1, ay1, -1, -1)]:
-        scroll_corner(c, cx, cy, sx, sy, rgb(INK_SOFT, 185), size=42, width=1.7)
-    # center top cartouche on arena frame
-    c.rect((752, ay0 - 9, 848, ay0 + 9), fill=rgb((226, 190, 128)), outline=rgb((93, 58, 28), 200), width=1.2, radius=8)
-    diamond(c, 780, ay0, 3.2, rgb(CRIMSON, 190))
-    diamond(c, 800, ay0, 4.6, rgb(CRIMSON, 220))
-    diamond(c, 820, ay0, 3.2, rgb(CRIMSON, 190))
-
-    # ---- arcane sigil ----
-    draw_sigil(c, 800, 466, 168)
-
-    # subtle paper highlight
-    hl = Canvas(W, H)
-    hl.ellipse((300, 80, 1300, 880), fill=(255, 244, 214, 16))
-    c.paste(hl.blur(40))
-
-    final = c.finish(W, H).convert("RGB")
-    final.save(path, "PNG", optimize=True)
-
-
-def draw_sigil(c, cx, cy, R):
-    ink = (86, 52, 24)
-    def I(a):
-        return rgb(ink, a)
-    # soft halo
-    g = Canvas(c.w, c.h)
-    g.circle(cx, cy, R * 0.94, fill=(255, 224, 160, 62))
-    c.paste(g.blur(22))
-    # rings
-    for r, w, a in [(R, 2.6, 150), (R - 8, 1.0, 120), (R - 22, 1.7, 135), (R * 0.82, 1.2, 115), (R * 0.64, 1.5, 120), (R * 0.44, 1.2, 110), (R * 0.24, 1.5, 120)]:
-        c.circle(cx, cy, r, outline=I(a), width=w)
-    # tick marks
-    for i in range(96):
-        ang = 2 * math.pi * i / 96
-        r1 = R - 8
-        r2 = R - (17 if i % 4 == 0 else 13)
-        c.line([(cx + r1 * math.cos(ang), cy + r1 * math.sin(ang)), (cx + r2 * math.cos(ang), cy + r2 * math.sin(ang))], I(120 if i % 4 else 160), 1.1 if i % 4 == 0 else 0.7)
-    # 8-pointed compass star
-    def star(n, jump, r1, r2=None):
-        pts = []
-        for i in range(n):
-            ang = -math.pi / 2 + 2 * math.pi * i * jump / n
-            pts.append((cx + r1 * math.cos(ang), cy + r1 * math.sin(ang)))
-        return pts
-    c.polygon(star(8, 1, R * 0.82), outline=I(145), width=1.7)
-    c.polygon(star(8, 3, R * 0.82), outline=I(110), width=1.2)
-    for rot in (0, 45):
-        sq = []
-        rr = R * 0.62
-        for i in range(4):
-            ang = math.radians(rot + 45 + i * 90)
-            sq.append((cx + rr * math.cos(ang), cy + rr * math.sin(ang)))
-        c.polygon(sq, outline=I(115), width=1.2)
-    # inner 7-point star
-    c.polygon(star(7, 3, R * 0.52), outline=I(125), width=1.3)
-    c.polygon(star(7, 2, R * 0.52), outline=I(85), width=0.9)
-    # rays from center
+    # 16 fine radial compass spokes
     for i in range(16):
         ang = 2 * math.pi * i / 16
-        r0 = R * 0.26
-        r1 = R * (0.48 if i % 2 else 0.60)
-        c.line([(cx + r0 * math.cos(ang), cy + r0 * math.sin(ang)), (cx + r1 * math.cos(ang), cy + r1 * math.sin(ang))], I(95), 1.0)
-    # cardinal suns/moons
+        r0 = 40 if i % 2 == 0 else 82
+        r1 = 206
+        c.line(
+            [(cx + r0 * math.cos(ang), cy + r0 * math.sin(ang)), (cx + r1 * math.cos(ang), cy + r1 * math.sin(ang))],
+            rgb(INK_SOFT, 34 if i % 4 == 0 else 26),
+            1.0 if i % 4 == 0 else 0.75,
+        )
+
+    # 8 cardinal/intercardinal diamond pips
     for i in range(8):
         ang = -math.pi / 2 + i * math.pi / 4
-        px, py = cx + (R * 0.73) * math.cos(ang), cy + (R * 0.73) * math.sin(ang)
-        c.circle(px, py, 7.5, fill=rgb((226, 190, 128), 255), outline=I(140), width=1.2)
-        if i % 2 == 0:
-            c.circle(px, py, 3.0, fill=I(150))
-        else:
-            c.circle(px, py, 3.2, fill=I(120))
-    # ring glyphs (zodiac signs if font available, otherwise small runes)
-    try:
-        sym = ImageFont.truetype("/usr/share/fonts/google-noto/NotoSansSymbols2-Regular.ttf", int(25 * S))
-        glyphs = "♈♉♊♋♌♍♎♏♐♑♒♓"
-        for i, ch in enumerate(glyphs):
-            ang = -math.pi / 2 + 2 * math.pi * i / 12
-            px, py = cx + (R - 37) * math.cos(ang), cy + (R - 37) * math.sin(ang)
-            c.d.text((px * S, py * S), ch, font=sym, fill=I(165), anchor="mm")
-    except Exception:
-        pass
-    # centre dot
-    c.circle(cx, cy, 5.2, fill=I(150))
-    c.circle(cx, cy, 2.0, fill=I(220))
+        px, py = cx + 231 * math.cos(ang), cy + 231 * math.sin(ang)
+        r_d = 6.2 if i % 2 == 0 else 4.2
+        diamond(c, px, py, r_d, rgb(INK_SOFT, 48 if i % 2 == 0 else 36), outline=rgb(INK_SOFT, 54))
 
+    c.finish(W, H).convert("RGB").save(path, "PNG", optimize=True)
 
-def draw_stars_scatter(c, rng, box, n, color=(246, 219, 148)):
-    x0, y0, x1, y1 = box
-    for _ in range(n):
-        x, y = rng.uniform(x0, x1), rng.uniform(y0, y1)
-        kind = rng.random()
-        if kind < 0.55:
-            c.polygon(four_point_star(x, y, rng.uniform(2.0, 4.5)), fill=rgb(color, rng.randint(150, 235)))
-        elif kind < 0.8:
-            c.circle(x, y, rng.uniform(0.8, 1.7), fill=rgb(color, rng.randint(150, 230)))
-        else:
-            # tiny crescent
-            r = rng.uniform(3.5, 5.5)
-            c.circle(x, y, r, fill=rgb(color, 210))
-            c.circle(x + r * 0.5, y - r * 0.25, r * 0.86, fill=rgb((12, 25, 43), 255))
-
-
-def draw_wizards_hat(c, cx, cy, color, dark, mirror=1, stars=True, rng=None):
-    """A floppy pointed wizard hat with brim; cy is the brim baseline."""
-    # glow behind
-    g = Canvas(c.w, c.h)
-    g.ellipse((cx - 68, cy - 100, cx + 68, cy + 28), fill=rgb(color, 70))
-    c.paste(g.blur(22))
-    # brim ellipse
-    c.ellipse((cx - 68, cy - 14, cx + 68, cy + 20), fill=rgb(dark, 255), outline=rgb(GOLD, 210), width=1.8)
-    c.ellipse((cx - 58, cy - 10, cx + 58, cy + 14), fill=rgb(mix(color, dark, 0.35), 255))
-    # cone: from left brim base up to a bent tip
-    pts = [
-        (cx - 38, cy - 4),
-        (cx - 34, cy - 44),
-        (cx - 20, cy - 82),
-        (cx + 4 * mirror, cy - 112),
-        (cx + 32 * mirror, cy - 132),  # bent tip
-        (cx + 22 * mirror, cy - 110),
-        (cx + 34, cy - 78),
-        (cx + 42, cy - 38),
-        (cx + 42, cy - 4),
-    ]
-    c.polygon(pts, fill=rgb(color, 255), outline=rgb(dark, 255), width=2.2)
-    # shading on the right half
-    shade = [
-        (cx + 4, cy - 104), (cx + 26 * mirror, cy - 124), (cx + 22 * mirror, cy - 104),
-        (cx + 30, cy - 74), (cx + 36, cy - 38), (cx + 36, cy - 6), (cx + 10, cy - 8), (cx + 16, cy - 48),
-    ]
-    c.polygon(shade, fill=rgb(dark, 115))
-    # folds
-    c.line([(cx - 28, cy - 32), (cx - 8, cy - 58), (cx + 4, cy - 84)], rgb(dark, 150), 2.0)
-    c.line([(cx + 26, cy - 26), (cx + 16, cy - 54), (cx + 20, cy - 80)], rgb(dark, 130), 1.8)
-    c.line([(cx - 30, cy - 50), (cx - 22, cy - 76)], rgb(GOLD, 60), 1.2)
-    # gold band
-    band = [(cx - 39, cy - 12), (cx - 37, cy - 1), (cx + 42, cy - 1), (cx + 43, cy - 12)]
-    c.polygon(band, fill=rgb(GOLD, 240), outline=rgb(GOLD_DARK, 255), width=1.4)
-    for i in range(6):
-        bx = cx - 28 + i * 13
-        c.circle(bx, cy - 6.5, 1.8, fill=rgb(GOLD_DARK, 220))
-    # buckle
-    c.rect((cx - 7, cy - 15, cx + 7, cy + 1), fill=rgb(GOLD_LIGHT, 255), outline=rgb(GOLD_DARK, 255), width=1.5, radius=2)
-    c.rect((cx - 3, cy - 11, cx + 3, cy - 3), fill=rgb(dark, 255), radius=1)
-    if stars and rng:
-        draw_stars_scatter(c, rng, (cx - 26, cy - 92, cx + 20, cy - 20), 14, GOLD_LIGHT)
-
-
-def draw_goblet(c, cx, cy, scale=1.0, tint=GOLD, glow=True):
-    if glow:
-        g = Canvas(c.w, c.h)
-        g.ellipse((cx - 36 * scale, cy - 44 * scale, cx + 36 * scale, cy + 38 * scale), fill=rgb(tint, 85))
-        c.paste(g.blur(13))
-    # bowl
-    pts = [(cx - 26 * scale, cy - 34 * scale), (cx + 26 * scale, cy - 34 * scale), (cx + 20 * scale, cy - 8 * scale), (cx + 8 * scale, cy + 2 * scale), (cx - 8 * scale, cy + 2 * scale), (cx - 20 * scale, cy - 8 * scale)]
-    c.polygon(pts, fill=rgb(mix(tint, (90, 60, 20), 0.25)), outline=rgb(mix(tint, (40, 25, 10), 0.7)), width=1.5)
-    c.ellipse((cx - 26 * scale, cy - 39 * scale, cx + 26 * scale, cy - 27 * scale), fill=rgb(mix(tint, (255, 235, 180), 0.2)), outline=rgb(mix(tint, (60, 35, 12), 0.6)), width=1.5)
-    c.ellipse((cx - 19 * scale, cy - 36 * scale, cx + 19 * scale, cy - 30 * scale), fill=rgb((54, 16, 18), 255))
-    # highlight
-    c.line([(cx - 18 * scale, cy - 26 * scale), (cx - 10 * scale, cy - 6 * scale)], rgb((255, 240, 200), 175), 2.4 * scale)
-    # stem & base
-    c.rect((cx - 3.5 * scale, cy + 2 * scale, cx + 3.5 * scale, cy + 26 * scale), fill=rgb(mix(tint, (90, 60, 20), 0.25)))
-    c.ellipse((cx - 17 * scale, cy + 22 * scale, cx + 17 * scale, cy + 34 * scale), fill=rgb(mix(tint, (80, 52, 18), 0.3)), outline=rgb((50, 30, 10), 230), width=1.3)
-    c.circle(cx, cy + 9 * scale, 4.2 * scale, fill=rgb(GOLD_LIGHT, 230))
-    # tiny flame above
-    if glow:
-        fg = Canvas(c.w, c.h)
-        fg.ellipse((cx - 10 * scale, cy - 58 * scale, cx + 10 * scale, cy - 40 * scale), fill=rgb((255, 160, 50), 200))
-        c.paste(fg.blur(4))
-        c.polygon([(cx, cy - 56 * scale), (cx + 6 * scale, cy - 40 * scale), (cx, cy - 34 * scale), (cx - 6 * scale, cy - 40 * scale)], fill=rgb((255, 196, 84), 240))
-        c.polygon([(cx, cy - 48 * scale), (cx + 3 * scale, cy - 40 * scale), (cx, cy - 36 * scale), (cx - 3 * scale, cy - 40 * scale)], fill=rgb((255, 244, 190), 250))
-
-
-def draw_potion(c, cx, cy, kind="fire", mirror=1):
-    col1, col2, glow = ((255, 120, 34), (186, 30, 32), (255, 110, 30)) if kind == "fire" else ((98, 196, 255), (36, 78, 196), (70, 140, 255))
-    # glow
-    g = Canvas(c.w, c.h)
-    g.ellipse((cx - 34, cy - 40, cx + 34, cy + 72), fill=rgb(glow, 105))
-    c.paste(g.blur(16))
-    # bottle body
-    body = (cx - 25, cy - 8, cx + 25, cy + 66)
-    # glass
-    c.rect(body, fill=rgb((20, 36, 52), 190), outline=rgb(GOLD, 190), width=1.8, radius=14)
-    # liquid
-    c.rect((cx - 21, cy + 12, cx + 21, cy + 62), fill=rgb((32, 44, 60), 200), radius=11)
-    # glow liquid
-    lg = Canvas(c.w, c.h)
-    lg.ellipse((cx - 21, cy + 14, cx + 21, cy + 62), fill=rgb(col2, 220))
-    lg.ellipse((cx - 12, cy + 20, cx + 10, cy + 48), fill=rgb(col1, 230))
-    c.paste(lg.blur(3))
-    c.rect((cx - 22, cy + 12, cx + 22, cy + 63), fill=rgb(col2, 95), radius=11)
-    # flame / magic swirl inside
-    for i, (fx, fy, r) in enumerate([(cx - 5, cy + 42, 8), (cx + 5, cy + 30, 6), (cx, cy + 52, 5), (cx + 4, cy + 47, 4)]):
-        c.polygon([(fx, fy - r * 1.7), (fx + r * 0.75, fy + r * 0.3), (fx + r * 0.35, fy + r), (fx - r * 0.4, fy + r), (fx - r * 0.8, fy + r * 0.2)], fill=rgb(mix(col1, (255, 245, 200), 0.35 + 0.1 * i), 220))
-    c.circle(cx - 1, cy + 44, 4.2, fill=rgb((255, 244, 190), 230))
-    # glass highlight
-    c.line([(cx - 18, cy + 4), (cx - 18, cy + 54)], rgb((220, 240, 255), 100), 2.2)
-    c.line([(cx - 14, cy - 2), (cx - 14, cy + 20)], rgb((255, 255, 255), 150), 1.4)
-    # neck + cork
-    c.rect((cx - 9, cy - 30, cx + 9, cy - 4), fill=rgb((20, 34, 50), 195), outline=rgb(GOLD, 180), width=1.6, radius=3)
-    c.rect((cx - 7, cy - 23, cx + 7, cy - 6), fill=rgb(col1, 130), radius=2)
-    c.rect((cx - 11, cy - 37, cx + 11, cy - 26), fill=rgb((122, 78, 38), 255), outline=rgb((55, 32, 14), 255), width=1.2, radius=3)
-    c.line([(cx - 8, cy - 33), (cx + 8, cy - 33)], rgb((190, 140, 84), 160), 1.0)
-    # little bubbles
-    for bx, by, br in [(cx - 9, cy + 20, 2.2), (cx + 10, cy + 18, 1.6), (cx + 3, cy + 12, 1.3)]:
-        c.circle(bx, by, br, outline=rgb(col1, 200), width=0.9)
-
-
-def draw_candle(c, cx, base_y, h=66, w=20, lit=True):
-    # glow
-    if lit:
-        g = Canvas(c.w, c.h)
-        g.ellipse((cx - 44, base_y - h - 64, cx + 44, base_y - h + 26), fill=(255, 140, 40, 120))
-        c.paste(g.blur(18))
-    # candle body
-    top = base_y - h
-    c.rect((cx - w / 2, top, cx + w / 2, base_y), fill=rgb((226, 204, 158), 255), outline=rgb((104, 76, 44), 230), width=1.5, radius=4)
-    c.rect((cx + 1, top + 2, cx + w / 2 - 1, base_y - 2), fill=rgb((164, 132, 88), 90), radius=3)
-    c.ellipse((cx - w / 2, top - 4, cx + w / 2, top + 6), fill=rgb((242, 226, 190), 255), outline=rgb((104, 76, 44), 230), width=1.3)
-    # drips
-    for dx, dl, dw in [(-w / 2 + 2, 16, 5), (2, 11, 4.2), (w / 2 - 5, 22, 4.4)]:
-        c.rect((cx + dx, top + 2, cx + dx + dw, top + 2 + dl), fill=rgb((238, 220, 180), 255), radius=dw / 2)
-    # wick & flame
-    c.line([(cx, top - 2), (cx + 1, top - 13)], rgb((36, 24, 14), 255), 2.0)
-    if lit:
-        c.polygon([(cx + 1, top - 42), (cx + 11, top - 22), (cx + 7, top - 9), (cx - 4, top - 9), (cx - 9, top - 22)], fill=rgb((255, 138, 36), 245))
-        c.polygon([(cx + 1, top - 33), (cx + 6, top - 20), (cx + 3, top - 11), (cx - 4, top - 12), (cx - 5, top - 21)], fill=rgb((255, 212, 92), 250))
-        c.ellipse((cx - 3, top - 19, cx + 4, top - 10), fill=rgb((255, 248, 214), 250))
-        draw_sparkle(c, cx + 1, top - 54, 3.2, rgb(GOLD_LIGHT, 150))
-
-
-def draw_book(c, x, y, w, h, color, pages=True, tilt=0.0):
-    # stacked closed book, x,y top-left, slightly rotated skip
-    c.rect((x, y, x + w, y + h), fill=rgb(color, 255), outline=rgb(mix(color, (0, 0, 0), 0.55), 255), width=1.8, radius=3)
-    c.line([(x + 6, y + 4), (x + w - 4, y + 4)], rgb(GOLD, 140), 1.0)
-    c.line([(x + 6, y + h - 5), (x + w - 4, y + h - 5)], rgb(GOLD, 110), 1.0)
-    if pages:
-        c.rect((x + w - 8, y + 3, x + w + 2, y + h - 3), fill=rgb((212, 186, 134), 255), outline=rgb((90, 62, 34), 230), width=1.0, radius=1.5)
-        for i in range(3):
-            c.line([(x + w - 5 + i * 2, y + 6), (x + w - 5 + i * 2, y + h - 7)], rgb((120, 90, 52), 110), 0.6)
-    for bx in (x + 10, x + w - 18):
-        c.rect((bx, y + 6, bx + 6, y + h - 6), outline=rgb(GOLD, 150), width=1.2, radius=1)
-
-
-def draw_open_book(c, cx, cy, scale=1.0):
-    # two pages with a spine, viewed at a slight angle
-    def P(x, y):
-        return (cx + x * scale, cy + y * scale)
-    left = [P(-52, -10), P(-4, -18), P(-4, 28), P(-52, 36)]
-    right = [P(4, -18), P(52, -10), P(52, 36), P(4, 28)]
-    # shadow
-    g = Canvas(c.w, c.h)
-    g.polygon([P(-56, -4), P(56, 4), P(58, 44), P(-54, 40)], fill=(0, 0, 0, 150))
-    c.paste(g.blur(6))
-    c.polygon(left, fill=rgb((228, 206, 160), 255), outline=rgb((78, 50, 26), 255), width=1.8)
-    c.polygon(right, fill=rgb((238, 218, 172), 255), outline=rgb((78, 50, 26), 255), width=1.8)
-    c.polygon([P(-56, 30), P(-4, 23), P(-4, 34), P(-56, 42)], fill=rgb((76, 48, 28), 255))
-    c.polygon([P(4, 23), P(56, 30), P(56, 42), P(4, 34)], fill=rgb((82, 52, 30), 255))
-    c.line([P(-3, -16), P(-3, 28)], rgb((80, 52, 28), 220), 2.0)
-    # scribbled lines and mini diagrams
-    for i in range(8):
-        t = i / 8
-        yl = -2 + t * 28
-        c.line([P(-44, yl - 1), P(-11, yl - 5 - (i % 3) * 0.4)], rgb((92, 62, 36), 150), 1.05)
-        c.line([P(11, yl - 5 - (i % 3) * 0.4), P(44, yl - 1)], rgb((92, 62, 36), 150), 1.05)
-    c.circle(cx + 0.5, cy + 14 * scale, 9 * scale, outline=rgb((104, 64, 30), 170), width=1.3)
-    c.circle(cx + 0.5, cy + 14 * scale, 4 * scale, outline=rgb((104, 64, 30), 150), width=1.0)
-
-
-def draw_skull(c, cx, cy, scale=1.0, glow_col=(100, 170, 255)):
-    col = (218, 202, 170)
-    dark = (72, 56, 40)
-    g = Canvas(c.w, c.h)
-    g.ellipse((cx - 42 * scale, cy - 36 * scale, cx + 42 * scale, cy + 42 * scale), fill=rgb(glow_col, 65))
-    c.paste(g.blur(13))
-    # cranium
-    c.ellipse((cx - 30 * scale, cy - 36 * scale, cx + 30 * scale, cy + 14 * scale), fill=rgb(col, 255), outline=rgb(dark, 255), width=1.8)
-    # cheekbones / jaw
-    c.polygon([(cx - 23 * scale, cy + 2 * scale), (cx + 23 * scale, cy + 2 * scale), (cx + 18 * scale, cy + 26 * scale), (cx + 12 * scale, cy + 34 * scale), (cx - 12 * scale, cy + 34 * scale), (cx - 18 * scale, cy + 26 * scale)], fill=rgb(mix(col, (120, 100, 74), 0.12), 255), outline=rgb(dark, 255), width=1.8)
-    # eye sockets
-    c.ellipse((cx - 20 * scale, cy - 12 * scale, cx - 5 * scale, cy + 4 * scale), fill=rgb((20, 16, 14), 255))
-    c.ellipse((cx + 5 * scale, cy - 12 * scale, cx + 20 * scale, cy + 4 * scale), fill=rgb((20, 16, 14), 255))
-    c.circle(cx - 12 * scale, cy - 3 * scale, 2.6 * scale, fill=rgb(glow_col, 235))
-    c.circle(cx + 12 * scale, cy - 3 * scale, 2.6 * scale, fill=rgb(glow_col, 235))
-    # nose
-    c.polygon([(cx, cy + 4 * scale), (cx + 5 * scale, cy + 14 * scale), (cx, cy + 12 * scale), (cx - 5 * scale, cy + 14 * scale)], fill=rgb((30, 22, 16), 255))
-    # teeth
-    for i in range(-2, 3):
-        x = cx + i * 6.2 * scale
-        c.line([(x, cy + 22 * scale), (x, cy + 32 * scale)], rgb(dark, 230), 1.4)
-    c.line([(cx - 15 * scale, cy + 22 * scale), (cx + 15 * scale, cy + 22 * scale)], rgb(dark, 200), 1.2)
-    # crack
-    c.line([(cx + 6 * scale, cy - 33 * scale), (cx + 2 * scale, cy - 24 * scale), (cx + 7 * scale, cy - 17 * scale)], rgb(dark, 180), 1.2)
-
-
-def draw_fireball_bottle(c, cx, cy):
-    # big amber bottle, body from cy-20 to cy+200; cx=1532
-    g = Canvas(c.w, c.h)
-    g.ellipse((cx - 64, cy - 40, cx + 48, cy + 220), fill=(255, 128, 32, 95))
-    c.paste(g.blur(20))
-    # bottle body silhouette
-    body = [
-        (cx - 16, cy - 18), (cx - 16, cy + 10), (cx - 44, cy + 44), (cx - 48, cy + 92),
-        (cx - 48, cy + 188), (cx - 40, cy + 206), (cx + 28, cy + 206), (cx + 36, cy + 188),
-        (cx + 36, cy + 92), (cx + 32, cy + 44), (cx + 2, cy + 10), (cx + 2, cy - 18),
-    ]
-    # amber fill
-    c.polygon(body, fill=rgb((128, 46, 12), 255), outline=rgb((46, 22, 10), 255), width=2.4)
-    # glass highlights
-    c.polygon([(cx - 11, cy - 8), (cx - 11, cy + 8), (cx - 36, cy + 46), (cx - 40, cy + 88), (cx - 34, cy + 88), (cx - 29, cy + 50), (cx - 5, cy + 12), (cx - 5, cy - 8)], fill=rgb((255, 184, 96), 140))
-    c.line([(cx + 22, cy + 56), (cx + 26, cy + 100), (cx + 26, cy + 180)], rgb((54, 22, 10), 150), 3.0)
-    # amber internal glow
-    lg = Canvas(c.w, c.h)
-    lg.ellipse((cx - 28, cy + 60, cx + 18, cy + 180), fill=(246, 138, 34, 150))
-    c.paste(lg.blur(12))
-    # neck/cork
-    c.rect((cx - 14, cy - 42, cx + 0, cy - 18), fill=rgb((66, 46, 28), 255), outline=rgb((30, 18, 10), 255), width=1.8, radius=4)
-    c.rect((cx - 19, cy - 26, cx + 5, cy - 16), fill=rgb((44, 28, 18), 255), radius=3)
-    # label
-    lx0, ly0, lx1, ly1 = cx - 37, cy + 76, cx + 25, cy + 172
-    c.rect((lx0, ly0, lx1, ly1), fill=rgb((232, 208, 160), 255), outline=rgb((74, 42, 20), 255), width=2.0, radius=5)
-    c.rect((lx0 + 4, ly0 + 4, lx1 - 4, ly1 - 4), outline=rgb(CRIMSON, 200), width=1.1, radius=3)
-    f_big = font("Cinzel.ttf", 11.2, 800)
-    # vertical label text "FIREBALL" letter by letter
-    letters = "FIREBALL"
-    start_y = ly0 + 27
-    for i, ch in enumerate(letters):
-        c.text((cx - 4, start_y + i * 9.3), ch, f_big, rgb(CRIMSON, 255), anchor="mm")
-    # tiny flame icon at top center of label
-    c.polygon([(cx - 4, ly0 + 9), (cx + 1, ly0 + 15), (cx - 4, ly0 + 20), (cx - 9, ly0 + 15)], fill=rgb((200, 70, 20), 240))
-    # side text
-    try:
-        f_tiny = ImageFont.truetype(os.path.join(FONTS, "Cinzel.ttf"), int(4.9 * S))
-        f_tiny.set_variation_by_axes([700])
-        # small "MANA TONIC" vertical on right side of label
-        for i, ch in enumerate("MANA"):
-            c.d.text(((cx + 14) * S, (ly0 + 66 + i * 6.2) * S), ch, font=f_tiny, fill=rgb((78, 46, 24), 230), anchor="mm")
-    except Exception:
-        pass
-    c.line([(lx0 + 12, ly1 - 20), (lx1 - 10, ly1 - 20)], rgb((78, 46, 24), 150), 1.0)
-    # tiny fireball liquor glasses at lower-left of bottle
-    for gx, gy, sc in [(cx - 46, cy + 190, 0.78), (cx - 22, cy + 202, 0.86)]:
-        gw = 12 * sc
-        gh = 15 * sc
-        c.polygon([(gx - gw, gy - gh), (gx + gw, gy - gh), (gx + gw * 0.72, gy), (gx - gw * 0.72, gy)], fill=rgb((255, 154, 52, 150)), outline=rgb((250, 220, 160), 180), width=1.2)
-        c.ellipse((gx - gw * 0.72, gy - 3, gx + gw * 0.72, gy + 2), fill=rgb((255, 200, 90), 190), outline=rgb((250, 230, 180), 180), width=1.0)
-        c.ellipse((gx - gw, gy - gh - 2, gx + gw, gy - gh + 3), outline=rgb((240, 220, 180), 170), width=1.1)
-        # flame above glass
-        c.polygon([(gx, gy - gh - 18), (gx + 5, gy - gh - 7), (gx, gy - gh - 3), (gx - 5, gy - gh - 7)], fill=rgb((100, 190, 255), 230))
-
-
-def draw_side_left(c, rng):
-    # subtle strip glow
-    g = Canvas(c.w, c.h)
-    g.ellipse((20, 40, 150, 950), fill=(18, 46, 82, 90))
-    c.paste(g.blur(20))
-    # top scroll line
-    c.line([(24, 34), (24, 960)], rgb(GOLD_DARK, 120), 1.4)
-    for y in range(50, 950, 52):
-        diamond(c, 24, y, 2.4, rgb(GOLD, 160))
-    # wizard hat
-    draw_wizards_hat(c, 78, 168, (146, 32, 36), (74, 14, 20), mirror=-1, rng=rng)
-    # moon & stars around hat
-    c.circle(126, 62, 7, fill=rgb(GOLD_LIGHT, 210))
-    c.circle(130, 59, 6, fill=rgb(NAVY, 255))
-    # goblet
-    draw_goblet(c, 78, 262, 1.0)
-    # ornate X / crossed wands on side
-    for sgn, y in [(1, 330), (-1, 330)]:
-        pass
-    c.line([(46, 318), (112, 382)], rgb(GOLD_DARK, 140), 2.0)
-    c.line([(112, 318), (46, 382)], rgb(GOLD_DARK, 140), 2.0)
-    draw_sparkle(c, 79, 350, 7, rgb(GOLD_LIGHT, 210), GOLD)
-    # potion
-    draw_potion(c, 78, 438, kind="fire")
-    # candle + books on lower left
-    draw_book(c, 12, 724, 104, 24, (72, 34, 28))
-    draw_book(c, 20, 700, 96, 24, (44, 58, 40))
-    draw_book(c, 8, 676, 108, 24, (92, 58, 32))
-    draw_candle(c, 74, 676, h=58, w=20)
-    # small red crystals at side of candle
-    for i, (dx, dy, sc) in enumerate([(24, 884, 1.0), (118, 900, 0.8), (132, 884, 0.65)]):
-        col = (166, 34, 44) if i == 0 else (210, 62, 60)
-        g2 = Canvas(c.w, c.h)
-        g2.ellipse((dx - 14, dy - 18, dx + 14, dy + 10), fill=rgb(col, 100))
-        c.paste(g2.blur(6))
-        c.polygon([(dx, dy - 20 * sc), (dx + 11 * sc, dy - 2 * sc), (dx + 4 * sc, dy + 10 * sc), (dx - 6 * sc, dy + 10 * sc), (dx - 12 * sc, dy - 3 * sc)], fill=rgb(col, 240), outline=rgb(mix(col, (255, 255, 255), 0.25), 220), width=1.2)
-        c.polygon([(dx, dy - 20 * sc), (dx + 3 * sc, dy + 4 * sc), (dx - 3 * sc, dy + 4 * sc)], fill=rgb(mix(col, (255, 220, 200), 0.4), 200))
-    # open book bottom
-    draw_open_book(c, 76, 900, 0.95)
-    # tiny blue gem near bottom
-    draw_gem(c, 132, 838, 11, (66, 144, 220))
-    # small stars / sparkles
-    draw_stars_scatter(c, rng, (34, 470, 132, 640), 10, GOLD_LIGHT)
-
-
-def draw_gem(c, x, y, r, col):
-    g = Canvas(c.w, c.h)
-    g.ellipse((x - r * 2, y - r * 2, x + r * 2, y + r * 2), fill=rgb(col, 90))
-    c.paste(g.blur(r * 0.8))
-    c.polygon([(x, y - r * 1.2), (x + r, y - r * 0.2), (x + r * 0.5, y + r), (x - r * 0.5, y + r), (x - r, y - r * 0.2)], fill=rgb(col, 235), outline=rgb(mix(col, (255, 255, 255), 0.5), 230), width=1.3)
-    c.polygon([(x, y - r * 1.2), (x + r * 0.35, y + 0.1 * r), (x - r * 0.35, y + 0.1 * r)], fill=rgb(mix(col, (255, 255, 255), 0.45), 190))
-
-
-def draw_side_right(c, rng):
-    g = Canvas(c.w, c.h)
-    g.ellipse((1452, 30, 1586, 960), fill=(18, 42, 82, 100))
-    c.paste(g.blur(20))
-    c.line([(1576, 34), (1576, 960)], rgb(GOLD_DARK, 120), 1.4)
-    for y in range(50, 950, 52):
-        diamond(c, 1576, y, 2.4, rgb(GOLD, 160))
-    # blue wizard hat (mirrored composition)
-    draw_wizards_hat(c, 1522, 168, (28, 72, 128), (12, 32, 66), mirror=1, rng=rng)
-    c.circle(1472, 64, 7, fill=rgb(GOLD_LIGHT, 200))
-    c.circle(1468, 61, 6, fill=rgb(NAVY, 255))
-    # goblet
-    draw_goblet(c, 1522, 262, 1.0)
-    for sgn, y in []:
-        pass
-    c.line([(1488, 318), (1554, 382)], rgb(GOLD_DARK, 140), 2.0)
-    c.line([(1554, 318), (1488, 382)], rgb(GOLD_DARK, 140), 2.0)
-    draw_sparkle(c, 1521, 350, 7, rgb(GOLD_LIGHT, 210), GOLD)
-    # potion
-    draw_potion(c, 1522, 438, kind="blue")
-    # big fireball bottle
-    draw_fireball_bottle(c, 1522, 552)
-    # blue crystals bottom-left
-    for i, (dx, dy, sc) in enumerate([(1470, 934, 1.0), (1490, 950, 0.82), (1460, 956, 0.72), (1504, 943, 0.55)]):
-        col = (70, 160, 235) if i % 2 == 0 else (116, 204, 255)
-        draw_gem(c, dx, dy, 13 * sc, col)
-    # skull bottom right
-    draw_skull(c, 1540, 898, 0.86)
-    # stars
-    draw_stars_scatter(c, rng, (1462, 650, 1500, 760), 5, GOLD_LIGHT)
-    draw_stars_scatter(c, rng, (1480, 760, 1580, 960), 5, GOLD_LIGHT)
-
-
-# ----------------------------------------------------------------------------
-# CARDS
-# ----------------------------------------------------------------------------
-RANK_INFO = [
-    ("A", "ace"), ("2", "two"), ("3", "three"), ("4", "four"), ("5", "five"),
-    ("6", "six"), ("7", "seven"), ("8", "eight"), ("9", "nine"), ("10", "ten"),
-    ("J", "jack"), ("Q", "queen"), ("K", "king"),
-]
-SUITS = ["spades", "hearts", "diamonds", "clubs"]
-SUIT_GLYPH_NAME = {"spades": "SPADES", "hearts": "HEARTS", "diamonds": "DIAMONDS", "clubs": "CLUBS"}
 
 def make_card_back(path):
     W, H = 300, 420
     c = Canvas(W, H)
-    # mask outside rounded corners transparent
     mask = Image.new("L", (W * S, H * S), 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, W * S - 1, H * S - 1), radius=16 * S, fill=255)
     # navy textured background
@@ -873,13 +515,14 @@ def make_card_back(path):
     arr = np.clip(arr + n[..., None] * 8, 0, 255).astype(np.uint8)
     c.img = Image.fromarray(arr, "RGB").convert("RGBA")
     c.d = ImageDraw.Draw(c.img, "RGBA")
-    # border lines
-    c.rect((9, 9, W - 9, H - 9), outline=rgb(GOLD, 240), width=2.6, radius=12)
-    c.rect((17, 17, W - 17, H - 17), outline=rgb(GOLD_LIGHT, 150), width=1.0, radius=8)
-    c.rect((23, 23, W - 23, H - 23), outline=rgb(GOLD_DARK, 200), width=0.8, radius=6)
+    # border lines — crisp double gold frame with dark edge bevel
+    c.rect((6, 6, W - 6, H - 6), outline=rgb((6, 10, 18), 255), width=4.0, radius=13)
+    c.rect((9, 9, W - 9, H - 9), outline=rgb(GOLD, 245), width=2.8, radius=12)
+    c.rect((16, 16, W - 16, H - 16), outline=rgb(GOLD_LIGHT, 168), width=1.1, radius=8)
+    c.rect((22, 22, W - 22, H - 22), outline=rgb(GOLD_DARK, 210), width=0.9, radius=6)
     # corner diamonds
     for x, y in [(27, 27), (W - 27, 27), (27, H - 27), (W - 27, H - 27)]:
-        diamond(c, x, y, 4.0, rgb(GOLD, 230))
+        diamond(c, x, y, 4.2, rgb(GOLD_LIGHT, 235), outline=rgb(GOLD_DARK, 220))
     # stars / moon pattern in background
     rng = random.Random(77)
     for _ in range(70):
@@ -891,16 +534,16 @@ def make_card_back(path):
     # central mandala
     cx, cy, R = W / 2, H / 2, 92
     glow = Canvas(W, H)
-    glow.circle(cx, cy, R + 8, fill=(60, 120, 190, 70))
+    glow.circle(cx, cy, R + 8, fill=(60, 120, 190, 74))
     c.paste(glow.blur(18))
-    ink_g, ink_b, ink_l = rgb(GOLD, 230), rgb((112, 154, 208), 180), rgb(GOLD_LIGHT, 210)
+    ink_g, ink_b, ink_l = rgb(GOLD, 235), rgb((112, 154, 208), 185), rgb(GOLD_LIGHT, 220)
     for r, col, w in [(R, ink_g, 2.4), (R - 8, ink_b, 1.1), (R - 24, ink_g, 1.3), (R - 42, ink_b, 1.25), (32, ink_g, 1.5)]:
         c.circle(cx, cy, r, outline=col, width=w)
     for i in range(72):
         ang = 2 * math.pi * i / 72
         r1 = R - 8
         r2 = R - (17 if i % 3 == 0 else 13)
-        c.line([(cx + r1 * math.cos(ang), cy + r1 * math.sin(ang)), (cx + r2 * math.cos(ang), cy + r2 * math.sin(ang))], rgb(GOLD_LIGHT, 150 if i % 3 == 0 else 95), 1.0)
+        c.line([(cx + r1 * math.cos(ang), cy + r1 * math.sin(ang)), (cx + r2 * math.cos(ang), cy + r2 * math.sin(ang))], rgb(GOLD_LIGHT, 155 if i % 3 == 0 else 95), 1.0)
     # star polygon {8/3}
     pts = []
     for i in range(8):
@@ -909,6 +552,10 @@ def make_card_back(path):
     c.polygon(pts, outline=ink_l, width=1.8)
     pts = [(cx + (R - 26) * math.cos(-math.pi / 2 + 2 * math.pi * i / 8), cy + (R - 26) * math.sin(-math.pi / 2 + 2 * math.pi * i / 8)) for i in range(8)]
     c.polygon(pts, outline=ink_b, width=1.3)
+    # soft warm inner eye aura
+    eye_glow = Canvas(W, H)
+    eye_glow.ellipse((cx - 32, cy - 18, cx + 32, cy + 18), fill=(246, 196, 88, 92))
+    c.paste(eye_glow.blur(9))
     # inner eye / flame
     eye_w, eye_h = 54, 28
     eye = []
@@ -920,27 +567,39 @@ def make_card_back(path):
         t = i / 24
         ang = math.pi * t
         eye.append((cx + eye_w / 2 * math.cos(ang), cy + eye_h / 2 * math.sin(ang)))
-    c.polygon(eye, fill=rgb((10, 22, 40), 235), outline=rgb(GOLD_LIGHT, 240), width=2.0)
-    c.circle(cx, cy, 12.5, fill=rgb((240, 186, 74), 255), outline=rgb(GOLD_DARK, 255), width=1.6)
+    c.polygon(eye, fill=rgb((10, 22, 40), 238), outline=rgb(GOLD_LIGHT, 245), width=2.0)
+    c.circle(cx, cy, 12.5, fill=rgb((242, 188, 76), 255), outline=rgb(GOLD_DARK, 255), width=1.6)
     c.ellipse((cx - 4.5, cy - 11, cx + 4.5, cy + 11), fill=rgb((16, 18, 30), 255))
-    c.circle(cx - 4, cy - 5, 2.3, fill=rgb((255, 246, 214), 240))
+    c.circle(cx - 4, cy - 5, 2.3, fill=rgb((255, 248, 220), 245))
     # rays below eye / crescent
     for i in range(12):
         ang = math.pi + 2 * math.pi * i / 12
         r1, r2 = 62, 78
-        c.line([(cx + r1 * math.cos(ang), cy + r1 * math.sin(ang)), (cx + r2 * math.cos(ang), cy + r2 * math.sin(ang))], rgb(GOLD, 140), 1.2)
+        c.line([(cx + r1 * math.cos(ang), cy + r1 * math.sin(ang)), (cx + r2 * math.cos(ang), cy + r2 * math.sin(ang))], rgb(GOLD, 145), 1.2)
     # corner ornaments inside
     for (x, y, sx, sy) in [(36, 36, 1, 1), (W - 36, 36, -1, 1), (36, H - 36, 1, -1), (W - 36, H - 36, -1, -1)]:
-        scroll_corner(c, x, y, sx, sy, rgb(GOLD, 175), size=34, width=1.4)
+        scroll_corner(c, x, y, sx, sy, rgb(GOLD, 180), size=34, width=1.4)
     # top and bottom crescent/crown emblems
     for yy, flip in ((64, -1), (H - 64, 1)):
-        c.polygon(four_point_star(cx, yy, 10, 0.3), fill=rgb(GOLD_LIGHT, 220))
+        c.polygon(four_point_star(cx, yy, 10, 0.3), fill=rgb(GOLD_LIGHT, 225))
         for sgn in (-1, 1):
-            c.line([(cx + sgn * 24, yy), (cx + sgn * 74, yy)], rgb(GOLD, 140), 1.1)
-            diamond(c, cx + sgn * 83, yy, 3.2, rgb(GOLD, 190))
-    # apply rounded mask
+            c.line([(cx + sgn * 24, yy), (cx + sgn * 74, yy)], rgb(GOLD, 145), 1.1)
+            diamond(c, cx + sgn * 83, yy, 3.2, rgb(GOLD, 195))
+    # apply rounded mask and save crisp RGBA so corners never render black triangles
     c.img.putalpha(mask)
-    c.finish(W, H).convert("RGB").save(path, "PNG", optimize=True)
+    c.finish(W, H).save(path, "PNG", optimize=True)
+
+
+# ----------------------------------------------------------------------------
+# CARDS
+# ----------------------------------------------------------------------------
+RANK_INFO = [
+    ("A", "ace"), ("2", "two"), ("3", "three"), ("4", "four"), ("5", "five"),
+    ("6", "six"), ("7", "seven"), ("8", "eight"), ("9", "nine"), ("10", "ten"),
+    ("J", "jack"), ("Q", "queen"), ("K", "king"),
+]
+SUITS = ["spades", "hearts", "diamonds", "clubs"]
+SUIT_GLYPH_NAME = {"spades": "SPADES", "hearts": "HEARTS", "diamonds": "DIAMONDS", "clubs": "CLUBS"}
 
 
 def card_canvas(is_dark=False, accent=(30, 38, 58)):
@@ -969,7 +628,7 @@ def finish_card(c, W, H, path):
     mask = Image.new("L", (W * S, H * S), 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, W * S - 1, H * S - 1), radius=16 * S, fill=255)
     c.img.putalpha(mask)
-    c.finish(W, H).convert("RGB").save(path, "PNG", optimize=True)
+    c.finish(W, H).save(path, "PNG", optimize=True)
 
 
 def card_common_frame(c, W, H, suit_key, dark=False, accent=None):
@@ -985,21 +644,18 @@ def card_common_frame(c, W, H, suit_key, dark=False, accent=None):
 
 
 def draw_rank_index(c, rank_glyph, suit_key, dark=False):
-    W, H = 300, 420
     primary = SUIT_COLORS[suit_key]
-    text_col = (240, 218, 168) if dark else primary
-    accent = SUIT_ACCENTS.get(suit_key, GOLD)
-    f = font("Cinzel.ttf", 42, 800)
-    # top left
-    c.text((22, 48), rank_glyph, f, rgb(text_col, 255), anchor="lm", stroke=0.6, stroke_fill=rgb(text_col, 90))
-    draw_suit(c, suit_key, 44, 78, 24, rgb(text_col, 255), hi=rgb((255, 255, 255), 60))
-    # bottom right: render to temporary card-sized layer, rotate 180
-    tmp = Canvas(W, H)
-    tmp.text((22, 48), rank_glyph, f, rgb(text_col, 255), anchor="lm")
-    draw_suit(tmp, suit_key, 44, 78, 24, rgb(text_col, 255))
-    rot = tmp.img.rotate(180, resample=Image.Resampling.BICUBIC)
-    c.img.alpha_composite(rot)
-    c.d = ImageDraw.Draw(c.img, "RGBA")
+    text_col = (244, 224, 174) if dark else primary
+    f = font("Cinzel.ttf", 44, 800)
+    # Top-left index only (omits rotated bottom-right index so it never collides with the ribbon).
+    if dark:
+        c.text((23.5, 49.5), rank_glyph, f, rgb((8, 6, 12), 185), anchor="lm")
+        draw_suit(c, suit_key, 45.2, 80.6, 25, rgb((8, 6, 12), 175))
+    else:
+        c.text((23.0, 49.2), rank_glyph, f, rgb((40, 24, 12), 62), anchor="lm")
+        draw_suit(c, suit_key, 45.0, 80.2, 25, rgb((40, 24, 12), 54))
+    c.text((22, 48), rank_glyph, f, rgb(text_col, 255), anchor="lm", stroke=0.6, stroke_fill=rgb(text_col, 95))
+    draw_suit(c, suit_key, 44, 79, 25, rgb(text_col, 255), hi=rgb((255, 255, 255), 70))
 
 
 def fit_cinzel_font(text, max_size, max_width, weight=800, min_size=10.0):
@@ -1051,49 +707,88 @@ def draw_ribbon_label(c, text, sub=None, dark=False, suit_key="spades"):
 
 
 def draw_pip_layout(c, rank_num, suit_key, aura=None):
-    # positions normalized in an area around x 76..224, y 94..340
+    # positions normalized in an area around x 72..228, y 96..338
     layouts = {
         2: [(0.5, 0.14), (0.5, 0.86)],
-        3: [(0.5, 0.14), (0.5, 0.5), (0.5, 0.86)],
-        4: [(0.27, 0.14), (0.73, 0.14), (0.27, 0.86), (0.73, 0.86)],
-        5: [(0.27, 0.14), (0.73, 0.14), (0.5, 0.5), (0.27, 0.86), (0.73, 0.86)],
-        6: [(0.27, 0.13), (0.73, 0.13), (0.27, 0.5), (0.73, 0.5), (0.27, 0.87), (0.73, 0.87)],
-        7: [(0.27, 0.13), (0.73, 0.13), (0.5, 0.31), (0.27, 0.5), (0.73, 0.5), (0.27, 0.87), (0.73, 0.87)],
-        8: [(0.27, 0.12), (0.73, 0.12), (0.5, 0.3), (0.27, 0.5), (0.73, 0.5), (0.5, 0.7), (0.27, 0.88), (0.73, 0.88)],
-        9: [(0.27, 0.1), (0.73, 0.1), (0.27, 0.37), (0.73, 0.37), (0.5, 0.5), (0.27, 0.63), (0.73, 0.63), (0.27, 0.9), (0.73, 0.9)],
-        10: [(0.27, 0.1), (0.73, 0.1), (0.27, 0.3), (0.73, 0.3), (0.5, 0.28), (0.27, 0.7), (0.73, 0.7), (0.5, 0.72), (0.27, 0.9), (0.73, 0.9)],
+        3: [(0.5, 0.14), (0.5, 0.50), (0.5, 0.86)],
+        4: [(0.24, 0.14), (0.76, 0.14), (0.24, 0.86), (0.76, 0.86)],
+        5: [(0.24, 0.14), (0.76, 0.14), (0.50, 0.50), (0.24, 0.86), (0.76, 0.86)],
+        6: [(0.24, 0.13), (0.76, 0.13), (0.24, 0.50), (0.76, 0.50), (0.24, 0.87), (0.76, 0.87)],
+        7: [(0.24, 0.13), (0.76, 0.13), (0.50, 0.315), (0.24, 0.50), (0.76, 0.50), (0.24, 0.87), (0.76, 0.87)],
+        8: [(0.24, 0.12), (0.76, 0.12), (0.50, 0.31), (0.24, 0.50), (0.76, 0.50), (0.50, 0.69), (0.24, 0.88), (0.76, 0.88)],
+        9: [(0.23, 0.10), (0.77, 0.10), (0.23, 0.365), (0.77, 0.365), (0.50, 0.50), (0.23, 0.635), (0.77, 0.635), (0.23, 0.90), (0.77, 0.90)],
+        10: [(0.23, 0.10), (0.77, 0.10), (0.50, 0.235), (0.23, 0.37), (0.77, 0.37), (0.23, 0.63), (0.77, 0.63), (0.50, 0.765), (0.23, 0.90), (0.77, 0.90)],
     }
     pts = layouts[rank_num]
-    area_x0, area_x1, area_y0, area_y1 = 80, 220, 98, 342
+    area_x0, area_x1, area_y0, area_y1 = 72, 228, 96, 338
     col = SUIT_COLORS[suit_key]
-    # aura/ring for magic pips
+    cx, cy = 150, 218
+
+    # Spell-family central arcane watermark so rank roles read at a glance.
     if aura is not None:
+        # 3–7 Black Magic (indigo) or Protection Magic (crimson-gold).
         ring_col = aura
         g = Canvas(c.w, c.h)
-        g.circle(150, 220, 86, fill=rgb(ring_col, 40))
-        c.paste(g.blur(16))
-        cx, cy = 150, 220
-        for r, w, a in [(94, 1.5, 110), (84, 0.9, 90), (52, 1.0, 80)]:
+        g.circle(cx, cy, 88, fill=rgb(ring_col, 42))
+        c.paste(g.blur(18))
+        for r, w, a in [(96, 1.8, 128), (85, 0.95, 96), (52, 1.0, 82)]:
             c.circle(cx, cy, r, outline=rgb(ring_col, a), width=w)
-        # tiny diamonds on ring
         for i in range(12):
             ang = 2 * math.pi * i / 12
-            diamond(c, cx + 94 * math.cos(ang), cy + 94 * math.sin(ang), 2.6, rgb(ring_col, 150))
-        # triangle / star
-        for k in range(2):
-            tri = [(cx + 84 * math.cos(-math.pi / 2 + k * math.pi / 3 + 2 * math.pi * i / 3), cy + 84 * math.sin(-math.pi / 2 + k * math.pi / 3 + 2 * math.pi * i / 3)) for i in range(3)]
-            c.polygon(tri, outline=rgb(ring_col, 85), width=1.1)
+            diamond(c, cx + 96 * math.cos(ang), cy + 96 * math.sin(ang), 2.8, rgb(ring_col, 160))
+        if suit_key in ("spades", "clubs"):
+            for k in range(2):
+                tri = [(cx + 84 * math.cos(-math.pi / 2 + k * math.pi / 3 + 2 * math.pi * i / 3), cy + 84 * math.sin(-math.pi / 2 + k * math.pi / 3 + 2 * math.pi * i / 3)) for i in range(3)]
+                c.polygon(tri, outline=rgb(ring_col, 98), width=1.2)
+        else:
+            star = [(cx + (84 if i % 2 == 0 else 44) * math.cos(-math.pi / 2 + math.pi * i / 8), cy + (84 if i % 2 == 0 else 44) * math.sin(-math.pi / 2 + math.pi * i / 8)) for i in range(16)]
+            c.polygon(star, outline=rgb(ring_col, 102), width=1.2)
+    elif rank_num == 2:
+        # Duel: interlocking twin circles.
+        duel_col = (146, 86, 40)
+        g = Canvas(c.w, c.h)
+        g.circle(cx, cy, 74, fill=rgb(duel_col, 28))
+        c.paste(g.blur(16))
+        c.circle(cx, cy - 22, 54, outline=rgb(duel_col, 96), width=1.6)
+        c.circle(cx, cy + 22, 54, outline=rgb(duel_col, 96), width=1.6)
+        c.line([(cx - 46, cy), (cx + 46, cy)], rgb(duel_col, 72), 1.2)
+    elif rank_num == 8:
+        # Octet Ward: teal octagonal shield sigil.
+        wcol = (34, 114, 128)
+        g = Canvas(c.w, c.h)
+        g.circle(cx, cy, 82, fill=rgb(wcol, 32))
+        c.paste(g.blur(16))
+        for r, w, a in [(90, 2.0, 118), (74, 1.1, 88)]:
+            oct_pts = [(cx + r * math.cos(math.pi / 8 + 2 * math.pi * i / 8), cy + r * math.sin(math.pi / 8 + 2 * math.pi * i / 8)) for i in range(8)]
+            c.polygon(oct_pts, outline=rgb(wcol, a), width=w)
+    elif rank_num == 9:
+        # Ninth Wave: radiating amber wave arcs.
+        fcol = (176, 82, 28)
+        g = Canvas(c.w, c.h)
+        g.circle(cx, cy, 88, fill=rgb(fcol, 34))
+        c.paste(g.blur(16))
+        for r, a in [(40, 110), (62, 95), (84, 80), (102, 62)]:
+            c.arc((cx - r, cy - r, cx + r, cy + r), 205, 335, rgb(fcol, a), 1.8)
+            c.arc((cx - r, cy - r, cx + r, cy + r), 25, 155, rgb(fcol, a), 1.8)
+    elif rank_num == 10:
+        # Reclaim: celestial orbit / cycle rings.
+        rcol = (74, 88, 126)
+        g = Canvas(c.w, c.h)
+        g.circle(cx, cy, 84, fill=rgb(rcol, 26))
+        c.paste(g.blur(16))
+        c.ellipse((cx - 88, cy - 42, cx + 88, cy + 42), outline=rgb(rcol, 92), width=1.4)
+        c.ellipse((cx - 46, cy - 92, cx + 46, cy + 92), outline=rgb(rcol, 92), width=1.4)
+        c.circle(cx, cy, 62, outline=rgb(rcol, 68), width=1.0)
     else:
-        # subtle watermark circle
-        c.circle(150, 220, 84, outline=rgb(SUIT_COLORS[suit_key], 30), width=1.2)
-    size = 42 if len(pts) <= 5 else 38 if len(pts) <= 8 else 34
+        c.circle(cx, cy, 84, outline=rgb(SUIT_COLORS[suit_key], 34), width=1.2)
+
+    size = 46 if len(pts) <= 5 else 40 if len(pts) <= 8 else 36
     for i, (nx, ny) in enumerate(pts):
         x = area_x0 + nx * (area_x1 - area_x0)
         y = area_y0 + ny * (area_y1 - area_y0)
         rot = math.pi if ny > 0.55 else 0.0
-        # drop shadow
-        draw_suit(c, suit_key, x + 1.6, y + 2.2, size, rgb((40, 22, 12), 45), rot=rot)
-        draw_suit(c, suit_key, x, y, size, rgb(col, 255), outline=rgb(mix(col, (0, 0, 0), 0.35), 180), rot=rot, hi=rgb((255, 255, 255), 70))
+        draw_suit(c, suit_key, x + 1.8, y + 2.4, size, rgb((36, 20, 10), 52), rot=rot)
+        draw_suit(c, suit_key, x, y, size, rgb(col, 255), outline=rgb(mix(col, (0, 0, 0), 0.42), 205), rot=rot, hi=rgb((255, 248, 232), 86))
     return pts
 
 
@@ -1131,214 +826,399 @@ def draw_arch(c, suit_key, accent):
     c.line([(72, 320), (228, 320)], rgb(GOLD, 180), 1.5)
 
 
-def shade_face(c, cx, cy, rx, ry, base=(233, 202, 164), side=(178, 132, 94), dark=(84, 50, 34)):
-    # face oval with side shadow
-    c.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=rgb(base, 255), outline=rgb(dark, 230), width=1.8)
-    c.ellipse((cx + rx * 0.25, cy - ry * 0.94, cx + rx * 0.97, cy + ry * 0.96), fill=rgb(side, 70))
-    # cheek
-    c.ellipse((cx - rx * 0.72, cy + ry * 0.12, cx - rx * 0.28, cy + ry * 0.42), fill=rgb((220, 130, 110), 42))
+def crescent_points(cx, cy, r_outer, r_inner, dx, dy):
+    """Exact boolean-difference crescent polygon (outer circle minus offset inner circle)."""
+    c1x, c1y = cx + dx, cy + dy
+    d = math.hypot(dx, dy)
+    if d <= abs(r_outer - r_inner) or d >= r_outer + r_inner:
+        return [(cx + r_outer * math.cos(2 * math.pi * i / 32), cy + r_outer * math.sin(2 * math.pi * i / 32)) for i in range(32)]
+    p_a, p_b = _circle_intersections(cx, cy, r_outer, c1x, c1y, r_inner)
 
+    def ang0(p):
+        return math.atan2(p[1] - cy, p[0] - cx)
 
-def draw_jack(c, suit_key):
-    accent = SUIT_ACCENTS[suit_key]
-    draw_arch(c, suit_key, accent)
-    # shoulders / tunic in harlequin diamonds
-    body = [(86, 324), (94, 270), (122, 252), (150, 244), (178, 252), (206, 270), (214, 324)]
-    c.polygon(body, fill=rgb(mix(SUIT_COLORS[suit_key], (40, 30, 50), 0.25), 255), outline=rgb((28, 20, 26), 255), width=2.0)
-    # clip diamonds by drawing inside body region manually
-    for iy, yy in enumerate(range(262, 326, 18)):
-        for ix, xx in enumerate(range(80, 226, 20)):
-            if 82 < xx < 218:
-                col = rgb(CRIMSON, 220) if (ix + iy) % 2 == 0 else rgb(GOLD, 215)
-                # tiny harlequin diamond only if within body triangle
-                if abs(xx - 150) < (yy - 232) * 1.25:
-                    diamond(c, xx, yy, 7.5, rgb(mix(col, (30, 20, 30), 0.15), 220))
-    # ruff collar scallops
-    for i in range(7):
-        x = 108 + i * 14
-        c.circle(x, 248 - abs(3 - i) * -1.2, 9.0, fill=rgb((238, 214, 164), 255), outline=rgb((72, 44, 26), 240), width=1.4)
-    # neck
-    c.rect((139, 224, 161, 250), fill=rgb((206, 168, 128), 255), outline=rgb((84, 50, 34), 230), width=1.6, radius=4)
-    # face
-    shade_face(c, 150, 194, 27, 33)
-    # ears
-    c.ellipse((117, 186, 128, 204), fill=rgb((214, 176, 136), 255), outline=rgb((84, 50, 34), 220), width=1.3)
-    c.ellipse((172, 186, 183, 204), fill=rgb((196, 156, 116), 255), outline=rgb((84, 50, 34), 220), width=1.3)
-    # hair tufts
-    for sx in (-1, 1):
-        c.polygon([(150 + sx * 22, 172), (150 + sx * 37, 190), (150 + sx * 38, 218), (150 + sx * 28, 204), (150 + sx * 24, 186)], fill=rgb((86, 52, 30), 255))
-    # eyes, brows, nose, grin
-    for sx in (-1, 1):
-        c.ellipse((150 + sx * 12 - 6, 188, 150 + sx * 12 + 6, 196), fill=rgb((248, 238, 214), 255))
-        c.circle(150 + sx * 12 + 1.5, 192, 2.6, fill=rgb((42, 28, 22), 255))
-        c.line([(150 + sx * 7, 183), (150 + sx * 20, 180)], rgb((68, 40, 26), 255), 2.2)
-    c.line([(150, 192), (146, 206), (152, 207)], rgb((120, 78, 54), 220), 1.8)
-    c.arc((136, 202, 164, 220), 20, 160, rgb((110, 38, 36), 240), 2.2)
-    # jester hat: three floppy points with bells
-    hat_col = mix(CRIMSON, SUIT_COLORS[suit_key], 0.25)
-    hat_alt = mix(GOLD, (200, 120, 40), 0.3)
-    pts1 = [(124, 180), (100, 140), (72, 118), (88, 152), (100, 170), (116, 174)]
-    pts2 = [(140, 176), (150, 126), (150, 92), (164, 128), (160, 176)]
-    pts3 = [(176, 180), (200, 140), (228, 118), (212, 152), (200, 170), (184, 174)]
-    for pts, col in [(pts1, hat_col), (pts3, hat_col), (pts2, hat_alt)]:
-        c.polygon(pts, fill=rgb(col, 255), outline=rgb((38, 24, 24), 255), width=2.0)
-    # headband
-    c.ellipse((116, 164, 184, 184), fill=rgb(GOLD, 240), outline=rgb((54, 34, 18), 255), width=2.0)
-    c.ellipse((123, 169, 177, 178), fill=rgb(mix(GOLD, (90, 60, 20), 0.22), 255))
-    # bells
-    for bx, by in [(71, 116), (150, 89), (229, 116)]:
-        c.line([(bx + (6 if bx < 150 else -6 if bx > 150 else 0), by + 16), (bx, by + 5)], rgb(GOLD, 230), 2.2)
-        c.circle(bx, by, 9.0, fill=rgb(GOLD_LIGHT, 255), outline=rgb((80, 52, 20), 255), width=1.8)
-        c.line([(bx - 6, by + 2), (bx + 6, by + 2)], rgb((96, 60, 24), 230), 1.4)
-        c.circle(bx, by + 4, 2.2, fill=rgb((60, 36, 18), 255))
-    # tiny staff / motif at bottom corners
-    draw_suit(c, suit_key, 100, 294, 22, rgb(GOLD_LIGHT, 220))
-    draw_suit(c, suit_key, 200, 294, 22, rgb(GOLD_LIGHT, 220))
+    def ang1(p):
+        return math.atan2(p[1] - c1y, p[0] - c1x)
 
-
-def draw_queen(c, suit_key, spade_queen=False):
-    accent = SUIT_ACCENTS[suit_key]
-    if spade_queen:
-        # special dark royal palette
-        draw_arch(c, "spades", (196, 160, 80))
-        # override arch interior darker wine
-        c.rect((76, 250, 224, 318), fill=rgb((24, 16, 26), 160))
-        gown = (72, 22, 42)
-        gown2 = (140, 36, 48)
-        hair = (24, 18, 24)
-        crown_col = (206, 168, 74)
+    arc_try = _arc_points(cx, cy, r_outer, ang0(p_a), ang0(p_b), n=28, ccw=True)
+    mid0 = arc_try[len(arc_try) // 2]
+    if math.hypot(mid0[0] - c1x, mid0[1] - c1y) < r_inner:
+        p_a, p_b = p_b, p_a
+        arc_outer = _arc_points(cx, cy, r_outer, ang0(p_a), ang0(p_b), n=28, ccw=True)
     else:
-        draw_arch(c, suit_key, accent)
-        gown = mix(SUIT_COLORS[suit_key], (120, 80, 130), 0.2)
-        gown2 = mix(SUIT_COLORS[suit_key], (240, 210, 160), 0.3)
-        hair = (92, 54, 30) if suit_key in ("hearts", "diamonds") else (38, 26, 24)
-        crown_col = GOLD
-    # gown / shoulders
-    body = [(84, 324), (94, 280), (114, 264), (150, 252), (186, 264), (206, 280), (216, 324)]
-    c.polygon(body, fill=rgb(gown, 255), outline=rgb((28, 20, 26), 255), width=2.1)
-    # neckline & trim
-    c.polygon([(126, 260), (150, 304), (174, 260)], fill=rgb(mix(gown, (240, 212, 160), 0.25), 255), outline=rgb(GOLD, 220), width=1.6)
-    c.line([(150, 304), (150, 324)], rgb(GOLD, 180), 1.8)
-    for i in range(4):
-        c.line([(92 + i * 2, 292 + i * 9), (128 + i * 2, 284 + i * 9)], rgb(GOLD, 120), 1.3)
-        c.line([(208 - i * 2, 292 + i * 9), (172 - i * 2, 284 + i * 9)], rgb(GOLD, 120), 1.3)
-    # neck
-    c.rect((140, 226, 160, 258), fill=rgb((226, 192, 152), 255), outline=rgb((84, 50, 34), 230), width=1.5)
-    c.polygon([(136, 240), (164, 240), (158, 250), (142, 250)], fill=rgb((214, 174, 132), 255))
-    # long hair behind shoulders
-    for sx in (-1, 1):
-        c.polygon([(150 + sx * 26, 158), (150 + sx * 48, 180), (150 + sx * 50, 248), (150 + sx * 38, 270), (150 + sx * 25, 242), (150 + sx * 30, 190)], fill=rgb(hair, 255), outline=rgb((24, 16, 18), 220), width=1.8)
-    # face
-    if spade_queen:
-        shade_face(c, 150, 188, 25, 33, base=(222, 206, 196), side=(138, 112, 124), dark=(40, 26, 40))
+        arc_outer = arc_try
+
+    arc_in_ccw = _arc_points(c1x, c1y, r_inner, ang1(p_b), ang1(p_a), n=24, ccw=True)
+    mid_in = arc_in_ccw[len(arc_in_ccw) // 2]
+    if math.hypot(mid_in[0] - cx, mid_in[1] - cy) < r_outer:
+        arc_inner = arc_in_ccw
     else:
-        shade_face(c, 150, 188, 25, 33, base=(240, 210, 178), side=(190, 144, 112), dark=(84, 50, 34))
-    # hair front framing face
-    c.polygon([(124, 166), (150, 152), (176, 166), (186, 196), (174, 180), (150, 170), (126, 180), (114, 196)], fill=rgb(hair, 255), outline=rgb((24, 16, 18), 200), width=1.4)
-    # eyes with kohl
-    for sx in (-1, 1):
-        ex = 150 + sx * 11
-        c.ellipse((ex - 7, 184, ex + 7, 193), fill=rgb((244, 236, 220), 255), outline=rgb((40, 26, 30), 240), width=1.4)
-        c.circle(ex + sx * 1.2, 188.5, 3.4, fill=rgb((64, 108, 120) if spade_queen else (56, 72, 46), 255))
-        c.circle(ex + sx * 1.2, 188.5, 1.4, fill=rgb((14, 12, 14), 255))
-        c.circle(ex - 1.5, 187, 0.9, fill=rgb((255, 255, 255), 220))
-        c.line([(ex - 8, 186 + sx * 0), (ex - 12 * 1, 182)] if sx == -1 else [(ex + 8, 186), (ex + 12, 182)], rgb((30, 20, 24), 240), 1.8)
-        c.line([(ex - 7, 179), (ex + 7, 176 + sx * 0.2)], rgb((64, 38, 28), 240), 1.6)
-    # nose & lips
-    c.line([(150, 189), (147, 201), (152, 203)], rgb((126, 82, 64), 200), 1.5)
-    c.polygon([(142, 210), (150, 208), (158, 210), (150, 216)], fill=rgb((150, 32, 46), 245), outline=rgb((80, 20, 26), 220), width=1.0)
-    # earrings
-    for sx in (-1, 1):
-        c.circle(150 + sx * 26, 206, 3.2, fill=rgb(GOLD_LIGHT, 250), outline=rgb((80, 52, 20), 220), width=1.0)
-        c.circle(150 + sx * 26, 214, 2.2, fill=rgb((60, 130, 220) if spade_queen else (150, 30, 40), 240))
-    # crown
-    if spade_queen:
-        # black iron crown with crimson jewels and a tiny skull motif
-        cc = (34, 28, 40)
-        c.polygon([(120, 162), (114, 130), (131, 144), (150, 116), (169, 144), (186, 130), (180, 162)], fill=rgb(cc, 255), outline=rgb(GOLD, 245), width=2.2)
-        c.ellipse((118, 154, 182, 170), fill=rgb(mix(cc, GOLD, 0.25), 255), outline=rgb(GOLD, 240), width=1.8)
-        for bx, by, col in [(132, 160, (174, 32, 44)), (150, 158, (200, 46, 52)), (168, 160, (174, 32, 44)), (150, 134, (90, 150, 230))]:
-            c.circle(bx, by, 4.0, fill=rgb(col, 250), outline=rgb((20, 12, 18), 230), width=1.0)
-        for bx, by in [(114, 130), (150, 116), (186, 130)]:
-            c.circle(bx, by, 3.2, fill=rgb(GOLD_LIGHT, 250))
-    else:
-        c.polygon([(121, 162), (112, 124), (131, 141), (150, 108), (169, 141), (188, 124), (179, 162)], fill=rgb(crown_col, 255), outline=rgb((76, 48, 18), 255), width=2.1)
-        c.ellipse((119, 154, 181, 169), fill=rgb(mix(crown_col, (90, 58, 20), 0.25), 255), outline=rgb((70, 42, 16), 240), width=1.8)
-        for bx, by, col in [(132, 160, accent), (150, 158, mix(SUIT_COLORS[suit_key], (200, 40, 60), 0.5)), (168, 160, accent), (150, 132, accent)]:
-            c.circle(bx, by, 3.6, fill=rgb(col, 250), outline=rgb((40, 24, 14), 230), width=1.0)
-        for bx, by in [(112, 124), (150, 108), (188, 124)]:
-            c.circle(bx, by, 3.2, fill=rgb(GOLD_LIGHT, 255), outline=rgb((76, 48, 18), 240), width=1.0)
-    # hand holding a small orb of suit energy (bottom center-left)
-    ocx, ocy = 150, 302
-    g = Canvas(c.w, c.h)
-    g.circle(ocx, ocy, 20, fill=rgb(accent if not spade_queen else (180, 40, 54), 130))
-    c.paste(g.blur(9))
-    c.circle(ocx, ocy, 12.5, fill=rgb((24, 34, 78) if spade_queen else mix(SUIT_COLORS[suit_key], (240, 230, 210), 0.25), 255), outline=rgb(GOLD_LIGHT, 240), width=1.8)
-    draw_suit(c, "spades", ocx, ocy, 17, rgb((246, 224, 160), 250) if spade_queen else rgb(GOLD_LIGHT, 240))
+        arc_inner = _arc_points(c1x, c1y, r_inner, ang1(p_b), ang1(p_a), n=24, ccw=False)
+
+    return arc_outer[:-1] + arc_inner[:-1]
 
 
-def draw_king(c, suit_key):
-    accent = SUIT_ACCENTS[suit_key]
-    draw_arch(c, suit_key, accent)
-    # heavy robe
-    robe = mix(SUIT_COLORS[suit_key], (30, 24, 36), 0.15)
-    body = [(78, 324), (88, 278), (112, 258), (150, 248), (188, 258), (212, 278), (222, 324)]
-    c.polygon(body, fill=rgb(robe, 255), outline=rgb((24, 18, 24), 255), width=2.2)
-    # fur collar
-    for i in range(9):
-        ang = math.pi + math.pi * i / 8
-        x = 150 + 64 * math.cos(ang)
-        y = 266 - 14 * math.sin(ang)
-        c.circle(x, y, 10.5, fill=rgb((226, 206, 168), 255), outline=rgb((78, 52, 30), 235), width=1.4)
-        c.circle(x + 2, y + 2, 4.5, fill=rgb((176, 148, 108), 160))
-    # robe trim
-    for i in range(5):
-        c.line([(104 + i * 3, 284 + i * 8), (140 + i * 2, 282 + i * 8)], rgb(GOLD, 150), 1.4)
-        c.line([(196 - i * 3, 284 + i * 8), (160 - i * 2, 282 + i * 8)], rgb(GOLD, 150), 1.4)
-    # neck
-    c.rect((138, 226, 162, 256), fill=rgb((206, 168, 128), 255), outline=rgb((84, 50, 34), 230), width=1.5)
-    # face
-    shade_face(c, 150, 190, 28, 33, base=(226, 192, 152), side=(176, 132, 96))
-    # hair sides
-    for sx in (-1, 1):
-        c.polygon([(150 + sx * 24, 174), (150 + sx * 38, 190), (150 + sx * 36, 216), (150 + sx * 28, 206), (150 + sx * 26, 186)], fill=rgb((82, 62, 48), 255))
-    # eyes / brows
-    for sx in (-1, 1):
-        c.ellipse((150 + sx * 12 - 7, 186, 150 + sx * 12 + 7, 193), fill=rgb((244, 234, 212), 255), outline=rgb((50, 32, 24), 230), width=1.3)
-        c.circle(150 + sx * 12 + sx * 1, 189.5, 2.8, fill=rgb((44, 30, 24), 255))
-        c.line([(150 + sx * 5, 180), (150 + sx * 21, 183 + sx * 0.5)], rgb((228, 220, 202), 240), 3.2)
-    # nose
-    c.line([(150, 188), (146, 202), (153, 204)], rgb((120, 78, 56), 220), 1.8)
-    # beard
-    beard = [(122, 198), (132, 202), (145, 200), (150, 206), (155, 200), (168, 202), (178, 198), (186, 220), (172, 242), (160, 260), (150, 270), (140, 260), (128, 242), (114, 220)]
-    c.polygon(beard, fill=rgb((206, 196, 176), 255), outline=rgb((92, 74, 58), 240), width=1.8)
-    for i in range(-3, 4):
-        c.line([(150 + i * 7, 214), (150 + i * 5.2, 250 - abs(i) * 3)], rgb((146, 128, 108), 120), 1.2)
-    # moustache
-    c.polygon([(150, 206), (134, 200), (124, 208), (140, 212), (150, 210)], fill=rgb((220, 212, 194), 255), outline=rgb((92, 74, 58), 200), width=1.0)
-    c.polygon([(150, 206), (166, 200), (176, 208), (160, 212), (150, 210)], fill=rgb((220, 212, 194), 255), outline=rgb((92, 74, 58), 200), width=1.0)
-    c.line([(140, 217), (160, 217)], rgb((112, 56, 44), 230), 2.0)
-    # crown (tall)
-    crown = [(119, 166), (110, 119), (130, 136), (140, 104), (150, 124), (160, 104), (170, 136), (190, 119), (181, 166)]
-    c.polygon(crown, fill=rgb(GOLD, 255), outline=rgb((72, 44, 16), 255), width=2.3)
-    c.ellipse((117, 156, 183, 174), fill=rgb(mix(GOLD, (90, 58, 20), 0.25), 255), outline=rgb((68, 40, 14), 245), width=2.0)
-    for i, (bx, col) in enumerate([(131, accent), (141, (150, 32, 40)), (150, SUIT_COLORS[suit_key]), (159, (150, 32, 40)), (169, accent)]):
-        if i % 2 == 0:
-            diamond(c, bx, 164, 4.4, rgb(col if col != accent else GOLD_LIGHT, 250), rgb((60, 36, 18), 230))
+def clip_to_poly(c, poly_pts, fn):
+    """Render `fn(sub_canvas)` clipped strictly inside `poly_pts`."""
+    sub = Canvas(c.w, c.h)
+    fn(sub)
+    m = Image.new("L", (c.w * S, c.h * S), 0)
+    ImageDraw.Draw(m).polygon(c._p(poly_pts), fill=255)
+    sub.img.putalpha(ImageChops.multiply(sub.img.getchannel("A"), m))
+    c.paste(sub)
+
+
+def head_contour(cx, cy, rx, ry, jaw=0.78):
+    """Sculpted human cranium, cheekbones, jaw taper, and rounded chin."""
+    pts = []
+    n = 56
+    for i in range(n):
+        t = 2.0 * math.pi * i / n
+        st = math.sin(t)
+        v = -math.cos(t)  # -1 at top of cranium, +1 at bottom of chin
+        if v <= 0.0:
+            w_scale = 1.0 + 0.025 * (st * st)
         else:
-            c.circle(bx, 164, 3.6, fill=rgb(col, 250), outline=rgb((40, 24, 14), 230), width=1.0)
-    c.circle(150, 164, 5.2, fill=rgb(accent, 250), outline=rgb((60, 36, 18), 240), width=1.2)
-    for bx, by in [(110, 119), (140, 104), (160, 104), (190, 119)]:
-        c.circle(bx, by, 3.4, fill=rgb(GOLD_LIGHT, 255), outline=rgb((72, 44, 16), 240), width=1.0)
-    # scepter at right
-    c.line([(205, 264), (198, 322)], rgb((72, 48, 26), 255), 3.2)
-    c.circle(207, 252, 9.5, fill=rgb(GOLD_LIGHT, 255), outline=rgb((72, 44, 16), 240), width=1.8)
-    draw_suit(c, suit_key, 207, 252, 13, rgb(SUIT_COLORS[suit_key], 255))
+            w_scale = 1.0 - (1.0 - jaw) * (v ** 1.35)
+        pts.append((cx + st * rx * w_scale, cy + v * ry))
+    return pts
+
+
+def draw_neck_and_ears(c, cx, cy, rx, ry, skin, dark=(74, 44, 32), neck_w=0.44, neck_bot=None, ears=True):
+    """Anatomical tapered neck (with trapezius flare & chin shadow) and sculpted ears."""
+    shadow_skin = mix(skin, dark, 0.28)
+    deep_skin = mix(skin, dark, 0.48)
+    y_top = cy + ry * 0.62
+    y_bot = neck_bot if neck_bot is not None else (cy + ry * 1.48)
+    nw = rx * neck_w
+    nw_base = nw * 1.34
+    neck_pts = (
+        _quad_pts((cx - nw, y_top), (cx - nw * 0.96, (y_top + y_bot) * 0.52), (cx - nw_base, y_bot), 8)
+        + [(cx + nw_base, y_bot)]
+        + _quad_pts((cx + nw_base, y_bot), (cx + nw * 0.96, (y_top + y_bot) * 0.52), (cx + nw, y_top), 8)[1:]
+    )
+    def _paint_neck(nc):
+        nc.polygon([(0, 0), (c.w, 0), (c.w, c.h), (0, c.h)], fill=rgb(mix(skin, shadow_skin, 0.35), 255))
+        sh = Canvas(c.w, c.h)
+        # Cast shadow from chin/jaw onto upper neck
+        sh.ellipse((cx - nw * 1.3, y_top - ry * 0.1, cx + nw * 1.35, y_top + (y_bot - y_top) * 0.58), fill=rgb(deep_skin, 145))
+        # Right-side cylindrical shading
+        sh.rect((cx + nw * 0.15, y_top, cx + nw_base * 1.4, y_bot + 10), fill=rgb(shadow_skin, 110))
+        nc.paste(sh.blur(max(1.8, rx * 0.12)))
+
+    clip_to_poly(c, neck_pts, _paint_neck)
+    c.line(neck_pts[:9], rgb(dark, 220), 1.5)
+    c.line(neck_pts[10:], rgb(dark, 220), 1.5)
+
+    if ears:
+        ey0, ey1 = cy - ry * 0.08, cy + ry * 0.34
+        ew = rx * 0.22
+        for sx in (-1, 1):
+            ex0 = cx + sx * (rx * 0.93)
+            ear_col = mix(skin, shadow_skin, 0.25 if sx == -1 else 0.55)
+            ebox = (min(ex0, ex0 + sx * ew), ey0, max(ex0, ex0 + sx * ew), ey1)
+            c.ellipse(ebox, fill=rgb(ear_col, 255), outline=rgb(dark, 215), width=1.3)
+            ibox = (min(ex0, ex0 + sx * ew * 0.58), ey0 + (ey1 - ey0) * 0.24, max(ex0, ex0 + sx * ew * 0.58), ey1 - (ey1 - ey0) * 0.24)
+            c.ellipse(ibox, fill=rgb(mix(ear_col, dark, 0.28), 185))
+
+
+def shade_face(c, cx, cy, rx, ry, base=(233, 202, 164), side=(178, 132, 94), dark=(84, 50, 34), jaw=0.78, blush=0.18, brow_shadow=True):
+    """Smooth painterly 3D head shading clipped to an anatomical jaw/cranium silhouette."""
+    pts = head_contour(cx, cy, rx, ry, jaw=jaw)
+
+    # Soft cast shadow beneath chin
+    chin_sh = Canvas(c.w, c.h)
+    chin_sh.ellipse((cx - rx * 0.48, cy + ry * 0.78, cx + rx * 0.48, cy + ry * 1.16), fill=rgb(dark, 72))
+    c.paste(chin_sh.blur(max(1.8, rx * 0.12)))
+
+    def _paint_face(fc):
+        fc.rect((cx - rx * 1.4, cy - ry * 1.4, cx + rx * 1.4, cy + ry * 1.4), fill=rgb(base, 255))
+        sh = Canvas(c.w, c.h)
+        # Smooth 3D side/jaw shadow (right side + subtle left rim for roundness)
+        sh.ellipse((cx + rx * 0.12, cy - ry * 1.1, cx + rx * 1.55, cy + ry * 1.25), fill=rgb(side, 115))
+        sh.ellipse((cx - rx * 1.48, cy - ry * 0.9, cx - rx * 0.68, cy + ry * 1.1), fill=rgb(side, 52))
+        # Lower jaw / under-cheekbone contour
+        sh.ellipse((cx - rx * 1.05, cy + ry * 0.56, cx + rx * 1.05, cy + ry * 1.42), fill=rgb(side, 78))
+        # Forehead, nose-bridge, and upper-left cheekbone highlight
+        hi_col = mix(base, (255, 250, 240), 0.58)
+        sh.ellipse((cx - rx * 0.72, cy - ry * 0.78, cx + rx * 0.22, cy - ry * 0.10), fill=rgb(hi_col, 90))
+        sh.ellipse((cx - rx * 0.62, cy - ry * 0.12, cx - rx * 0.12, cy + ry * 0.24), fill=rgb(hi_col, 56))
+        if blush > 0:
+            b_alpha = int(clamp(blush * 255, 0, 120))
+            b_col = mix(base, (214, 102, 96), 0.62)
+            for sx in (-1, 1):
+                bx = cx + sx * rx * 0.48
+                sh.ellipse((bx - rx * 0.24, cy + ry * 0.06, bx + rx * 0.24, cy + ry * 0.34), fill=rgb(b_col, b_alpha))
+        if brow_shadow:
+            sh.ellipse((cx - rx * 1.15, cy - ry * 1.22, cx + rx * 1.15, cy - ry * 0.46), fill=rgb(mix(side, dark, 0.45), 76))
+        fc.paste(sh.blur(max(2.4, rx * 0.24)))
+
+    clip_to_poly(c, pts, _paint_face)
+    c.line(pts + [pts[0]], rgb(dark, 235), 1.8)
+    return pts
+
+
+def draw_aligned_eyes(
+    c,
+    cx,
+    y,
+    sep,
+    ew,
+    eh,
+    iris=(68, 96, 124),
+    sclera=(248, 242, 228),
+    lid=(38, 24, 22),
+    brow_col=(62, 42, 28),
+    brow_style="neutral",
+     brow_w=2.1,
+    gaze=(0.0, 0.0),
+    kohl=False,
+    glow=None,
+    slit=False,
+    wink_right=False,
+    skip_right=False,
+):
+    """Focused, aligned eyes (identical gaze vector on both eyes — never wall-eyed or crossed)."""
+    gx, gy = gaze
+    for sx in (-1, 1):
+        ex = cx + sx * sep
+        if skip_right and sx == 1:
+            continue
+        if wink_right and sx == 1:
+            w_pts = _quad_pts((ex - ew * 1.05, y + eh * 0.15), (ex, y - eh * 0.85), (ex + ew * 1.08, y + eh * 0.08), 10)
+            c.line(w_pts, rgb(lid, 245), 2.2)
+            c.line([(ex + ew * 0.9, y), (ex + ew * 1.25, y - eh * 0.35)], rgb(lid, 210), 1.5)
+        else:
+            if glow is not None:
+                _glow(c, max(3.5, ew * 0.7), lambda g, ex=ex: g.ellipse((ex - ew * 1.35, y - eh * 1.5, ex + ew * 1.35, y + eh * 1.5), fill=rgb(glow, 135)))
+            in_pt = (ex - sx * ew, y + eh * 0.14)
+            out_pt = (ex + sx * ew, y - eh * (0.14 if kohl else 0.02))
+            up_arc = _cubic_pts(
+                in_pt,
+                (ex - sx * ew * 0.42, y - eh * 1.18),
+                (ex + sx * ew * 0.48, y - eh * 1.16),
+                out_pt,
+                12,
+            )
+            lo_arc = _cubic_pts(
+                out_pt,
+                (ex + sx * ew * 0.44, y + eh * 1.02),
+                (ex - sx * ew * 0.38, y + eh * 1.02),
+                in_pt,
+                12,
+            )
+            eye_poly = up_arc[:-1] + lo_arc[:-1]
+
+            def _paint_eyeball(ec, ex=ex, eye_poly=eye_poly):
+                ec.polygon(eye_poly, fill=rgb(sclera, 255))
+                # Identical horizontal/vertical gaze shift for BOTH eyes!
+                icx = ex + gx * ew * 0.28
+                icy = y - eh * 0.06 + gy * eh * 0.22
+                ir = eh * 0.98
+                limbus = mix(iris, (8, 10, 16), 0.52) if glow is None else mix(iris, glow, 0.25)
+                ec.circle(icx, icy, ir, fill=rgb(iris, 255), outline=rgb(limbus, 245), width=max(0.9, ir * 0.18))
+                # Lower iris luminous bounce
+                ec.arc((icx - ir * 0.72, icy - ir * 0.72, icx + ir * 0.72, icy + ir * 0.72), 25, 155, rgb(mix(iris, (255, 250, 230), 0.48), 210), max(1.0, ir * 0.24))
+                # Pupil
+                if slit:
+                    ec.ellipse((icx - ir * 0.22, icy - ir * 0.78, icx + ir * 0.22, icy + ir * 0.78), fill=rgb((10, 12, 18), 255))
+                else:
+                    pr = ir * (0.42 if glow is not None else 0.46)
+                    p_col = mix(glow, (255, 255, 255), 0.55) if glow is not None else (14, 12, 16)
+                    ec.circle(icx, icy, pr, fill=rgb(p_col, 255))
+                # Soft upper-lid shadow across top of sclera & iris
+                ec.polygon(
+                    [(ex - ew * 1.4, y - eh * 1.5), (ex + ew * 1.4, y - eh * 1.5), (ex + ew * 1.4, y - eh * 0.24), (ex - ew * 1.4, y - eh * 0.24)],
+                    fill=rgb((18, 12, 16), 64 if glow is None else 42),
+                )
+                # Consistent upper-left specular catchlight on both eyes
+                ec.circle(icx - ir * 0.30, icy - ir * 0.26, max(0.85, ir * 0.22), fill=rgb((255, 255, 255), 235))
+
+            clip_to_poly(c, eye_poly, _paint_eyeball)
+            # Subtle lower lid & rich upper lash line
+            c.line(lo_arc, rgb(mix(lid, (120, 80, 68), 0.35), 185), max(1.0, eh * 0.30))
+            c.line(up_arc, rgb(lid, 250), max(1.5, eh * (0.52 if kohl else 0.44)))
+            if kohl:
+                c.line([out_pt, (ex + sx * (ew * 1.32), y - eh * 0.46)], rgb(lid, 245), max(1.4, eh * 0.42))
+            # Subtle upper eyelid crease
+            crease = _quad_pts(
+                (ex - sx * ew * 0.78, y - eh * 0.72),
+                (ex, y - eh * 1.34),
+                (ex + sx * ew * 0.82, y - eh * 0.82),
+                8,
+            )
+            c.line(crease, rgb(lid, 78), max(0.8, eh * 0.22))
+
+        # Eyebrows
+        by = y - eh * 1.75
+        if brow_style == "stern":
+            b_pts = _quad_pts((ex - sx * ew * 0.95, by + eh * 0.42), (ex, by - eh * 0.10), (ex + sx * ew * 1.15, by - eh * 0.42), 8)
+        elif brow_style == "arched":
+            b_pts = _quad_pts((ex - sx * ew * 0.92, by + eh * 0.12), (ex + sx * ew * 0.10, by - eh * 0.58), (ex + sx * ew * 1.12, by + eh * 0.10), 10)
+        elif brow_style == "kind":
+            b_pts = _quad_pts((ex - sx * ew * 0.92, by - eh * 0.16), (ex, by - eh * 0.42), (ex + sx * ew * 1.08, by + eh * 0.22), 8)
+        elif brow_style == "cocked" and sx == 1:
+            b_pts = _quad_pts((ex - sx * ew * 0.92, by + eh * 0.10), (ex + sx * ew * 0.15, by - eh * 0.95), (ex + sx * ew * 1.12, by - eh * 0.10), 10)
+        else:
+            b_pts = _quad_pts((ex - sx * ew * 0.92, by + eh * 0.18), (ex, by - eh * 0.34), (ex + sx * ew * 1.10, by + eh * 0.04), 8)
+        c.line(b_pts, rgb(brow_col, 242), brow_w)
+
+
+def draw_sculpted_nose_and_mouth(
+    c,
+    cx,
+    eye_y,
+    nose_y,
+    mouth_y,
+    skin,
+    dark=(84, 50, 34),
+    lip_col=None,
+    expr="neutral",
+    scale=1.0,
+):
+    """Subtle 3D nose bridge/tip/nostril shadow and natural lips or smile."""
+    sh_col = mix(skin, dark, 0.48)
+    hi_col = mix(skin, (255, 250, 240), 0.45)
+    # Soft subtle shadow strictly beneath nose tip
+    c.ellipse((cx - 3.2 * scale, nose_y + 0.4 * scale, cx + 3.2 * scale, nose_y + 2.8 * scale), fill=rgb(sh_col, 42))
+    # Gentle highlight along nose bridge
+    c.line([(cx - 0.8 * scale, eye_y + 2.2 * scale), (cx - 1.0 * scale, nose_y - 1.5 * scale)], rgb(hi_col, 82), 1.35 * scale)
+    # Crisp shaded bridge + tip + nostril wing
+    nose_pts = [
+        (cx + 0.8 * scale, eye_y + 2.0 * scale),
+        (cx + 2.2 * scale, nose_y - 1.1 * scale),
+        (cx + 0.2 * scale, nose_y + 1.2 * scale),
+        (cx - 2.8 * scale, nose_y + 0.4 * scale),
+    ]
+    c.line(nose_pts, rgb(sh_col, 195), 1.35 * scale)
+    c.circle(cx - 2.0 * scale, nose_y + 0.6 * scale, 0.75 * scale, fill=rgb(dark, 110))
+
+    if expr == "none":
+        return
+    if lip_col is not None:
+        # Full sculpted royal/feminine lips with cupid's bow
+        lw = 8.0 * scale
+        lh = 3.0 * scale
+        up_lip = (
+            [(cx - lw, mouth_y)]
+            + _quad_pts((cx - lw, mouth_y), (cx - lw * 0.42, mouth_y - lh * 0.95), (cx - lw * 0.16, mouth_y - lh * 0.72), 5)[1:]
+            + [(cx, mouth_y - lh * 0.42), (cx + lw * 0.16, mouth_y - lh * 0.72)]
+            + _quad_pts((cx + lw * 0.16, mouth_y - lh * 0.72), (cx + lw * 0.42, mouth_y - lh * 0.95), (cx + lw, mouth_y), 5)[1:]
+            + [(cx, mouth_y + lh * 0.15)]
+        )
+        lo_lip = (
+            [(cx - lw * 0.92, mouth_y)]
+            + _quad_pts((cx - lw * 0.92, mouth_y), (cx, mouth_y + lh * 1.38), (cx + lw * 0.92, mouth_y), 10)[1:]
+            + [(cx, mouth_y + lh * 0.12)]
+        )
+        c.polygon(lo_lip, fill=rgb(mix(lip_col, (255, 215, 210), 0.18), 245))
+        c.polygon(up_lip, fill=rgb(mix(lip_col, dark, 0.16), 250))
+        c.line([(cx - lw, mouth_y - 0.2 * scale), (cx, mouth_y + lh * 0.18), (cx + lw, mouth_y - 0.2 * scale)], rgb(mix(lip_col, (20, 8, 12), 0.55), 230), 1.1 * scale)
+        c.ellipse((cx - lw * 0.28, mouth_y + lh * 0.22, cx + lw * 0.24, mouth_y + lh * 0.58), fill=rgb(mix(lip_col, (255, 235, 235), 0.52), 95))
+    elif expr == "smile":
+        mw = 9.5 * scale
+        pts = _quad_pts((cx - mw, mouth_y - 1.4 * scale), (cx, mouth_y + 4.4 * scale), (cx + mw, mouth_y - 1.8 * scale), 10)
+        c.line(pts, rgb(mix(dark, (130, 42, 42), 0.45), 235), 1.8 * scale)
+        c.arc((cx - 4.0 * scale, mouth_y + 1.2 * scale, cx + 4.0 * scale, mouth_y + 4.8 * scale), 20, 160, rgb(sh_col, 120), 1.1 * scale)
+    elif expr == "smirk":
+        mw = 9.0 * scale
+        pts = _quad_pts((cx - mw * 0.85, mouth_y + 0.6 * scale), (cx + mw * 0.1, mouth_y + 2.4 * scale), (cx + mw, mouth_y - 2.4 * scale), 10)
+        c.line(pts, rgb(mix(dark, (124, 42, 42), 0.4), 238), 1.8 * scale)
+    elif expr == "stern":
+        mw = 8.0 * scale
+        pts = _quad_pts((cx - mw, mouth_y + 0.9 * scale), (cx, mouth_y - 0.8 * scale), (cx + mw, mouth_y + 0.9 * scale), 8)
+        c.line(pts, rgb(mix(dark, (110, 46, 46), 0.35), 230), 1.7 * scale)
+        c.line([(cx - 3.5 * scale, mouth_y + 2.6 * scale), (cx + 3.5 * scale, mouth_y + 2.6 * scale)], rgb(sh_col, 115), 1.1 * scale)
+    else:
+        mw = 7.8 * scale
+        pts = _quad_pts((cx - mw, mouth_y), (cx, mouth_y + 1.2 * scale), (cx + mw, mouth_y), 8)
+        c.line(pts, rgb(mix(dark, (120, 50, 48), 0.4), 225), 1.65 * scale)
+
+
+def draw_curved_crown(c, cx, brow_y, half_w, peaks, fill_col, band_col, outline_col, gems=(), finials=True):
+    """3D crown that curves around the forehead (no hollow upside-down frisbee underside!)."""
+    # Soft cast shadow across forehead below the crown band
+    sh = Canvas(c.w, c.h)
+    sh.ellipse((cx - half_w * 0.96, brow_y - 2, cx + half_w * 0.96, brow_y + 11), fill=rgb((12, 8, 12), 95))
+    c.paste(sh.blur(3.2))
+
+    # Upper crown body from left temple through peaks to right temple
+    left_base = (cx - half_w, brow_y + 3.5)
+    right_base = (cx + half_w, brow_y + 3.5)
+    lower_rim = _quad_pts(right_base, (cx, brow_y - 4.5), left_base, 14)
+    body_pts = [left_base] + list(peaks) + [right_base] + lower_rim[1:]
+    c.polygon(body_pts, fill=rgb(fill_col, 255))
+    # Subtle cylindrical metallic shading on crown spires
+    hi_band = [(cx - half_w * 0.45, brow_y), (cx - half_w * 0.25, min(p[1] for p in peaks)), (cx + half_w * 0.05, min(p[1] for p in peaks)), (cx - half_w * 0.1, brow_y)]
+    clip_to_poly(c, body_pts, lambda sc: sc.polygon(hi_band, fill=rgb(mix(fill_col, (255, 252, 230), 0.35), 95)))
+    clip_to_poly(c, body_pts, lambda sc: sc.rect((cx + half_w * 0.32, min(p[1] for p in peaks) - 4, cx + half_w * 1.2, brow_y + 10), fill=rgb(mix(fill_col, (20, 12, 8), 0.35), 90)))
+    c.line([left_base] + list(peaks) + [right_base], rgb(outline_col, 255), 2.1)
+
+    # Curved jeweled brow band wrapping snugly around the forehead
+    band_top = _quad_pts((cx - half_w * 1.03, brow_y - 3.5), (cx, brow_y - 9.5), (cx + half_w * 1.03, brow_y - 3.5), 14)
+    band_bot = _quad_pts((cx + half_w * 1.01, brow_y + 5.5), (cx, brow_y + 0.5), (cx - half_w * 1.01, brow_y + 5.5), 14)
+    band_poly = band_top + band_bot
+    c.polygon(band_poly, fill=rgb(band_col, 255), outline=rgb(outline_col, 250), width=1.9)
+
+    for gx_off, g_col, g_kind, g_sz in gems:
+        u = gx_off / max(1.0, half_w)
+        gy = (brow_y - 4.5) + 4.8 * (u * u)
+        gx = cx + gx_off
+        if g_kind == "diamond":
+            diamond(c, gx, gy, g_sz, rgb(g_col, 255), rgb(outline_col, 240))
+        elif g_kind == "heart":
+            _heart(c, gx, gy, g_sz * 2.4, fill=rgb(g_col, 255), outline=rgb(outline_col, 240), width=1.0)
+        elif g_kind == "club":
+            _club(c, gx, gy - 1.0, g_sz * 2.6, rgb(g_col, 255), rgb(outline_col, 245), width=1.0)
+        else:
+            c.circle(gx, gy, g_sz, fill=rgb(g_col, 255), outline=rgb(outline_col, 235), width=1.0)
+            c.circle(gx - g_sz * 0.3, gy - g_sz * 0.3, max(0.7, g_sz * 0.28), fill=rgb((255, 255, 255), 190))
+
+    if finials:
+        for i, (px, py) in enumerate(peaks):
+            if i % 2 == 0:
+                c.circle(px, py, 3.1, fill=rgb(mix(fill_col, (255, 250, 224), 0.55), 255), outline=rgb(outline_col, 240), width=1.0)
+
+
+def draw_sleeved_hands(c, lx, ly, rx, ry, skin, sleeve_col, cuff_col, dark=(54, 34, 24), scale=1.0):
+    """Articulated sleeves, cuffs, and sculpted hands cupping/holding a central prop."""
+    sh_skin = mix(skin, dark, 0.24)
+    for sx, hx, hy in ((-1, lx, ly), (1, rx, ry)):
+        h_fill = skin if sx == -1 else mix(skin, sh_skin, 0.45)
+        # Forearm sleeve emerging from lower outer cloak
+        sl_pts = [
+            (hx + sx * 30 * scale, 324),
+            (hx + sx * 8 * scale, 324),
+            (hx - sx * 2 * scale, hy + 7 * scale),
+            (hx + sx * 12 * scale, hy - 5 * scale),
+        ]
+        c.polygon(sl_pts, fill=rgb(mix(sleeve_col, (12, 10, 16), 0.18 if sx == 1 else 0.0), 255), outline=rgb((18, 12, 18), 245), width=1.8)
+        # Embroidered cuff band
+        cuff_pts = [
+            (hx - sx * 3 * scale, hy + 6 * scale),
+            (hx + sx * 11 * scale, hy - 6 * scale),
+            (hx + sx * 15 * scale, hy - 2 * scale),
+            (hx + sx * 1 * scale, hy + 10 * scale),
+        ]
+        c.polygon(cuff_pts, fill=rgb(cuff_col, 255), outline=rgb(dark, 230), width=1.2)
+        # Sculpted palm + thumb + 3 curled fingers cupping inward
+        palm = (
+            _quad_pts((hx + sx * 7 * scale, hy - 5 * scale), (hx - sx * 3 * scale, hy - 9 * scale), (hx - sx * 10 * scale, hy - 3 * scale), 6)
+            + _quad_pts((hx - sx * 10 * scale, hy - 3 * scale), (hx - sx * 13 * scale, hy + 4 * scale), (hx - sx * 6 * scale, hy + 8 * scale), 6)[1:]
+            + _quad_pts((hx - sx * 6 * scale, hy + 8 * scale), (hx + sx * 3 * scale, hy + 9 * scale), (hx + sx * 7 * scale, hy - 5 * scale), 6)[1:]
+        )
+        c.polygon(palm, fill=rgb(h_fill, 255), outline=rgb(dark, 235), width=1.4)
+        # Thumb arching slightly above
+        thumb = _quad_pts((hx + sx * 4 * scale, hy - 4 * scale), (hx - sx * 2 * scale, hy - 10 * scale), (hx - sx * 8 * scale, hy - 6 * scale), 6)
+        c.line(thumb, rgb(dark, 200), 1.2)
+        # Subtle finger separation creases
+        for fk in (0, 1):
+            fy = hy + (0.5 + fk * 3.0) * scale
+            c.line([(hx - sx * 9.5 * scale, fy), (hx - sx * 3.0 * scale, fy + 0.8 * scale)], rgb(mix(h_fill, dark, 0.55), 165), 1.0)
 
 
 # ----------------------------------------------------------------------------
-# The Court: every Jack, Queen and King gets its own special dark card, palette
-# and illustrated scene (Cursed Queen keeps her own special path in make_card).
+# The Court & Jokers: 14 Bespoke Character Illustrations
 # ----------------------------------------------------------------------------
 COURT_META = {
     (10, "spades"): {"label": "JACK'S GUESS", "tint": (50, 56, 110), "glow": (116, 170, 255)},
@@ -1402,7 +1282,7 @@ def _coin(c, cx, cy, r, face=(245, 202, 88), rim=(120, 78, 26), hi=(255, 240, 17
     c.ellipse((cx - r * 0.55, cy - r * 0.62, cx - r * 0.15, cy - r * 0.30), fill=rgb(hi, int(alpha * 0.5)))
 
 
-def _mini_card(c, cx, cy, w, h, rot_deg, face, border, mark=None):
+def _mini_card(c, cx, cy, w, h, rot_deg, face, border, mark=None, glyph=None, glyph_col=None):
     r = math.radians(rot_deg)
 
     def tr(px, py, s=1.0):
@@ -1412,8 +1292,10 @@ def _mini_card(c, cx, cy, w, h, rot_deg, face, border, mark=None):
     pts = [tr(x, y) for x, y in corners]
     c.polygon(pts, fill=rgb(face, 255), outline=rgb(border, 255), width=1.7)
     inner = [tr(x, y, 0.78) for x, y in corners]
-    c.polygon(inner, outline=rgb(border, 190), width=0.9)
-    if mark is not None:
+    c.polygon(inner, outline=rgb(border, 185), width=0.9)
+    if glyph is not None:
+        c.text((cx, cy), glyph, font("Cinzel.ttf", min(w, h) * 0.62, 800), rgb(glyph_col or border, 245), anchor="mm")
+    elif mark is not None:
         c.polygon(four_point_star(cx, cy, min(w, h) * 0.22, 0.32), fill=rgb(mark, 245))
 
 
@@ -1429,122 +1311,356 @@ def _eye(c, cx, cy, w, h, iris, lid=(22, 20, 30), sclera=(246, 240, 224), glow=N
         t = i / 16
         x = cx - w + 2 * w * t
         pts.append((x, cy + h * (math.sin(math.pi * t) ** 0.9)))
-    c.polygon(pts, fill=rgb(sclera, 255), outline=rgb(lid, 255), width=2.0)
-    c.circle(cx, cy, h * 0.80, fill=rgb(iris, 255), outline=rgb(mix(iris, (10, 12, 20), 0.5), 255), width=1.2)
-    c.ellipse((cx - h * 0.30, cy - h * 0.72, cx + h * 0.30, cy + h * 0.72), fill=rgb((12, 12, 18), 255))
-    c.circle(cx - h * 0.30, cy - h * 0.30, max(1.2, h * 0.16), fill=rgb((255, 255, 255), 225))
-    c.line([(cx - w, cy), (cx - w - 7, cy - 5)], rgb(lid, 255), 2.0)
-    c.line([(cx + w, cy), (cx + w + 7, cy - 5)], rgb(lid, 255), 2.0)
+    c.polygon(pts, fill=rgb(sclera, 255), outline=rgb(lid, 255), width=1.8)
+    c.circle(cx, cy, h * 0.80, fill=rgb(iris, 255), outline=rgb(mix(iris, (10, 12, 20), 0.5), 255), width=1.1)
+    c.ellipse((cx - h * 0.28, cy - h * 0.72, cx + h * 0.28, cy + h * 0.72), fill=rgb((12, 12, 18), 255))
+    c.circle(cx - h * 0.28, cy - h * 0.28, max(1.1, h * 0.16), fill=rgb((255, 255, 255), 225))
 
 
 def _orb(c, cx, cy, r, inner, outer, glow=None, glow_r=None):
-    def gfn(g):
-        g.circle(cx, cy, glow_r or r * 2.0, fill=rgb(glow or inner, 130))
-    _glow(c, 8, gfn)
+    _glow(c, 8, lambda g: g.circle(cx, cy, glow_r or r * 2.0, fill=rgb(glow or inner, 130)))
     c.circle(cx, cy, r, fill=rgb(outer, 255), outline=rgb(mix(outer, (255, 240, 200), 0.55), 240), width=1.8)
     c.circle(cx, cy, r * 0.68, fill=rgb(inner, 255))
-    c.ellipse((cx - r * 0.52, cy - r * 0.58, cx - r * 0.12, cy - r * 0.18), fill=rgb((255, 255, 255), 150))
+    c.ellipse((cx - r * 0.52, cy - r * 0.58, cx - r * 0.12, cy - r * 0.18), fill=rgb((255, 255, 255), 145))
 
 
 def _court_arch(c, base, glow, trim=GOLD, inner_mix=0.24, stars=14, seed=9):
-    def quad(p0, p1, p2, n=16):
-        return [((1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t ** 2 * p2[0],
-                 (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t ** 2 * p2[1]) for t in [i / n for i in range(n + 1)]]
-
-    outer = quad((64, 210), (68, 118), (150, 74)) + quad((150, 74), (232, 118), (236, 210))[1:] + [(236, 322), (64, 322)]
-    inner = quad((73, 300), (77, 127), (150, 86)) + quad((150, 86), (223, 127), (227, 300))[1:] + [(227, 318), (73, 318)]
-    _glow(c, 12, lambda g: g.polygon(outer + [(236, 322), (64, 322)], fill=rgb(glow, 65)))
-    c.polygon(outer, fill=rgb(base, 242))
+    outer = _quad_pts((64, 210), (68, 118), (150, 74), 18) + _quad_pts((150, 74), (232, 118), (236, 210), 18)[1:] + [(236, 322), (64, 322)]
+    inner = _quad_pts((73, 300), (77, 127), (150, 86), 18) + _quad_pts((150, 86), (223, 127), (227, 300), 18)[1:] + [(227, 318), (73, 318)]
+    _glow(c, 12, lambda g: g.polygon(outer, fill=rgb(glow, 65)))
+    c.polygon(outer, fill=rgb(base, 244))
     c.polygon(inner, fill=rgb(mix(base, glow, inner_mix), 255), outline=rgb(trim, 215), width=1.9)
     for i in range(9):
         ang = math.pi + math.pi * i / 8
-        c.line([(150, 232), (150 + 72 * math.cos(ang), 232 + 88 * math.sin(ang))], rgb(glow, 52), 1.4)
+        c.line([(150, 232), (150 + 72 * math.cos(ang), 232 + 88 * math.sin(ang))], rgb(glow, 48), 1.35)
     rng = random.Random(seed)
     for _ in range(stars):
-        x, y = rng.uniform(86, 214), rng.uniform(94, 228)
-        c.circle(x, y, rng.uniform(0.7, 1.6), fill=rgb(mix(trim, (255, 255, 255), 0.4), rng.randint(80, 185)))
-    c.line([(72, 320), (228, 320)], rgb(trim, 185), 1.6)
+        x, y = rng.uniform(86, 214), rng.uniform(96, 224)
+        c.circle(x, y, rng.uniform(0.7, 1.5), fill=rgb(mix(trim, (255, 255, 255), 0.4), rng.randint(80, 185)))
+    c.line([(72, 320), (228, 320)], rgb(trim, 195), 1.6)
+    return outer, inner
 
 
-def _jack_face(c, base=(232, 202, 170), side=(178, 136, 106), dark=(82, 50, 36), eye_col=(60, 46, 38), wink_right=False):
-    """Neutral smiling Jack face at (150, 194); same geometry as classic Jack."""
-    # ears
-    c.ellipse((117, 186, 128, 204), fill=rgb(mix(base, (0, 0, 0), 0.06), 255), outline=rgb(dark, 225), width=1.3)
-    c.ellipse((172, 186, 183, 204), fill=rgb(side, 255), outline=rgb(dark, 225), width=1.3)
-    # hair tufts
+def _harlequin_torso(c, base_col, d1_col, d2_col, outline_col, y_collar=242, y_bot=320):
+    """Proportioned doublet shoulders & torso with cleanly clipped harlequin diamonds."""
+    body = (
+        [(82, y_bot)]
+        + _quad_pts((82, y_bot), (88, 268), (122, y_collar + 4), 8)[1:]
+        + _quad_pts((122, y_collar + 4), (150, y_collar - 2), (178, y_collar + 4), 8)[1:]
+        + _quad_pts((178, y_collar + 4), (212, 268), (218, y_bot), 8)[1:]
+    )
+    def _paint(tc):
+        tc.polygon(body, fill=rgb(base_col, 255))
+        for iy, yy in enumerate(range(y_collar + 14, y_bot + 10, 17)):
+            for ix, xx in enumerate(range(82, 224, 18)):
+                col = d1_col if (ix + iy) % 2 == 0 else d2_col
+                diamond(tc, xx, yy, 7.2, rgb(mix(col, base_col, 0.14), 225))
+        # Subtle side torso shading for volume
+        sh = Canvas(c.w, c.h)
+        sh.rect((172, y_collar, 230, y_bot + 8), fill=rgb((8, 6, 14), 75))
+        sh.rect((70, y_collar, 114, y_bot + 8), fill=rgb((255, 248, 230), 25))
+        tc.paste(sh.blur(6.0))
+    clip_to_poly(c, body, _paint)
+    c.line(body + [body[0]], rgb(outline_col, 255), 2.1)
+    return body
+
+
+def _ruff_collar(c, cx, y, fill_col, outline_col, n=7, half_span=40):
+    """Layered pleated Elizabethan/jester ruff hugging the base of the neck."""
+    # Draw outer pleats first, working inward to center pleat so overlap looks three-dimensional
+    indices = sorted(range(n), key=lambda i: -abs(i - (n - 1) / 2.0))
+    for i in indices:
+        u = (i / (n - 1)) * 2.0 - 1.0  # -1 .. +1
+        px = cx + u * half_span
+        py = y + 3.5 * (1.0 - u * u)
+        rx_p = 7.4 - 0.6 * abs(u)
+        ry_p = 6.2 - 0.8 * abs(u)
+        col = mix(fill_col, (90, 70, 56), 0.16 * max(0.0, u))
+        c.ellipse((px - rx_p, py - ry_p, px + rx_p, py + ry_p), fill=rgb(col, 255), outline=rgb(outline_col, 235), width=1.35)
+        c.arc((px - rx_p * 0.6, py - ry_p * 0.5, px + rx_p * 0.6, py + ry_p * 0.7), 200, 340, rgb((255, 252, 244), 130), 1.0)
+
+
+def _jester_hat(c, cx, brow_y, half_w, left_col, mid_col, right_col, band_col, outline_col, tip_kind="bell", tip_col=GOLD_LIGHT, stripe_col=None):
+    """Curved 3D jester cap with three dynamic horns (no upside-down frisbee ring!)."""
+    sh = Canvas(c.w, c.h)
+    sh.ellipse((cx - half_w * 0.96, brow_y - 2, cx + half_w * 0.96, brow_y + 11), fill=rgb((10, 6, 14), 105))
+    c.paste(sh.blur(3.2))
+
+    # Left & right sweeping jester horns
+    left_horn = (
+        [(cx - half_w, brow_y + 3)]
+        + _cubic_pts((cx - half_w, brow_y + 3), (cx - half_w - 14, brow_y - 28), (cx - half_w - 36, brow_y - 44), (cx - half_w - 46, brow_y - 34), 12)[1:]
+        + _quad_pts((cx - half_w - 46, brow_y - 34), (cx - half_w - 28, brow_y - 26), (cx - half_w * 0.32, brow_y - 4), 10)[1:]
+    )
+    right_horn = (
+        [(cx + half_w, brow_y + 3)]
+        + _cubic_pts((cx + half_w, brow_y + 3), (cx + half_w + 14, brow_y - 28), (cx + half_w + 36, brow_y - 44), (cx + half_w + 46, brow_y - 34), 12)[1:]
+        + _quad_pts((cx + half_w + 46, brow_y - 34), (cx + half_w + 28, brow_y - 26), (cx + half_w * 0.32, brow_y - 4), 10)[1:]
+    )
+    mid_horn = (
+        [(cx - half_w * 0.48, brow_y - 2)]
+        + _cubic_pts((cx - half_w * 0.48, brow_y - 2), (cx - 12, brow_y - 44), (cx - 4, brow_y - 72), (cx + 8, brow_y - 76), 12)[1:]
+        + _cubic_pts((cx + 8, brow_y - 76), (cx + 16, brow_y - 54), (cx + 16, brow_y - 28), (cx + half_w * 0.48, brow_y - 2), 12)[1:]
+    )
+    for pts, col in ((left_horn, left_col), (right_horn, mix(right_col, (12, 10, 18), 0.14)), (mid_horn, mid_col)):
+        c.polygon(pts, fill=rgb(col, 255), outline=rgb(outline_col, 255), width=2.0)
+
+    if stripe_col is not None:
+        c.line(_quad_pts((cx - half_w * 0.72, brow_y - 2), (cx - half_w - 14, brow_y - 24), (cx - half_w - 34, brow_y - 34), 8), rgb(stripe_col, 200), 1.9)
+        c.line(_quad_pts((cx + half_w * 0.72, brow_y - 2), (cx + half_w + 14, brow_y - 24), (cx + half_w + 34, brow_y - 34), 8), rgb(stripe_col, 200), 1.9)
+
+    # Curved 3D brow band wrapping across the forehead
+    band_top = _quad_pts((cx - half_w * 1.04, brow_y - 2.5), (cx, brow_y - 9.5), (cx + half_w * 1.04, brow_y - 2.5), 14)
+    band_bot = _quad_pts((cx + half_w * 1.01, brow_y + 6.0), (cx, brow_y + 0.5), (cx - half_w * 1.01, brow_y + 6.0), 14)
+    c.polygon(band_top + band_bot, fill=rgb(band_col, 255), outline=rgb(outline_col, 250), width=1.9)
+    c.line(_quad_pts((cx - half_w * 0.9, brow_y - 0.5), (cx, brow_y - 6.0), (cx + half_w * 0.9, brow_y - 0.5), 10), rgb(mix(band_col, (255, 255, 255), 0.4), 160), 1.1)
+
+    tips = [(cx - half_w - 47, brow_y - 33), (cx + 9, brow_y - 77), (cx + half_w + 47, brow_y - 33)]
+    for tx, ty in tips:
+        if tip_kind == "star":
+            _glow(c, 4, lambda g, tx=tx, ty=ty: g.circle(tx, ty, 8, fill=rgb(tip_col, 130)))
+            _star(c, tx, ty, 6.2, rgb((236, 244, 255), 255))
+            c.circle(tx, ty, 2.2, fill=rgb(tip_col, 255))
+        else:
+            c.circle(tx, ty + 2, 7.2, fill=rgb(tip_col, 255), outline=rgb((68, 42, 16), 250), width=1.6)
+            c.line([(tx - 5, ty + 3.5), (tx + 5, ty + 3.5)], rgb((92, 56, 20), 220), 1.2)
+            c.circle(tx, ty + 5.2, 1.9, fill=rgb((48, 28, 12), 255))
+            c.circle(tx - 2.2, ty - 0.5, 1.6, fill=rgb((255, 252, 236), 210))
+
+
+def _royal_beard(c, cx, top_y, tip_y, half_w, fill_col, shade_col, stache_col, outline_col, smile_col=None, rings=None):
+    """Sculpted, shaded royal beard and curved moustache."""
+    pts = (
+        [(cx - half_w, top_y)]
+        + _quad_pts((cx - half_w, top_y), (cx - half_w * 0.45, top_y + 7), (cx, top_y + 6), 6)[1:]
+        + _quad_pts((cx, top_y + 6), (cx + half_w * 0.45, top_y + 7), (cx + half_w, top_y), 6)[1:]
+        + _cubic_pts((cx + half_w, top_y), (cx + half_w * 1.15, top_y + (tip_y - top_y) * 0.36), (cx + half_w * 0.65, top_y + (tip_y - top_y) * 0.78), (cx, tip_y), 12)[1:]
+        + _cubic_pts((cx, tip_y), (cx - half_w * 0.65, top_y + (tip_y - top_y) * 0.78), (cx - half_w * 1.15, top_y + (tip_y - top_y) * 0.36), (cx - half_w, top_y), 12)[1:]
+    )
+    def _paint(bc):
+        bc.polygon(pts, fill=rgb(fill_col, 255))
+        bsh = Canvas(c.w, c.h)
+        bsh.ellipse((cx - 4, top_y, cx + half_w * 1.4, tip_y + 6), fill=rgb(shade_col, 130))
+        bsh.ellipse((cx - half_w * 0.7, top_y + 4, cx + half_w * 0.7, top_y + 22), fill=rgb(shade_col, 95))
+        bc.paste(bsh.blur(4.5))
+    clip_to_poly(c, pts, _paint)
+    c.line(pts + [pts[0]], rgb(outline_col, 242), 1.75)
+
+    for i in (-3, -2, -1, 0, 1, 2, 3):
+        xt = cx + i * (half_w * 0.24)
+        xm = cx + i * (half_w * 0.27)
+        xb = cx + i * (half_w * 0.12)
+        ye = tip_y - 7 - abs(i) * 5.5
+        if ye > top_y + 16:
+            c.line(_quad_pts((xt, top_y + 14), (xm, (top_y + 14 + ye) * 0.52), (xb, ye), 8), rgb(shade_col, 145), 1.15)
+
     for sx in (-1, 1):
-        c.polygon([(150 + sx * 22, 172), (150 + sx * 37, 190), (150 + sx * 38, 218), (150 + sx * 28, 204), (150 + sx * 24, 186)], fill=rgb((84, 52, 32), 255))
-    shade_face(c, 150, 194, 27, 33, base=base, side=side, dark=dark)
+        st = (
+            [(cx, top_y + 6.5)]
+            + _quad_pts((cx, top_y + 6.5), (cx + sx * half_w * 0.48, top_y + 2.0), (cx + sx * half_w * 0.86, top_y + 10.5), 7)[1:]
+            + _quad_pts((cx + sx * half_w * 0.86, top_y + 10.5), (cx + sx * half_w * 0.46, top_y + 15.0), (cx, top_y + 11.5), 7)[1:]
+        )
+        c.polygon(st, fill=rgb(stache_col if sx == -1 else mix(stache_col, shade_col, 0.22), 255), outline=rgb(outline_col, 220), width=1.2)
+
+    if smile_col is not None:
+        c.line(_quad_pts((cx - 9, top_y + 13.5), (cx, top_y + 17.5), (cx + 9, top_y + 13.5), 8), rgb(smile_col, 235), 1.8)
+    if rings is not None:
+        for rx_off, ry_off in rings:
+            c.circle(cx + rx_off, top_y + ry_off, 2.8, fill=rgb((252, 214, 118), 255), outline=rgb((82, 48, 16), 240), width=0.9)
+
+
+def _queen_gown(c, gown_col, panel_col, trim_col, outline_col=(20, 14, 22), y_collar=244, y_bot=320):
+    """Regal sculpted bodice, shoulders, and brocade front panel."""
+    body = (
+        [(80, y_bot)]
+        + _quad_pts((80, y_bot), (88, 270), (120, y_collar + 4), 8)[1:]
+        + _quad_pts((120, y_collar + 4), (150, y_collar + 14), (180, y_collar + 4), 8)[1:]
+        + _quad_pts((180, y_collar + 4), (212, 270), (220, y_bot), 8)[1:]
+    )
+    def _paint(gc):
+        gc.polygon(body, fill=rgb(gown_col, 255))
+        sh = Canvas(c.w, c.h)
+        sh.rect((168, y_collar, 230, y_bot + 6), fill=rgb((8, 6, 14), 78))
+        sh.rect((74, y_collar, 120, y_bot + 6), fill=rgb((255, 248, 236), 26))
+        gc.paste(sh.blur(6.0))
+    clip_to_poly(c, body, _paint)
+    c.line(body + [body[0]], rgb(outline_col, 255), 2.1)
+
+    panel = [(126, y_collar + 6), (150, 304), (174, y_collar + 6)]
+    c.polygon(panel, fill=rgb(panel_col, 255), outline=rgb(trim_col, 235), width=1.75)
+    c.line([(150, 304), (150, y_bot)], rgb(trim_col, 215), 1.8)
+    for i in range(4):
+        c.line([(92 + i * 2, 286 + i * 8), (126 + i * 2, 278 + i * 8)], rgb(trim_col, 135), 1.3)
+        c.line([(208 - i * 2, 286 + i * 8), (174 - i * 2, 278 + i * 8)], rgb(trim_col, 135), 1.3)
+    return body
+
+
+def _flowing_hair_back(c, cx, top_y, bot_y, half_w, hair_col, outline_col, hi_col=None):
+    """Flowing S-curved hair waves behind shoulders."""
     for sx in (-1, 1):
-        if wink_right and sx == 1:
-            c.arc((150 + sx * 12 - 8, 184, 150 + sx * 12 + 8, 197), 200, 340, rgb(dark, 255), 2.4)
-            c.line([(150 + sx * 6, 179), (150 + sx * 20, 177)], rgb((68, 40, 26), 255), 2.2)
-            continue
-        c.ellipse((150 + sx * 12 - 6, 188, 150 + sx * 12 + 6, 196), fill=rgb((248, 238, 214), 255))
-        c.circle(150 + sx * 12 + 1.5, 192, 2.7, fill=rgb(eye_col, 255))
-        c.circle(150 + sx * 12 + 0.7, 191, 0.9, fill=rgb((255, 255, 255), 225))
-        c.line([(150 + sx * 7, 183), (150 + sx * 20, 180)], rgb((68, 40, 26), 255), 2.2)
-    c.line([(150, 192), (146, 206), (152, 207)], rgb((120, 78, 54), 220), 1.8)
-    c.arc((136, 202, 164, 220), 20, 160, rgb((110, 38, 36), 240), 2.2)
+        pts = (
+            [(cx + sx * 22, top_y)]
+            + _cubic_pts((cx + sx * 22, top_y), (cx + sx * (half_w + 4), top_y + 14), (cx + sx * (half_w + 10), (top_y + bot_y) * 0.54), (cx + sx * (half_w - 2), bot_y), 14)[1:]
+            + [(cx + sx * 22, bot_y - 12), (cx + sx * 20, top_y + 28)]
+        )
+        col = hair_col if sx == -1 else mix(hair_col, (10, 8, 14), 0.18)
+        c.polygon(pts, fill=rgb(col, 255), outline=rgb(outline_col, 230), width=1.7)
+        if hi_col is not None:
+            w_pts = _cubic_pts((cx + sx * 31, top_y + 20), (cx + sx * (half_w + 1), top_y + 48), (cx + sx * (half_w + 2), bot_y - 34), (cx + sx * (half_w - 6), bot_y - 12), 10)
+            c.line(w_pts, rgb(hi_col, 140), 1.4)
 
 
-# ---- J♠ · Jack's Guess : the whispering spy --------------------------------
+def _flowing_hair_front(c, cx, part_y, temple_w, hair_col, outline_col, long_locks=True):
+    """Soft parted front hair waves framing the forehead and temples under a crown."""
+    end_y = 242 if long_locks else 204
+    pts = (
+        _quad_pts((cx - temple_w, part_y + 12), (cx, part_y - 6), (cx + temple_w, part_y + 12), 10)
+        + _cubic_pts((cx + temple_w, part_y + 12), (cx + temple_w + 8, part_y + 28), (cx + temple_w + 7, end_y - 18), (cx + temple_w + 1, end_y), 10)[1:]
+        + _cubic_pts((cx + temple_w + 1, end_y), (cx + temple_w - 3, end_y - 22), (cx + temple_w - 2, part_y + 22), (cx, part_y + 7), 10)[1:]
+        + _cubic_pts((cx, part_y + 7), (cx - temple_w + 2, part_y + 22), (cx - temple_w + 3, end_y - 22), (cx - temple_w - 1, end_y), 10)[1:]
+        + _cubic_pts((cx - temple_w - 1, end_y), (cx - temple_w - 7, end_y - 18), (cx - temple_w - 8, part_y + 28), (cx - temple_w, part_y + 12), 10)[1:]
+    )
+    c.polygon(pts, fill=rgb(hair_col, 255), outline=rgb(outline_col, 220), width=1.4)
+
+
+# ---- J♠ · Jack's Guess : the whispering masked spy -------------------------
 
 def draw_jack_guess(c):
     blue, glow, trim = (18, 24, 56), (116, 170, 255), (204, 222, 252)
-    _court_arch(c, blue, glow, trim=trim, inner_mix=0.22, seed=21)
-    _glow(c, 12, lambda g: g.circle(150, 190, 58, fill=rgb((110, 160, 250), 100)))
-    c.circle(150, 190, 52, outline=rgb((170, 206, 255), 120), width=1.5)
-    c.circle(150, 190, 58, outline=rgb((96, 144, 224), 70), width=1.0)
-    for (qx, qy, qs, qa) in [(96, 122, 26, 190), (206, 140, 20, 170), (194, 100, 14, 150)]:
+    _, arch_in = _court_arch(c, blue, glow, trim=trim, inner_mix=0.22, seed=21)
+    _glow(c, 12, lambda g: g.circle(150, 194, 58, fill=rgb((110, 160, 250), 95)))
+    c.circle(150, 194, 52, outline=rgb((170, 206, 255), 115), width=1.4)
+    c.circle(150, 194, 59, outline=rgb((96, 144, 224), 68), width=1.0)
+    for (qx, qy, qs, qa) in [(94, 126, 23, 190), (206, 140, 19, 175), (192, 102, 14, 150)]:
         c.text((qx, qy), "?", font("Cinzel.ttf", qs, 800), rgb((188, 218, 255), qa), anchor="mm", stroke=0.6, stroke_fill=rgb((20, 28, 64), 220))
-    _mini_card(c, 88, 166, 20, 28, -20, (32, 44, 86), (150, 186, 246), mark=glow)
-    _mini_card(c, 212, 168, 20, 28, 18, (238, 228, 204), (150, 186, 246), mark=glow)
-    _star(c, 110, 96, 4.5, rgb((222, 234, 255), 220))
-    _star(c, 196, 110, 3.6, rgb((222, 234, 255), 205))
-    # tunic
-    body = [(84, 324), (92, 276), (118, 256), (150, 246), (182, 256), (208, 276), (216, 324)]
-    c.polygon(body, fill=rgb((28, 40, 80), 255), outline=rgb((10, 14, 30), 255), width=2.2)
-    for iy, yy in enumerate(range(266, 326, 18)):
-        for ix, xx in enumerate(range(80, 226, 20)):
-            if 84 < xx < 216 and abs(xx - 150) < (yy - 232) * 1.25:
-                col = (168, 190, 228) if (ix + iy) % 2 == 0 else (224, 214, 188)
-                diamond(c, xx, yy, 7.5, rgb(mix(col, (24, 34, 66), 0.15), 225))
-    for i in range(7):
-        x = 108 + i * 14
-        c.circle(x, 250 + abs(3 - i) * 1.0, 8.5, fill=rgb((228, 220, 204), 255), outline=rgb((46, 54, 88), 240), width=1.4)
-    c.rect((139, 224, 161, 252), fill=rgb((206, 170, 136), 255), outline=rgb((56, 40, 36), 230), width=1.6, radius=4)
-    _jack_face(c)
-    # indigo domino mask
-    mask = [(116, 186), (150, 180), (184, 186), (188, 201), (166, 204), (150, 197), (134, 204), (112, 201)]
-    c.polygon(mask, fill=rgb((16, 22, 48), 246), outline=rgb((160, 192, 244), 235), width=1.8)
+    _mini_card(c, 88, 170, 19, 27, -20, (32, 44, 86), (150, 186, 246), mark=glow)
+    _mini_card(c, 212, 172, 19, 27, 18, (238, 228, 204), (150, 186, 246), mark=glow)
+    _star(c, 110, 98, 4.2, rgb((222, 234, 255), 220))
+
+    skin, side, dark = (232, 202, 170), (176, 134, 104), (64, 42, 34)
+    # 1. Neck & ears FIRST, then harlequin doublet & ruff collar
+    draw_neck_and_ears(c, 150, 198, 25.5, 31.5, skin, dark=dark, neck_bot=254, ears=True)
+    _harlequin_torso(c, (26, 38, 78), (158, 184, 228), (222, 214, 190), (10, 14, 30), y_collar=242, y_bot=320)
+    _ruff_collar(c, 150, 243, (230, 224, 210), (44, 52, 86))
+
+    # Dark hair locks framing temples
     for sx in (-1, 1):
-        ex = 150 + sx * 12
-        c.ellipse((ex - 7, 188, ex + 7, 196), fill=rgb((246, 244, 232), 255), outline=rgb((16, 22, 44), 255), width=1.2)
-        c.circle(ex + sx * 1.3, 192, 3.0, fill=rgb((80, 136, 224), 255), outline=rgb((14, 20, 40), 255), width=0.9)
-        c.circle(ex + sx * 1.3, 192, 1.2, fill=rgb((14, 16, 28), 255))
-    # secretive finger-to-lips hand
-    skin, skin_s, ink = (232, 202, 170), (168, 126, 96), (40, 34, 44)
-    c.ellipse((166, 204, 190, 222), fill=rgb(skin, 255), outline=rgb(ink, 230), width=1.5)
-    c.line([(174, 212), (168, 196)], rgb(ink, 230), 6.0)
-    c.line([(174, 212), (168, 196)], rgb(skin, 255), 3.8)
-    c.line([(180, 216), (176, 206)], rgb(ink, 230), 4.8)
-    c.line([(180, 216), (176, 206)], rgb(skin_s, 255), 2.8)
-    # pointed night hood (three jester points, star tips)
-    hood, hood2 = (24, 34, 70), (184, 204, 240)
-    p1 = [(122, 182), (98, 142), (66, 122), (82, 158), (102, 178), (118, 178)]
-    p2 = [(136, 176), (150, 118), (150, 86), (166, 120), (164, 176)]
-    p3 = [(178, 182), (202, 142), (234, 122), (218, 158), (198, 178), (182, 178)]
-    for pts, col in [(p1, hood), (p3, hood), (p2, (34, 46, 90))]:
-        c.polygon(pts, fill=rgb(col, 255), outline=rgb((8, 10, 24), 255), width=2.0)
-    c.ellipse((114, 164, 186, 184), fill=rgb((44, 60, 108), 255), outline=rgb(hood2, 240), width=2.0)
-    c.ellipse((122, 169, 178, 178), fill=rgb((28, 38, 74), 255))
-    for tx, ty in [(66, 120), (150, 84), (234, 120)]:
-        _star(c, tx, ty, 6.0, rgb((220, 234, 255), 255))
-        c.circle(tx, ty, 2.4, fill=rgb(glow, 255))
-    # glowing eye sigil on chest
-    diamond(c, 150, 300, 15, rgb((22, 32, 68), 255), rgb((160, 194, 246), 230))
-    _eye(c, 150, 300, 9, 5, glow, lid=(220, 234, 255), sclera=(238, 244, 255), glow=glow, glow_blur=6)
+        c.polygon(
+            [(150 + sx * 22, 174), (150 + sx * 31, 186), (150 + sx * 30, 214), (150 + sx * 23, 204)],
+            fill=rgb((58, 40, 30), 255), outline=rgb((24, 16, 14), 220), width=1.2,
+        )
+
+    # 2. Sculpted face
+    shade_face(c, 150, 198, 25.5, 31.5, base=skin, side=side, dark=dark, jaw=0.78, blush=0.08)
+
+    # 3. Contoured indigo domino mask across brow & cheekbones + aligned ice-blue eyes!
+    domino = (
+        _quad_pts((120, 190), (150, 183), (180, 190), 10)
+        + _quad_pts((180, 190), (184, 201), (174, 206), 6)[1:]
+        + _quad_pts((174, 206), (160, 208), (150, 200), 6)[1:]
+        + _quad_pts((150, 200), (140, 208), (126, 206), 6)[1:]
+        + _quad_pts((126, 206), (116, 201), (120, 190), 6)[1:]
+    )
+    c.polygon(domino, fill=rgb((16, 22, 50), 248), outline=rgb((164, 198, 248), 235), width=1.6)
+    draw_aligned_eyes(
+        c, 150, 195.5, 11.2, 6.2, 3.4,
+        iris=(76, 144, 236), sclera=(244, 246, 252), lid=(10, 14, 34),
+        brow_col=(154, 188, 242), brow_style="arched", brow_w=1.4,
+        gaze=(0.25, 0.0),
+    )
+    draw_sculpted_nose_and_mouth(c, 150, 195.5, 208.0, 217.0, skin, dark=dark, expr="smirk", scale=0.96)
+
+    # 4. Curved 3-pointed night-jester hood with glowing star finials
+    _jester_hat(
+        c, 150, 175, 28,
+        left_col=(24, 34, 72), mid_col=(34, 48, 96), right_col=(24, 34, 72),
+        band_col=(46, 64, 116), outline_col=(14, 18, 40),
+        tip_kind="star", tip_col=glow, stripe_col=(154, 186, 240),
+    )
+    c.line(_quad_pts((123, 173), (150, 166.5), (177, 173), 12), rgb(trim, 215), 1.4)
+
+    # 5. Glowing eye brooch on chest + spy props (held '?' mystery card on left, subtle gloved 'hush' hand below chin!)
+    diamond(c, 150, 278, 13.5, rgb((20, 30, 66), 255), rgb((164, 198, 248), 235))
+    _eye(c, 150, 278, 8.2, 4.6, glow, lid=(220, 234, 255), sclera=(238, 244, 255), glow=glow, glow_blur=5)
+
+    # Left sleeved hand holding up a tilted '?' wager card
+    _glow(c, 6, lambda g: g.circle(112, 292, 18, fill=rgb(glow, 110)))
+    _mini_card(c, 112, 290, 23, 32, -14, (24, 36, 76), (186, 214, 255), glyph="?", glyph_col=(214, 234, 255))
+    c.polygon([(84, 320), (104, 320), (112, 306), (96, 298)], fill=rgb((22, 32, 68), 255), outline=rgb((10, 14, 30), 245), width=1.8)
+    c.ellipse((100, 298, 116, 310), fill=rgb(skin, 255), outline=rgb(dark, 235), width=1.4)
+
+    # Right sleeved arm & gloved hand poised at chin level with hush index finger just touching lower lip!
+    c.polygon([(196, 320), (216, 320), (184, 258), (168, 264)], fill=rgb((20, 30, 64), 255), outline=rgb((10, 14, 30), 245), width=1.8)
+    c.polygon([(166, 263), (184, 256), (186, 262), (168, 269)], fill=rgb(trim, 240), outline=rgb((24, 34, 70), 230), width=1.1)
+    # Upright hush finger from chin (244) stopping cleanly at lower lip (220) — well below nose!
+    c.line([(154, 243), (151.5, 220.5)], rgb(dark, 235), 5.2)
+    c.line([(154, 243), (151.5, 220.5)], rgb(skin, 255), 3.4)
+    # Curled hand palm at chin/collar level
+    c.ellipse((150, 238, 169, 253), fill=rgb(mix(skin, side, 0.25), 255), outline=rgb(dark, 235), width=1.4)
+    c.line([(153, 244), (164, 243)], rgb(mix(side, dark, 0.4), 175), 1.0)
+    c.line([(154, 248), (165, 247)], rgb(mix(side, dark, 0.4), 175), 1.0)
+
+
+# ---- Q♠ · Cursed Queen : the dark iron sovereign ---------------------------
+
+def draw_cursed_queen(c):
+    base, glow, trim = (24, 14, 28), (196, 56, 84), (218, 180, 96)
+    _court_arch(c, base, glow, trim=trim, inner_mix=0.20, seed=19)
+    _glow(c, 14, lambda g: g.circle(150, 192, 62, fill=rgb((168, 38, 68), 110)))
+    c.circle(150, 192, 58, outline=rgb((224, 182, 108), 110), width=1.4)
+    for i in range(16):
+        a = 2 * math.pi * i / 16
+        r0, r1 = 60, 74 if i % 2 == 0 else 67
+        c.line([(150 + r0 * math.cos(a), 192 + r0 * math.sin(a)), (150 + r1 * math.cos(a), 192 + r1 * math.sin(a))], rgb((216, 164, 98), 115), 1.2)
+
+    skin, side, dark = (228, 214, 210), (156, 128, 142), (46, 28, 44)
+    hair = (22, 16, 26)
+    # 1. Flowing raven hair behind shoulders
+    _flowing_hair_back(c, 150, 168, 278, 44, hair, (8, 6, 12), hi_col=(82, 68, 98))
+
+    # 2. Properly connected porcelain neck & ears + dark wine-velvet gothic gown!
+    draw_neck_and_ears(c, 150, 196, 24.5, 31.5, skin, dark=dark, neck_w=0.39, neck_bot=256, ears=True)
+    # Velvet ribbon choker with crimson ruby drop
+    c.line(_quad_pts((139, 236), (150, 240), (161, 236), 8), rgb((28, 16, 28), 245), 2.4)
+    diamond(c, 150, 241, 3.6, rgb((204, 36, 54), 255), rgb(trim, 240))
+    _queen_gown(c, (68, 20, 40), (118, 30, 50), trim, outline_col=(18, 10, 18), y_collar=244, y_bot=320)
+    # High gothic lace collar wings behind neck
+    for sx in (-1, 1):
+        c.polygon([(150 + sx * 20, 246), (150 + sx * 38, 224), (150 + sx * 14, 236)], fill=rgb((44, 16, 30), 245), outline=rgb(trim, 215), width=1.4)
+
+    # 3. Smoothly shaded porcelain face
+    shade_face(c, 150, 196, 24.5, 31.5, base=skin, side=side, dark=dark, jaw=0.73, blush=0.10)
+
+    # 4. Aligned piercing slate-teal eyes with kohl wings, sculpted nose, blood-crimson lips
+    draw_aligned_eyes(
+        c, 150, 193.5, 10.6, 6.2, 3.4,
+        iris=(72, 136, 156), sclera=(244, 242, 246), lid=(24, 14, 26),
+        brow_col=(32, 20, 32), brow_style="arched", brow_w=1.9,
+        gaze=(0.0, 0.0), kohl=True,
+    )
+    draw_sculpted_nose_and_mouth(c, 150, 193.5, 206.0, 215.5, skin, dark=dark, lip_col=(154, 24, 44), scale=0.95)
+
+    for sx in (-1, 1):
+        c.circle(150 + sx * 25, 208, 2.8, fill=rgb(GOLD_LIGHT, 250), outline=rgb((70, 44, 18), 230), width=1.0)
+        diamond(c, 150 + sx * 25, 216.5, 3.8, rgb((196, 36, 54), 250), rgb(trim, 235))
+
+    # 5. Parted raven hair framing temples + curved dark-iron spiked crown
+    _flowing_hair_front(c, 150, 168, 25.5, hair, (10, 8, 14), long_locks=True)
+    draw_curved_crown(
+        c, 150, 169, 28.5,
+        peaks=[(116, 134), (132, 150), (150, 116), (168, 150), (184, 134)],
+        fill_col=(36, 28, 44),
+        band_col=(52, 38, 56),
+        outline_col=trim,
+        gems=[(-16, (186, 32, 48), "circle", 3.2), (0, (220, 42, 58), "diamond", 5.0), (16, (186, 32, 48), "circle", 3.2)],
+    )
+
+    # 6. Cursed Spade orb cradled by dark-velvet sleeved hands
+    ocx, ocy = 150, 296
+    _orb(c, ocx, ocy, 15.5, (28, 22, 54), (16, 12, 30), glow=(196, 44, 74), glow_r=30)
+    c.circle(ocx, ocy, 15.5, outline=rgb(trim, 240), width=1.8)
+    draw_suit(c, "spades", ocx, ocy, 18.5, rgb((248, 224, 162), 255))
+    draw_sleeved_hands(c, 130, 304, 170, 304, skin, (56, 18, 34), trim, dark=dark, scale=0.95)
 
 
 # ---- K♠ · King's Hex : the hexer -------------------------------------------
@@ -1552,70 +1668,74 @@ def draw_jack_guess(c):
 def draw_kings_hex(c):
     base, glow, trim = (14, 14, 32), (96, 224, 172), (156, 230, 198)
     _court_arch(c, base, glow, trim=trim, inner_mix=0.18, seed=31)
-    cx, cy, rad = 150, 192, 80
-    _glow(c, 8, lambda g: g.circle(cx, cy, rad, outline=rgb(glow, 120), width=4.0))
+    cx, cy, rad = 150, 194, 78
+    _glow(c, 8, lambda g: g.circle(cx, cy, rad, outline=rgb(glow, 115), width=3.8))
     for off in (0, 60):
         tri = [(cx + rad * math.cos(math.radians(off + 90 + k * 120)), cy + rad * math.sin(math.radians(off + 90 + k * 120))) for k in range(3)]
-        c.polygon(tri, outline=rgb(glow, 150), width=2.0)
-    c.circle(cx, cy, rad + 8, outline=rgb(mix(glow, GOLD, 0.4), 105), width=1.2)
-    for k in range(16):
-        a = 2 * math.pi * k / 16
-        r0, r1 = rad + 4, rad + (12 if k % 2 == 0 else 8)
-        c.line([(cx + r0 * math.cos(a), cy + r0 * math.sin(a)), (cx + r1 * math.cos(a), cy + r1 * math.sin(a))], rgb(glow, 130), 1.4)
-    for (wx, wy, wr) in [(86, 146, 20), (214, 160, 16), (88, 238, 15), (216, 122, 12)]:
-        _glow(c, 5, lambda g, wx=wx, wy=wy, wr=wr: g.circle(wx, wy, wr * 0.6, fill=rgb(glow, 95)))
-        c.polygon([(wx, wy - wr), (wx + wr * 0.45, wy), (wx + wr * 0.3, wy + wr * 0.55), (wx, wy + wr), (wx - wr * 0.35, wy + wr * 0.5), (wx - wr * 0.45, wy + wr * 0.1)], fill=rgb(mix(glow, (16, 30, 34), 0.35), 185), outline=rgb(glow, 190), width=1.0)
-    # robe
-    body = [(80, 324), (88, 278), (112, 258), (150, 248), (188, 258), (212, 278), (220, 324)]
-    c.polygon(body, fill=rgb((36, 28, 54), 255), outline=rgb((8, 8, 18), 255), width=2.3)
-    # high collar wings
-    c.polygon([(112, 260), (86, 222), (132, 246)], fill=rgb((48, 36, 70), 255), outline=rgb(trim, 230), width=1.8)
-    c.polygon([(188, 260), (214, 222), (168, 246)], fill=rgb((48, 36, 70), 255), outline=rgb(trim, 230), width=1.8)
-    c.polygon([(128, 264), (150, 304), (172, 264)], fill=rgb((18, 44, 40), 255), outline=rgb(glow, 195), width=1.6)
+        c.polygon(tri, outline=rgb(glow, 145), width=1.9)
+    c.circle(cx, cy, rad + 7, outline=rgb(mix(glow, GOLD, 0.4), 100), width=1.2)
+    for (wx, wy, wr) in [(86, 148, 18), (214, 160, 15), (88, 236, 14), (214, 122, 11)]:
+        _glow(c, 5, lambda g, wx=wx, wy=wy, wr=wr: g.circle(wx, wy, wr * 0.6, fill=rgb(glow, 90)))
+        wisp = _cubic_pts((wx, wy + wr), (wx - wr * 0.55, wy + wr * 0.3), (wx - wr * 0.35, wy - wr * 0.4), (wx, wy - wr), 10) + _cubic_pts((wx, wy - wr), (wx + wr * 0.45, wy - wr * 0.3), (wx + wr * 0.55, wy + wr * 0.35), (wx, wy + wr), 10)[1:]
+        c.polygon(wisp, fill=rgb(mix(glow, (16, 30, 34), 0.35), 180), outline=rgb(glow, 190), width=1.0)
+
+    skin, side, dark = (206, 198, 208), (132, 124, 152), (34, 26, 48)
+    # 1. Dark hair behind ears + neck + high-collared hexer robe
+    for sx in (-1, 1):
+        c.polygon([(150 + sx * 23, 172), (150 + sx * 36, 188), (150 + sx * 35, 226), (150 + sx * 24, 218)], fill=rgb((44, 42, 62), 255), outline=rgb((16, 14, 26), 230), width=1.4)
+    draw_neck_and_ears(c, 150, 196, 26.5, 32.5, skin, dark=dark, neck_bot=254, ears=True)
+
+    # Flared arcane wing-collar & robe
+    for sx in (-1, 1):
+        c.polygon([(150 + sx * 36, 256), (150 + sx * 62, 220), (150 + sx * 20, 240)], fill=rgb((48, 36, 72), 255), outline=rgb(trim, 230), width=1.8)
+    robe_pts = [(80, 320), (88, 272), (118, 246), (150, 242), (182, 246), (212, 272), (220, 320)]
+    c.polygon(robe_pts, fill=rgb((34, 26, 52), 255), outline=rgb((10, 8, 20), 255), width=2.2)
+    c.polygon([(126, 250), (150, 298), (174, 250)], fill=rgb((18, 46, 42), 255), outline=rgb(glow, 195), width=1.6)
     for i in range(4):
-        c.line([(94 + i * 2, 294 + i * 8), (128 + i * 2, 286 + i * 8)], rgb(glow, 105), 1.3)
-        c.line([(206 - i * 2, 294 + i * 8), (172 - i * 2, 286 + i * 8)], rgb(glow, 105), 1.3)
-    c.rect((139, 224, 161, 256), fill=rgb((200, 192, 196), 255), outline=rgb((40, 32, 46), 235), width=1.6)
-    # gaunt pale face
-    shade_face(c, 150, 192, 27, 33, base=(206, 198, 204), side=(126, 120, 148), dark=(30, 24, 44))
+        c.line([(94 + i * 2, 286 + i * 8), (126 + i * 2, 278 + i * 8)], rgb(glow, 105), 1.3)
+        c.line([(206 - i * 2, 286 + i * 8), (174 - i * 2, 278 + i * 8)], rgb(glow, 105), 1.3)
+
+    # 2. Gaunt pale face + aligned emerald-glowing eyes (zero black box artifacts!)
+    shade_face(c, 150, 196, 26.5, 32.5, base=skin, side=side, dark=dark, jaw=0.70, blush=0.0)
     for sx in (-1, 1):
-        c.polygon([(150 + sx * 24, 174), (150 + sx * 38, 190), (150 + sx * 36, 216), (150 + sx * 28, 206), (150 + sx * 26, 188)], fill=rgb((48, 46, 66), 255))
-    for sx in (-1, 1):
-        ex = 150 + sx * 12
-        c.polygon([(ex - 9, 188), (ex + 9, 188), (ex + 7, 198), (ex, 197), (ex - 7, 198)], fill=rgb((26, 26, 40), 255))
-        c.ellipse((ex - 6, 189, ex + 6, 196), fill=rgb((220, 242, 226), 255), outline=rgb((12, 18, 24), 255), width=1.0)
-        c.circle(ex + sx * 1, 192.5, 2.7, fill=rgb(glow, 255))
-        c.circle(ex + sx * 1, 192.5, 1.1, fill=rgb((8, 14, 16), 255))
-        c.line([(ex - 8, 183 + sx * 1), (ex + 9, 179 - sx * 1.5)], rgb((24, 22, 34), 255), 2.6)
-    # cheek hollows + nose
-    c.arc((126, 198, 140, 220), 290, 80, rgb((90, 84, 112), 150), 1.3)
-    c.arc((160, 198, 174, 220), 100, 250, rgb((90, 84, 112), 150), 1.3)
-    c.line([(150, 191), (145, 204), (152, 205)], rgb((104, 92, 112), 230), 1.8)
-    # dark goatee with teal edge
-    beard = [(128, 200), (140, 203), (150, 207), (160, 203), (172, 200), (180, 224), (166, 248), (150, 278), (134, 248), (120, 224)]
-    c.polygon(beard, fill=rgb((34, 34, 52), 255), outline=rgb((118, 180, 160), 180), width=1.8)
-    for i in range(-2, 3):
-        c.line([(150 + i * 7, 218), (150 + i * 4, 256 - abs(i) * 5)], rgb((104, 168, 152), 110), 1.2)
-    c.line([(138, 214), (162, 214)], rgb((16, 16, 26), 255), 2.2)
-    # black iron crown with jagged spires
-    crown = [(119, 166), (106, 116), (129, 138), (138, 96), (150, 122), (162, 96), (171, 138), (194, 116), (181, 166)]
-    c.polygon(crown, fill=rgb((24, 22, 38), 255), outline=rgb(trim, 245), width=2.3)
-    c.ellipse((117, 156, 183, 174), fill=rgb((40, 34, 58), 255), outline=rgb(trim, 238), width=2.0)
-    for bx in (132, 150, 168):
-        diamond(c, bx, 164, 4.2 if bx != 150 else 5.4, rgb(glow if bx == 150 else (58, 150, 128), 250), rgb((10, 16, 16), 240))
-    for bx, by in [(106, 116), (138, 96), (162, 96), (194, 116)]:
-        c.circle(bx, by, 3.4, fill=rgb(trim, 255), outline=rgb((20, 26, 30), 240), width=1.0)
-    # third-eye sigil between brows
-    _glow(c, 4, lambda g: g.circle(150, 177, 8, fill=rgb(glow, 160)))
-    diamond(c, 150, 177, 4.2, rgb((214, 255, 236), 255), rgb(glow, 255))
-    # glowing hex orb cradled in front
-    _orb(c, 150, 300, 15.5, (22, 62, 54), (20, 30, 38), glow=glow, glow_r=30)
-    c.circle(150, 300, 11.5, outline=rgb(glow, 230), width=1.4)
+        c.line(_quad_pts((150 + sx * 19, 202), (150 + sx * 15, 212), (150 + sx * 12, 218), 6), rgb((104, 96, 126), 140), 1.2)
+    draw_aligned_eyes(
+        c, 150, 194.0, 11.4, 6.4, 3.3,
+        iris=glow, sclera=(26, 42, 38), lid=(18, 16, 28),
+        brow_col=(28, 26, 42), brow_style="stern", brow_w=2.4,
+        gaze=(0.0, 0.0), glow=glow,
+    )
+    draw_sculpted_nose_and_mouth(c, 150, 194.0, 206.5, 215.0, skin, dark=dark, expr="none", scale=0.98)
+
+    # Third-eye diamond sigil on brow
+    _glow(c, 4, lambda g: g.circle(150, 181, 7.5, fill=rgb(glow, 160)))
+    diamond(c, 150, 181, 3.8, rgb((220, 255, 238), 255), rgb(glow, 255))
+
+    # Sculpted dark hexer beard with subtle mint-silver highlights
+    _royal_beard(
+        c, 150, 205, 272, 24.5,
+        fill_col=(34, 34, 52), shade_col=(18, 22, 34),
+        stache_col=(44, 44, 66), outline_col=(110, 182, 162),
+        smile_col=(18, 16, 28),
+    )
+
+    # 3. Curved black-iron spiked crown
+    draw_curved_crown(
+        c, 150, 170, 29.5,
+        peaks=[(110, 120), (130, 142), (140, 102), (150, 128), (160, 102), (170, 142), (190, 120)],
+        fill_col=(24, 22, 38),
+        band_col=(38, 34, 58),
+        outline_col=trim,
+        gems=[(-17, (58, 154, 130), "diamond", 3.8), (0, glow, "diamond", 5.2), (17, (58, 154, 130), "diamond", 3.8)],
+    )
+
+    # 4. Glowing hexagram orb cupped by sleeved hands
+    _orb(c, 150, 296, 15.5, (22, 62, 54), (18, 28, 36), glow=glow, glow_r=30)
+    c.circle(150, 296, 11.5, outline=rgb(glow, 230), width=1.4)
     for off in (0, 60):
-        tri = [(150 + 8.5 * math.cos(math.radians(off + 90 + k * 120)), 300 + 8.5 * math.sin(math.radians(off + 90 + k * 120))) for k in range(3)]
-        c.polygon(tri, outline=rgb((190, 255, 228), 240), width=1.1)
-    c.ellipse((128, 304, 144, 320), fill=rgb((198, 190, 198), 255), outline=rgb((34, 28, 44), 235), width=1.5)
-    c.ellipse((156, 304, 172, 320), fill=rgb((166, 158, 176), 255), outline=rgb((34, 28, 44), 235), width=1.5)
+        tri = [(150 + 8.5 * math.cos(math.radians(off + 90 + k * 120)), 296 + 8.5 * math.sin(math.radians(off + 90 + k * 120))) for k in range(3)]
+        c.polygon(tri, outline=rgb((196, 255, 230), 240), width=1.1)
+    draw_sleeved_hands(c, 130, 304, 170, 304, skin, (36, 28, 56), trim, dark=dark, scale=0.96)
 
 
 # ---- J♥ · Jack's Vow : the oathbound troubadour ----------------------------
@@ -1623,119 +1743,168 @@ def draw_kings_hex(c):
 def draw_jacks_vow(c):
     base, glow, trim = (44, 14, 28), (255, 150, 146), (255, 216, 166)
     _court_arch(c, base, glow, trim=trim, inner_mix=0.24, seed=41)
-    _glow(c, 12, lambda g: g.circle(150, 188, 56, fill=rgb((255, 142, 130), 112)))
-    c.circle(150, 188, 54, outline=rgb((255, 206, 174), 130), width=1.5)
-    for (hx, hy, hs, rot, a) in [(82, 128, 18, -18, 200), (218, 122, 16, 16, 190), (72, 200, 12, -8, 150), (228, 196, 13, 10, 150), (96, 246, 10, -12, 130), (206, 250, 10, 12, 130)]:
-        _heart(c, hx, hy, hs, fill=rgb((255, 148, 150), a), outline=rgb((255, 224, 188), min(230, a + 20)), width=1.2, rot=math.radians(rot))
-    _star(c, 112, 102, 4.2, rgb((255, 234, 204), 215))
-    _star(c, 194, 104, 3.4, rgb((255, 234, 204), 200))
-    # tunic: crimson with cream/gold diamonds
-    body = [(84, 324), (92, 276), (118, 256), (150, 246), (182, 256), (208, 276), (216, 324)]
-    c.polygon(body, fill=rgb((116, 26, 44), 255), outline=rgb((34, 12, 20), 255), width=2.2)
-    for iy, yy in enumerate(range(266, 326, 18)):
-        for ix, xx in enumerate(range(80, 226, 20)):
-            if 84 < xx < 216 and abs(xx - 150) < (yy - 232) * 1.25:
-                col = (242, 204, 158) if (ix + iy) % 2 == 0 else (250, 228, 190)
-                diamond(c, xx, yy, 7.5, rgb(mix(col, (118, 24, 42), 0.14), 232))
-    # ribbon sash
-    c.line([(90, 284), (150, 314), (210, 284)], rgb((250, 212, 152), 210), 3.0)
-    for i in range(7):
-        x = 108 + i * 14
-        c.circle(x, 250 + abs(3 - i) * 1.0, 8.5, fill=rgb((250, 230, 198), 255), outline=rgb((104, 46, 30), 240), width=1.4)
-    c.rect((139, 224, 161, 252), fill=rgb((222, 184, 148), 255), outline=rgb((84, 50, 34), 230), width=1.6, radius=4)
-    _jack_face(c, base=(238, 208, 176), side=(186, 142, 110), dark=(84, 50, 34), eye_col=(96, 62, 40))
-    # warm auburn curls framing the cheeks
+    _glow(c, 12, lambda g: g.circle(150, 192, 56, fill=rgb((255, 142, 130), 110)))
+    c.circle(150, 192, 54, outline=rgb((255, 206, 174), 128), width=1.5)
+    for (hx, hy, hs, rot, a) in [(84, 130, 17, -18, 200), (216, 126, 16, 16, 190), (78, 200, 12, -8, 150), (222, 198, 12, 10, 150), (96, 240, 9.5, -12, 130), (204, 242, 9.5, 12, 130)]:
+        _heart(c, hx, hy, hs, fill=rgb((255, 148, 150), a), outline=rgb((255, 224, 188), min(230, a + 20)), width=1.1, rot=math.radians(rot))
+    _star(c, 112, 104, 4.0, rgb((255, 234, 204), 215))
+    _star(c, 194, 106, 3.4, rgb((255, 234, 204), 200))
+
+    skin, side, dark = (238, 208, 178), (186, 140, 108), (78, 46, 32)
+    hair_col = (118, 58, 32)
+    # 1. Warm auburn curls behind ears + neck + crimson harlequin doublet
     for sx in (-1, 1):
-        for k in range(3):
-            cxh = 150 + sx * (29 + k * 2)
-            c.circle(cxh, 180 + k * 15, 11 - k * 1.5, fill=rgb((112, 58, 34), 255), outline=rgb((54, 26, 18), 230), width=1.3)
-    # soft crimson troubadour cap with gold band
-    cap = [(118, 168), (124, 132), (146, 112), (170, 120), (186, 144), (184, 168), (150, 158)]
-    c.polygon(cap, fill=rgb((128, 28, 48), 255), outline=rgb((44, 14, 22), 255), width=2.2)
-    c.ellipse((114, 164, 188, 184), fill=rgb((152, 34, 54), 255), outline=rgb(trim, 235), width=2.0)
-    c.ellipse((124, 170, 178, 179), fill=rgb((244, 206, 150), 235))
-    # sweeping cream feather
-    feather = [(172, 148), (188, 116), (220, 88), (232, 92), (214, 122), (192, 150), (178, 158)]
-    c.polygon(feather, fill=rgb((246, 230, 200), 255), outline=rgb((112, 70, 40), 230), width=1.8)
-    c.line([(176, 152), (224, 94)], rgb((190, 140, 86), 220), 1.8)
-    for i in range(4):
-        c.line([(192 + i * 7, 132 - i * 8), (204 + i * 6, 128 - i * 8)], rgb((196, 152, 104), 180), 1.2)
-    _heart(c, 178, 166, 11, fill=rgb((255, 226, 168), 255), outline=rgb((120, 30, 40), 255), width=1.2)
-    # glowing heart pledge cradled at the chest
-    _glow(c, 9, lambda g: g.circle(150, 300, 26, fill=rgb((255, 160, 140), 135)))
-    _heart(c, 150, 299, 28, fill=rgb((238, 70, 82), 255), outline=rgb((255, 222, 168), 250), width=2.0)
-    _heart(c, 144, 294, 10, fill=rgb((255, 190, 174), 170))
-    c.ellipse((124, 304, 142, 320), fill=rgb((236, 204, 170), 255), outline=rgb((82, 48, 34), 235), width=1.5)
-    c.ellipse((158, 304, 176, 320), fill=rgb((208, 170, 136), 255), outline=rgb((82, 48, 34), 235), width=1.5)
+        for k, (ox, oy, rr) in enumerate([(26, 182, 10.5), (30, 197, 9.8), (28, 212, 8.6)]):
+            c.circle(150 + sx * ox, oy, rr, fill=rgb(mix(hair_col, (40, 18, 10), 0.16 if sx == 1 else 0.0), 255), outline=rgb((52, 24, 14), 230), width=1.3)
+
+    draw_neck_and_ears(c, 150, 198, 25.5, 31.5, skin, dark=dark, neck_bot=254, ears=False)
+    _harlequin_torso(c, (116, 26, 44), (242, 204, 158), (250, 228, 190), (34, 12, 20), y_collar=242, y_bot=320)
+    c.line([(92, 280), (150, 310), (208, 280)], rgb((250, 212, 152), 215), 2.8)
+    _ruff_collar(c, 150, 243, (250, 232, 202), (96, 42, 28))
+
+    # 2. Youthful face + aligned warm hazel eyes + gentle smile
+    shade_face(c, 150, 198, 25.5, 31.5, base=skin, side=side, dark=dark, jaw=0.78, blush=0.18)
+    draw_aligned_eyes(
+        c, 150, 195.0, 10.8, 6.0, 3.4,
+        iris=(108, 68, 38), lid=(52, 28, 22),
+        brow_col=(92, 46, 26), brow_style="kind", brow_w=2.0,
+        gaze=(0.0, 0.0),
+    )
+    draw_sculpted_nose_and_mouth(c, 150, 195.0, 207.5, 216.5, skin, dark=dark, expr="smile", scale=0.95)
+
+    # Soft auburn temple curls overlapping upper hairline
+    for sx in (-1, 1):
+        c.circle(150 + sx * 24, 178, 7.5, fill=rgb(hair_col, 255), outline=rgb((52, 24, 14), 220), width=1.2)
+
+    # 3. Draped crimson velvet troubadour beret with curved gold brow-band & sweeping plume (no floating frisbee!)
+    sh = Canvas(c.w, c.h)
+    sh.ellipse((122, 172, 178, 184), fill=rgb((28, 8, 14), 105))
+    c.paste(sh.blur(3.0))
+    beret = (
+        [(120, 176)]
+        + _cubic_pts((120, 176), (110, 144), (132, 118), (156, 120), 12)[1:]
+        + _cubic_pts((156, 120), (184, 122), (196, 146), (180, 176), 12)[1:]
+        + _quad_pts((180, 176), (150, 168), (120, 176), 10)[1:]
+    )
+    c.polygon(beret, fill=rgb((136, 28, 48), 255), outline=rgb((42, 12, 20), 255), width=2.1)
+    c.line(_quad_pts((130, 148), (154, 138), (178, 150), 8), rgb((86, 16, 30), 160), 1.7)
+    band_top = _quad_pts((119, 173), (150, 166.5), (181, 173), 12)
+    band_bot = _quad_pts((180, 179.5), (150, 173), (120, 179.5), 12)
+    c.polygon(band_top + band_bot, fill=rgb((244, 206, 146), 255), outline=rgb((84, 46, 20), 245), width=1.6)
+
+    # Sweeping ivory plume tucked cleanly behind heart pin
+    plume = (
+        [(172, 170)]
+        + _cubic_pts((172, 170), (182, 134), (204, 102), (228, 92), 12)[1:]
+        + _cubic_pts((228, 92), (222, 118), (202, 148), (178, 172), 12)[1:]
+    )
+    c.polygon(plume, fill=rgb((248, 236, 210), 255), outline=rgb((108, 68, 38), 235), width=1.6)
+    c.line(_quad_pts((175, 170), (198, 130), (224, 96), 10), rgb((192, 144, 90), 220), 1.6)
+    _heart(c, 174, 172, 11.5, fill=rgb((238, 64, 78), 255), outline=rgb(trim, 250), width=1.2)
+
+    # 4. Radiant heart pledge cradled by crimson-sleeved hands
+    _glow(c, 9, lambda g: g.circle(150, 294, 25, fill=rgb((255, 156, 138), 140)))
+    _heart(c, 150, 293, 27, fill=rgb((236, 62, 76), 255), outline=rgb((255, 226, 172), 250), width=1.9)
+    _heart(c, 145, 289, 9.5, fill=rgb((255, 194, 180), 160))
+    draw_sleeved_hands(c, 129, 303, 171, 303, skin, (116, 26, 44), trim, dark=dark, scale=0.95)
 
 
 # ---- Q♥ · Queen's Mercy : the dawn mother ----------------------------------
 
+def _draw_dove(c, cx, cy, flip=1):
+    """Graceful curved white dove with arched wing and olive sprig."""
+    _glow(c, 5, lambda g: g.circle(cx, cy, 13, fill=rgb((255, 246, 220), 105)))
+    # Raised back wing
+    wing_b = (
+        [(cx - flip * 2, cy - 1)]
+        + _quad_pts((cx - flip * 2, cy - 1), (cx - flip * 1, cy - 16), (cx + flip * 9, cy - 17), 8)[1:]
+        + _quad_pts((cx + flip * 9, cy - 17), (cx + flip * 8, cy - 7), (cx + flip * 3, cy - 1), 8)[1:]
+    )
+    c.polygon(wing_b, fill=rgb((238, 228, 210), 255), outline=rgb((132, 102, 78), 210), width=1.0)
+    # Smooth bird body + breast + fan tail
+    body = (
+        [(cx + flip * 12, cy - 4)]
+        + _quad_pts((cx + flip * 12, cy - 4), (cx + flip * 13, cy + 5), (cx + flip * 1, cy + 6), 8)[1:]
+        + _quad_pts((cx + flip * 1, cy + 6), (cx - flip * 10, cy + 6), (cx - flip * 16, cy + 2), 8)[1:]
+        + [(cx - flip * 13, cy - 3)]
+        + _quad_pts((cx - flip * 13, cy - 3), (cx - flip * 3, cy - 3), (cx + flip * 6, cy - 7), 8)[1:]
+        + _quad_pts((cx + flip * 6, cy - 7), (cx + flip * 10, cy - 9), (cx + flip * 12, cy - 4), 6)[1:]
+    )
+    c.polygon(body, fill=rgb((252, 246, 234), 255), outline=rgb((132, 102, 78), 225), width=1.15)
+    # Foreground swept wing
+    wing_f = (
+        [(cx + flip * 2, cy)]
+        + _quad_pts((cx + flip * 2, cy), (cx - flip * 8, cy - 14), (cx - flip * 14, cy - 13), 8)[1:]
+        + _quad_pts((cx - flip * 14, cy - 13), (cx - flip * 10, cy - 2), (cx - flip * 2, cy + 3), 8)[1:]
+    )
+    c.polygon(wing_f, fill=rgb((248, 240, 224), 255), outline=rgb((132, 102, 78), 215), width=1.05)
+    # Beak, eye & olive twig
+    c.polygon([(cx + flip * 12, cy - 5), (cx + flip * 17, cy - 3.5), (cx + flip * 12, cy - 2.2)], fill=rgb((236, 172, 78), 255))
+    c.circle(cx + flip * 9.5, cy - 4.8, 1.0, fill=rgb((48, 34, 28), 255))
+    c.line([(cx + flip * 14, cy - 2.5), (cx + flip * 21, cy + 2)], rgb((104, 146, 82), 235), 1.4)
+    c.ellipse((cx + flip * 18 - 2, cy - 1, cx + flip * 18 + 2, cy + 2), fill=rgb((124, 168, 96), 240))
+
+
 def draw_queens_mercy(c):
     base, glow, trim = (54, 24, 34), (255, 216, 152), (255, 228, 172)
     _court_arch(c, base, glow, trim=trim, inner_mix=0.26, seed=51)
-    _glow(c, 14, lambda g: g.circle(150, 184, 66, fill=rgb((255, 212, 146), 150)))
-    c.circle(150, 184, 63, outline=rgb((255, 236, 190), 135), width=1.6)
-    c.circle(150, 184, 72, outline=rgb((255, 206, 136), 75), width=1.2)
+    _glow(c, 14, lambda g: g.circle(150, 188, 66, fill=rgb((255, 212, 146), 145)))
+    c.circle(150, 188, 62, outline=rgb((255, 236, 190), 132), width=1.5)
+    c.circle(150, 188, 71, outline=rgb((255, 206, 136), 72), width=1.1)
     for k in range(20):
         a = 2 * math.pi * k / 20
-        r0, r1 = 66, 82 if k % 2 == 0 else 74
-        c.line([(150 + r0 * math.cos(a), 184 + r0 * math.sin(a)), (150 + r1 * math.cos(a), 184 + r1 * math.sin(a))], rgb((255, 232, 178), 140), 1.4)
-    # gentle doves in the upper corners
-    for (dx, dy, flip) in [(86, 126, 1), (214, 122, -1)]:
-        _glow(c, 5, lambda g, dx=dx, dy=dy: g.circle(dx, dy, 12, fill=rgb((255, 246, 220), 110)))
-        c.ellipse((dx - 11, dy - 5, dx + 11, dy + 7), fill=rgb((250, 242, 226), 255), outline=rgb((140, 110, 84), 220), width=1.2)
-        c.circle(dx + flip * 11, dy - 4, 5.2, fill=rgb((252, 246, 232), 255), outline=rgb((140, 110, 84), 220), width=1.1)
-        c.polygon([(dx + flip * 15, dy - 4), (dx + flip * 22, dy - 2), (dx + flip * 15, dy - 1)], fill=rgb((236, 172, 82), 255))
-        c.polygon([(dx - flip * 2, dy - 2), (dx - flip * 6, dy - 20), (dx + flip * 8, dy - 10)], fill=rgb((246, 236, 218), 255), outline=rgb((140, 110, 84), 200), width=1.0)
-        c.line([(dx + flip * 3, dy), (dx + flip * 16, dy - 9)], rgb((112, 148, 94), 230), 1.8)
-    for (hx, hy, hs, rot, a) in [(72, 186, 12, -14, 160), (228, 190, 12, 12, 160), (90, 250, 9, -12, 140), (212, 254, 9, 10, 140)]:
-        _heart(c, hx, hy, hs, fill=rgb((255, 174, 152), a), outline=rgb((255, 236, 194), min(230, a + 20)), width=1.1, rot=math.radians(rot))
-    # ivory gown with rose panel
-    body = [(80, 324), (92, 278), (114, 262), (150, 252), (186, 262), (208, 278), (220, 324)]
-    c.polygon(body, fill=rgb((244, 226, 204), 255), outline=rgb((66, 34, 38), 255), width=2.2)
-    c.polygon([(131, 260), (150, 308), (169, 260)], fill=rgb((206, 106, 108), 255), outline=rgb(trim, 235), width=1.8)
-    c.line([(150, 308), (150, 324)], rgb(trim, 220), 1.9)
-    for i in range(4):
-        c.line([(92 + i * 2, 294 + i * 8), (128 + i * 2, 286 + i * 8)], rgb((214, 168, 106), 140), 1.4)
-        c.line([(208 - i * 2, 294 + i * 8), (172 - i * 2, 286 + i * 8)], rgb((214, 168, 106), 140), 1.4)
-    # long auburn waves behind shoulders
+        r0, r1 = 64, 80 if k % 2 == 0 else 72
+        c.line([(150 + r0 * math.cos(a), 188 + r0 * math.sin(a)), (150 + r1 * math.cos(a), 188 + r1 * math.sin(a))], rgb((255, 232, 178), 135), 1.3)
+
+    _draw_dove(c, 92, 126, flip=1)
+    _draw_dove(c, 208, 126, flip=-1)
+    for (hx, hy, hs, rot, a) in [(82, 190, 11, -14, 160), (218, 192, 11, 12, 160), (92, 244, 8.5, -12, 140), (208, 246, 8.5, 10, 140)]:
+        _heart(c, hx, hy, hs, fill=rgb((255, 174, 152), a), outline=rgb((255, 236, 194), min(230, a + 20)), width=1.0, rot=math.radians(rot))
+
+    skin, side, dark = (248, 224, 200), (202, 154, 126), (82, 48, 34)
+    hair = (146, 82, 44)
+    # 1. Flowing wavy auburn hair behind shoulders
+    _flowing_hair_back(c, 150, 168, 278, 45, hair, (58, 28, 14), hi_col=(198, 128, 78))
+
+    # 2. Tapered neck & ears + ivory-and-rose brocade gown
+    draw_neck_and_ears(c, 150, 196, 24.5, 31.5, skin, dark=dark, neck_w=0.38, neck_bot=256, ears=True)
+    c.line(_quad_pts((138, 238), (150, 244), (162, 238), 10), rgb(trim, 235), 1.6)
+    c.circle(150, 243.5, 3.0, fill=rgb((255, 246, 224), 255), outline=rgb((124, 84, 42), 230), width=0.9)
+    _queen_gown(c, (244, 226, 204), (204, 98, 104), (218, 170, 96), outline_col=(66, 34, 38), y_collar=244, y_bot=320)
+
+    # 3. Warm serene face + aligned emerald eyes + rose lips
+    shade_face(c, 150, 196, 24.5, 31.5, base=skin, side=side, dark=dark, jaw=0.74, blush=0.20)
+    draw_aligned_eyes(
+        c, 150, 193.5, 10.5, 6.0, 3.4,
+        iris=(76, 134, 82), lid=(48, 28, 24),
+        brow_col=(112, 62, 34), brow_style="arched", brow_w=1.8,
+        gaze=(0.0, 0.0), kohl=True,
+    )
+    draw_sculpted_nose_and_mouth(c, 150, 193.5, 206.0, 215.5, skin, dark=dark, lip_col=(188, 56, 66), scale=0.94)
+
     for sx in (-1, 1):
-        c.polygon([(150 + sx * 24, 158), (150 + sx * 48, 182), (150 + sx * 54, 250), (150 + sx * 42, 282), (150 + sx * 26, 250), (150 + sx * 30, 190)], fill=rgb((148, 88, 48), 255), outline=rgb((64, 32, 18), 230), width=1.8)
-    c.rect((140, 226, 160, 258), fill=rgb((240, 210, 178), 255), outline=rgb((94, 58, 40), 230), width=1.5)
-    shade_face(c, 150, 188, 25, 33, base=(248, 224, 198), side=(206, 158, 128), dark=(84, 50, 34))
-    c.polygon([(126, 164), (150, 150), (174, 164), (184, 194), (172, 178), (150, 168), (128, 178), (116, 194)], fill=rgb((152, 90, 50), 255), outline=rgb((62, 30, 16), 210), width=1.4)
-    for sx in (-1, 1):
-        ex = 150 + sx * 11
-        c.ellipse((ex - 7, 185, ex + 7, 193), fill=rgb((250, 244, 228), 255), outline=rgb((54, 34, 28), 235), width=1.3)
-        c.circle(ex + sx * 1.0, 188.8, 3.4, fill=rgb((86, 132, 86), 255), outline=rgb((28, 48, 30), 235), width=0.9)
-        c.circle(ex + sx * 1.0, 188.8, 1.5, fill=rgb((12, 14, 12), 255))
-        c.circle(ex - 1.4, 187.2, 0.9, fill=rgb((255, 255, 255), 230))
-        c.arc((ex - 8, 178, ex + 8, 188), 204, 336, rgb((108, 64, 38), 225), 1.6)
-    c.line([(150, 189), (147, 201), (152, 203)], rgb((134, 88, 66), 210), 1.5)
-    _heart(c, 150, 211, 11, fill=rgb((188, 56, 62), 255), outline=rgb((104, 28, 34), 235), width=1.0)
-    # pearl earrings
-    for sx in (-1, 1):
-        c.circle(150 + sx * 25, 205, 3.2, fill=rgb((255, 238, 206), 255), outline=rgb((128, 86, 44), 230), width=1.0)
-        c.circle(150 + sx * 25, 213, 2.4, fill=rgb((255, 214, 160), 245))
-    # golden crown of mercy with ruby heart
-    crown_col = (236, 190, 92)
-    c.polygon([(122, 162), (114, 128), (132, 143), (150, 112), (168, 143), (186, 128), (178, 162)], fill=rgb(crown_col, 255), outline=rgb((96, 62, 24), 255), width=2.0)
-    c.ellipse((120, 154, 180, 169), fill=rgb((252, 222, 146), 255), outline=rgb((96, 62, 24), 245), width=1.8)
-    _heart(c, 150, 158, 13, fill=rgb((204, 56, 66), 255), outline=rgb((112, 28, 34), 245), width=1.0)
-    for bx, by in [(128, 161), (172, 161)]:
-        c.circle(bx, by, 3.2, fill=rgb((255, 242, 206), 255), outline=rgb((128, 86, 44), 230), width=0.9)
-    for bx, by in [(114, 128), (150, 112), (186, 128)]:
-        c.circle(bx, by, 3.4, fill=rgb((255, 246, 214), 255), outline=rgb((110, 72, 28), 235), width=1.0)
-    # golden heart-chalice of mercy cradled below
-    _glow(c, 9, lambda g: g.circle(150, 298, 28, fill=rgb((255, 212, 146), 140)))
-    c.polygon([(132, 284), (168, 284), (162, 306), (150, 314), (138, 306)], fill=rgb((248, 208, 112), 255), outline=rgb((112, 72, 24), 245), width=1.9)
-    c.rect((146, 310, 154, 320), fill=rgb((248, 208, 112), 255), outline=rgb((112, 72, 24), 240), width=1.2)
-    c.ellipse((136, 318, 164, 325), fill=rgb((248, 208, 112), 255), outline=rgb((112, 72, 24), 240), width=1.4)
-    _heart(c, 150, 275, 22, fill=rgb((252, 236, 190), 255), outline=rgb((255, 244, 214), 255), width=1.2)
-    _heart(c, 150, 276, 15, fill=rgb((224, 92, 92), 255), outline=rgb((112, 30, 36), 220), width=1.1)
-    c.ellipse((122, 304, 140, 320), fill=rgb((246, 220, 194), 255), outline=rgb((84, 50, 34), 235), width=1.5)
-    c.ellipse((160, 304, 178, 320), fill=rgb((214, 176, 144), 255), outline=rgb((84, 50, 34), 235), width=1.5)
+        c.circle(150 + sx * 24.5, 208, 2.8, fill=rgb((255, 242, 214), 255), outline=rgb((124, 82, 42), 230), width=0.9)
+        c.circle(150 + sx * 24.5, 215, 2.3, fill=rgb((255, 218, 170), 245), outline=rgb((124, 82, 42), 210), width=0.8)
+
+    # 4. Soft parted auburn waves + curved golden crown of mercy
+    _flowing_hair_front(c, 150, 168, 25.5, hair, (58, 28, 14), long_locks=True)
+    draw_curved_crown(
+        c, 150, 169, 28.0,
+        peaks=[(116, 134), (133, 149), (150, 116), (167, 149), (184, 134)],
+        fill_col=(238, 194, 94),
+        band_col=(252, 222, 146),
+        outline_col=(94, 58, 22),
+        gems=[(-16, (255, 244, 214), "circle", 2.8), (0, (206, 52, 64), "heart", 4.4), (16, (255, 244, 214), "circle", 2.8)],
+    )
+
+    # 5. Golden chalice of mercy cradled by ivory-sleeved hands
+    _glow(c, 9, lambda g: g.circle(150, 294, 26, fill=rgb((255, 212, 146), 140)))
+    c.polygon([(134, 282), (166, 282), (160, 302), (150, 309), (140, 302)], fill=rgb((248, 208, 112), 255), outline=rgb((108, 68, 22), 245), width=1.8)
+    c.rect((146.5, 306, 153.5, 316), fill=rgb((244, 202, 104), 255), outline=rgb((108, 68, 22), 240), width=1.2)
+    c.ellipse((137, 314, 163, 320), fill=rgb((248, 208, 112), 255), outline=rgb((108, 68, 22), 240), width=1.4)
+    _heart(c, 150, 273, 19, fill=rgb((254, 238, 196), 255), outline=rgb((255, 248, 222), 255), width=1.1)
+    _heart(c, 150, 274, 13, fill=rgb((226, 82, 88), 255), outline=rgb((112, 30, 36), 220), width=1.0)
+    draw_sleeved_hands(c, 128, 303, 172, 303, skin, (238, 218, 196), (218, 172, 98), dark=dark, scale=0.95)
 
 
 # ---- K♥ · King's Gift : the gift-giver -------------------------------------
@@ -1743,368 +1912,409 @@ def draw_queens_mercy(c):
 def draw_kings_gift(c):
     base, glow, trim = (42, 14, 22), (255, 190, 102), (252, 224, 172)
     _court_arch(c, base, glow, trim=trim, inner_mix=0.25, seed=61)
-    _glow(c, 12, lambda g: g.circle(150, 186, 60, fill=rgb((255, 178, 96), 125)))
-    c.circle(150, 186, 56, outline=rgb((255, 224, 164), 120), width=1.5)
-    # curling ribbon streamers + floating hearts
+    _glow(c, 12, lambda g: g.circle(150, 190, 60, fill=rgb((255, 178, 96), 125)))
+    c.circle(150, 190, 56, outline=rgb((255, 224, 164), 118), width=1.5)
+    # Smooth flowing ribbon streamers + floating hearts
     for sgn in (-1, 1):
-        pts = [(150 + sgn * 62, 98), (150 + sgn * 84, 110), (150 + sgn * 74, 126), (150 + sgn * 96, 140), (150 + sgn * 82, 154)]
-        c.line(pts, rgb((255, 206, 128), 190), 3.2)
-        c.line(pts, rgb((148, 32, 44), 220), 1.6)
-    for (hx, hy, hs, rot, a) in [(78, 152, 12, -15, 180), (222, 156, 12, 15, 180), (68, 216, 9, -10, 140), (232, 214, 9, 10, 140)]:
-        _heart(c, hx, hy, hs, fill=rgb((244, 122, 112), a), outline=rgb((255, 228, 176), min(230, a + 25)), width=1.1, rot=math.radians(rot))
-    _star(c, 108, 102, 4.0, rgb((255, 238, 198), 210))
-    _star(c, 202, 104, 3.4, rgb((255, 238, 198), 200))
-    # crimson robe with fur
-    body = [(78, 324), (88, 278), (112, 258), (150, 248), (188, 258), (212, 278), (222, 324)]
-    c.polygon(body, fill=rgb((96, 28, 42), 255), outline=rgb((34, 12, 18), 255), width=2.3)
-    for i in range(9):
-        ang = math.pi + math.pi * i / 8
-        x = 150 + 64 * math.cos(ang)
-        y = 266 - 14 * math.sin(ang)
-        c.circle(x, y, 10.5, fill=rgb((246, 224, 186), 255), outline=rgb((96, 60, 34), 235), width=1.4)
-        c.circle(x + 2, y + 2, 4.2, fill=rgb((204, 142, 108), 185))
-    for i in range(5):
-        c.line([(104 + i * 3, 284 + i * 8), (140 + i * 2, 282 + i * 8)], rgb((240, 192, 120), 160), 1.4)
-        c.line([(196 - i * 3, 284 + i * 8), (160 - i * 2, 282 + i * 8)], rgb((240, 192, 120), 160), 1.4)
-    c.rect((138, 226, 162, 256), fill=rgb((222, 184, 144), 255), outline=rgb((84, 50, 34), 230), width=1.5)
-    # face (silver-gold beard, kind eyes)
-    shade_face(c, 150, 190, 28, 33, base=(232, 198, 160), side=(184, 138, 100), dark=(82, 48, 32))
+        rib = _cubic_pts((150 + sgn * 56, 106), (150 + sgn * 84, 112), (150 + sgn * 64, 134), (150 + sgn * 86, 148), 16)
+        c.line(rib, rgb((255, 208, 130), 195), 3.4)
+        c.line(rib, rgb((152, 30, 44), 225), 1.6)
+    for (hx, hy, hs, rot, a) in [(82, 162, 12, -15, 180), (218, 164, 12, 15, 180), (80, 218, 9, -10, 140), (220, 216, 9, 10, 140)]:
+        _heart(c, hx, hy, hs, fill=rgb((244, 122, 112), a), outline=rgb((255, 228, 176), min(230, a + 25)), width=1.0, rot=math.radians(rot))
+
+    skin, side, dark = (234, 200, 164), (184, 138, 102), (78, 46, 30)
+    # 1. Silver hair + neck + crimson robe with plush ermine fur mantle (no bullseye circles!)
     for sx in (-1, 1):
-        c.polygon([(150 + sx * 24, 174), (150 + sx * 38, 190), (150 + sx * 36, 216), (150 + sx * 28, 206), (150 + sx * 26, 186)], fill=rgb((198, 186, 166), 255))
-    for sx in (-1, 1):
-        ex = 150 + sx * 12
-        c.ellipse((ex - 7, 185, ex + 7, 193), fill=rgb((248, 238, 218), 255), outline=rgb((50, 32, 24), 230), width=1.3)
-        c.circle(ex + sx * 0.8, 189, 2.9, fill=rgb((114, 76, 42), 255))
-        c.circle(ex + sx * 0.8, 189, 1.2, fill=rgb((20, 12, 10), 255))
-        c.circle(ex - 1.2, 187.5, 0.8, fill=rgb((255, 255, 255), 220))
-        c.arc((ex - 9, 179, ex + 9, 187), 204, 336, rgb((224, 214, 196), 230), 2.0)
-    c.line([(150, 188), (146, 201), (153, 203)], rgb((120, 78, 56), 220), 1.8)
-    beard = [(122, 198), (132, 202), (145, 200), (150, 206), (155, 200), (168, 202), (178, 198), (186, 220), (172, 244), (160, 262), (150, 274), (140, 262), (128, 244), (114, 220)]
-    c.polygon(beard, fill=rgb((242, 234, 218), 255), outline=rgb((112, 88, 64), 245), width=1.8)
-    for i in range(-3, 4):
-        c.line([(150 + i * 7, 214), (150 + i * 5, 250 - abs(i) * 3)], rgb((188, 160, 128), 140), 1.2)
-    c.polygon([(150, 206), (132, 199), (122, 208), (140, 213), (150, 211)], fill=rgb((250, 240, 222), 255), outline=rgb((112, 88, 64), 215), width=1.0)
-    c.polygon([(150, 206), (168, 199), (178, 208), (160, 213), (150, 211)], fill=rgb((246, 238, 220), 255), outline=rgb((112, 88, 64), 215), width=1.0)
-    c.arc((136, 211, 164, 225), 20, 160, rgb((122, 58, 46), 235), 2.2)
-    # gold crown with heart ruby
-    crown = [(119, 166), (110, 120), (130, 137), (140, 104), (150, 124), (160, 104), (170, 137), (190, 120), (181, 166)]
-    c.polygon(crown, fill=rgb((240, 196, 98), 255), outline=rgb((82, 50, 18), 255), width=2.3)
-    c.ellipse((117, 156, 183, 174), fill=rgb((250, 216, 136), 255), outline=rgb((82, 50, 18), 245), width=2.0)
-    _heart(c, 150, 164, 14, fill=rgb((206, 44, 58), 255), outline=rgb((246, 226, 190), 240), width=1.0)
-    for bx in (131, 169):
-        c.circle(bx, 164, 3.4, fill=rgb((248, 226, 170), 255), outline=rgb((90, 54, 20), 235), width=1.0)
-    for bx, by in [(110, 120), (140, 104), (160, 104), (190, 120)]:
-        c.circle(bx, by, 3.4, fill=rgb((255, 244, 204), 255), outline=rgb((82, 50, 18), 240), width=1.0)
-    # glowing gift box held out
-    _glow(c, 10, lambda g: g.rect((116, 274, 184, 324), fill=rgb((255, 172, 96), 120), radius=8))
-    c.rect((120, 284, 180, 322), fill=rgb((152, 32, 46), 255), outline=rgb((60, 18, 22), 255), width=2.0, radius=4)
-    c.rect((114, 272, 186, 288), fill=rgb((176, 40, 54), 255), outline=rgb((60, 18, 22), 255), width=2.0, radius=4)
-    c.rect((146, 272, 154, 322), fill=rgb((250, 224, 168), 255), outline=rgb((112, 70, 30), 230), width=1.0)
-    # bow
+        c.polygon([(150 + sx * 23, 172), (150 + sx * 36, 188), (150 + sx * 35, 224), (150 + sx * 24, 216)], fill=rgb((214, 206, 192), 255), outline=rgb((104, 88, 72), 225), width=1.4)
+    draw_neck_and_ears(c, 150, 195, 27.0, 32.5, skin, dark=dark, neck_bot=254, ears=True)
+
+    robe_pts = [(78, 320), (88, 270), (116, 246), (150, 242), (184, 246), (212, 270), (222, 320)]
+    c.polygon(robe_pts, fill=rgb((102, 26, 40), 255), outline=rgb((32, 10, 16), 255), width=2.2)
+    # Sculpted ermine fur shoulder capelet with classic black ermine tail flecks
+    ermine = (
+        _quad_pts((92, 268), (116, 243), (150, 244), 10)
+        + _quad_pts((150, 244), (184, 243), (208, 268), 10)[1:]
+        + _quad_pts((208, 268), (184, 282), (150, 278), 10)[1:]
+        + _quad_pts((150, 278), (116, 282), (92, 268), 10)[1:]
+    )
+    c.polygon(ermine, fill=rgb((248, 236, 210), 255), outline=rgb((102, 68, 38), 235), width=1.6)
+    for fx, fy in [(108, 264), (124, 258), (176, 258), (192, 264)]:
+        c.polygon([(fx, fy - 3), (fx + 1.8, fy + 2.5), (fx, fy + 4), (fx - 1.8, fy + 2.5)], fill=rgb((38, 26, 22), 215))
+        c.circle(fx, fy - 4.2, 0.9, fill=rgb((38, 26, 22), 200))
+
+    # 2. Kind monarch face + aligned warm brown eyes + flowing silver beard
+    shade_face(c, 150, 195, 27.0, 32.5, base=skin, side=side, dark=dark, jaw=0.82, blush=0.14)
+    draw_aligned_eyes(
+        c, 150, 193.0, 11.4, 6.2, 3.4,
+        iris=(116, 74, 38), lid=(48, 28, 20),
+        brow_col=(232, 224, 208), brow_style="kind", brow_w=2.6,
+        gaze=(0.0, 0.0),
+    )
+    draw_sculpted_nose_and_mouth(c, 150, 193.0, 205.5, 214.0, skin, dark=dark, expr="none", scale=0.98)
+    _royal_beard(
+        c, 150, 204, 270, 26.5,
+        fill_col=(244, 236, 222), shade_col=(182, 162, 138),
+        stache_col=(250, 244, 230), outline_col=(106, 84, 62),
+        smile_col=(128, 52, 44),
+    )
+
+    # 3. Curved gold crown with ruby heart
+    draw_curved_crown(
+        c, 150, 169, 29.5,
+        peaks=[(110, 122), (130, 141), (140, 106), (150, 127), (160, 106), (170, 141), (190, 122)],
+        fill_col=(242, 198, 98),
+        band_col=(252, 220, 140),
+        outline_col=(82, 48, 18),
+        gems=[(-17, (252, 236, 184), "circle", 3.0), (0, (208, 42, 56), "heart", 4.8), (17, (252, 236, 184), "circle", 3.0)],
+    )
+
+    # 4. Ribboned royal gift box presented by crimson-sleeved hands
+    _glow(c, 10, lambda g: g.rect((116, 274, 184, 318), fill=rgb((255, 176, 96), 125), radius=8))
+    c.rect((122, 284, 178, 319), fill=rgb((154, 32, 46), 255), outline=rgb((54, 14, 20), 255), width=1.9, radius=3)
+    c.rect((118, 274, 182, 286), fill=rgb((178, 40, 54), 255), outline=rgb((54, 14, 20), 255), width=1.9, radius=3)
+    c.rect((146, 274, 154, 319), fill=rgb((250, 224, 166), 255), outline=rgb((108, 68, 28), 235), width=1.0)
     for sgn in (-1, 1):
-        c.polygon([(150, 274), (150 + sgn * 20, 258), (150 + sgn * 24, 270), (150 + sgn * 10, 278)], fill=rgb((252, 228, 176), 255), outline=rgb((108, 68, 28), 240), width=1.5)
-        c.polygon([(150, 274), (150 + sgn * 16, 262), (150 + sgn * 17, 270), (150 + sgn * 8, 275)], fill=rgb((166, 32, 44), 255))
-    c.circle(150, 274, 5.2, fill=rgb((252, 228, 176), 255), outline=rgb((108, 68, 28), 245), width=1.4)
-    _star(c, 150, 302, 6.0, rgb((255, 236, 180), 210))
-    c.ellipse((102, 300, 122, 318), fill=rgb((234, 202, 164), 255), outline=rgb((82, 48, 34), 235), width=1.5)
-    c.ellipse((178, 300, 198, 318), fill=rgb((204, 164, 128), 255), outline=rgb((82, 48, 34), 235), width=1.5)
+        bow = _quad_pts((150, 274), (150 + sgn * 18, 258), (150 + sgn * 22, 269), 6) + _quad_pts((150 + sgn * 22, 269), (150 + sgn * 14, 276), (150, 274), 6)[1:]
+        c.polygon(bow, fill=rgb((252, 228, 174), 255), outline=rgb((104, 64, 24), 240), width=1.4)
+    c.circle(150, 274, 4.6, fill=rgb((254, 234, 184), 255), outline=rgb((104, 64, 24), 245), width=1.3)
+    draw_sleeved_hands(c, 114, 302, 186, 302, skin, (102, 26, 40), (248, 224, 172), dark=dark, scale=0.95)
 
 
-# ---- J♦ · Jack's Windfall : the lucky gambler ------------------------------
+# ---- J♦ · Jack's Windfall : the lucky cavalier -----------------------------
 
 def draw_jacks_windfall(c):
     base, glow, trim = (12, 46, 48), (255, 208, 86), (255, 234, 166)
     _court_arch(c, base, glow, trim=trim, inner_mix=0.24, seed=71)
-    _glow(c, 12, lambda g: g.circle(150, 188, 60, fill=rgb((255, 198, 80), 130)))
-    c.circle(150, 188, 55, outline=rgb((255, 236, 180), 130), width=1.5)
+    _glow(c, 12, lambda g: g.circle(150, 192, 60, fill=rgb((255, 198, 80), 125)))
+    c.circle(150, 192, 55, outline=rgb((255, 236, 180), 125), width=1.4)
     for k in range(16):
         a = 2 * math.pi * k / 16
-        c.line([(150 + 58 * math.cos(a), 188 + 58 * math.sin(a)), (150 + (72 if k % 2 == 0 else 66) * math.cos(a), 188 + (72 if k % 2 == 0 else 66) * math.sin(a))], rgb((255, 226, 146), 155), 1.4)
-    # raining gold coins behind the figure
-    for (cx_, cy_, cr, rot) in [(82, 124, 8, 0), (104, 102, 6, 0), (197, 110, 8.5, 0), (220, 140, 6.5, 0), (72, 176, 7, 0), (228, 196, 8, 0), (92, 230, 6, 0), (212, 242, 7, 0), (100, 92, 4.5, 0), (190, 150, 5, 0)]:
+        c.line([(150 + 58 * math.cos(a), 192 + 58 * math.sin(a)), (150 + (71 if k % 2 == 0 else 65) * math.cos(a), 192 + (71 if k % 2 == 0 else 65) * math.sin(a))], rgb((255, 226, 146), 150), 1.3)
+    for (cx_, cy_, cr) in [(84, 124, 7.5), (104, 102, 5.8), (198, 108, 8.0), (218, 138, 6.2), (80, 188, 6.5), (220, 194, 7.2), (92, 232, 5.8), (208, 236, 6.2)]:
         _coin(c, cx_, cy_, cr)
-    _star(c, 126, 92, 5.0, rgb((255, 242, 190), 230))
-    _star(c, 180, 84, 4.0, rgb((255, 242, 190), 215))
-    _star(c, 68, 208, 4.2, rgb((255, 242, 190), 200))
-    # teal-and-gold tunic
-    body = [(84, 324), (92, 276), (118, 256), (150, 246), (182, 256), (208, 276), (216, 324)]
-    c.polygon(body, fill=rgb((20, 72, 76), 255), outline=rgb((6, 22, 24), 255), width=2.2)
-    for iy, yy in enumerate(range(266, 326, 18)):
-        for ix, xx in enumerate(range(80, 226, 20)):
-            if 84 < xx < 216 and abs(xx - 150) < (yy - 232) * 1.25:
-                col = (246, 204, 92) if (ix + iy) % 2 == 0 else (248, 230, 188)
-                diamond(c, xx, yy, 7.5, rgb(mix(col, (24, 60, 60), 0.10), 238))
-    for i in range(7):
-        x = 108 + i * 14
-        c.circle(x, 250 + abs(3 - i) * 1.0, 8.5, fill=rgb((252, 238, 202), 255), outline=rgb((96, 66, 24), 240), width=1.4)
-    c.rect((139, 224, 161, 252), fill=rgb((218, 178, 136), 255), outline=rgb((66, 42, 30), 230), width=1.6, radius=4)
-    _jack_face(c, base=(232, 198, 158), side=(180, 134, 94), dark=(78, 48, 30), eye_col=(58, 92, 86), wink_right=True)
-    # wide-brim teal cavalier hat with gold band and three lucky cards
-    for (cx_, cy_, rot, face, border) in [(133, 100, -28, (246, 236, 210), (116, 86, 30)), (150, 92, 0, (248, 224, 150), (122, 82, 24)), (167, 100, 28, (246, 236, 210), (116, 86, 30))]:
-        _mini_card(c, cx_, cy_, 19, 27, rot, face, border, mark=(216, 76, 62) if rot == 0 else (32, 104, 104))
-    brim = [(78, 170), (96, 156), (122, 150), (150, 148), (178, 150), (204, 156), (222, 170), (204, 180), (150, 174), (96, 180)]
-    c.polygon(brim, fill=rgb((22, 80, 84), 255), outline=rgb((6, 24, 26), 255), width=2.2)
-    c.polygon([(110, 158), (126, 124), (150, 116), (174, 124), (190, 158), (150, 148)], fill=rgb((28, 94, 96), 255), outline=rgb((6, 24, 26), 255), width=2.1)
-    c.line([(112, 154), (150, 160), (188, 154)], rgb((250, 212, 104), 240), 4.0)
-    c.circle(150, 157, 5.0, fill=rgb((208, 56, 48), 255), outline=rgb((90, 28, 20), 240), width=1.2)
-    # fanned cards + coins shower in the foreground
-    _glow(c, 9, lambda g: g.circle(150, 300, 28, fill=rgb((255, 200, 86), 125)))
-    for (cx_, dw, rot) in [(127, 26, -28), (150, 32, 0), (173, 26, 28)]:
-        _mini_card(c, cx_, 304, 20, 28, rot, (250, 238, 208), (126, 86, 26), mark=(210, 70, 58) if rot == 0 else (30, 100, 100))
-    for (cx_, cy_, cr) in [(106, 302, 8.5), (194, 300, 9.0), (118, 284, 6.0), (184, 282, 6.0), (150, 322, 6.5)]:
+
+    skin, side, dark = (232, 198, 160), (178, 132, 94), (74, 46, 28)
+    # 1. Back brim of wide teal cavalier hat (behind head & hair!)
+    back_brim = (
+        _quad_pts((80, 176), (112, 190), (150, 190), 10)
+        + _quad_pts((150, 190), (188, 190), (220, 176), 10)[1:]
+        + _quad_pts((220, 176), (188, 164), (150, 164), 10)[1:]
+        + _quad_pts((150, 164), (112, 164), (80, 176), 10)[1:]
+    )
+    c.polygon(back_brim, fill=rgb((12, 46, 50), 255), outline=rgb((6, 20, 22), 255), width=2.0)
+
+    # Chestnut hair locks
+    for sx in (-1, 1):
+        c.polygon([(150 + sx * 22, 174), (150 + sx * 33, 188), (150 + sx * 32, 218), (150 + sx * 23, 208)], fill=rgb((88, 52, 30), 255), outline=rgb((36, 20, 12), 225), width=1.3)
+
+    # 2. Neck & ears + teal-and-gold harlequin doublet & ruff
+    draw_neck_and_ears(c, 150, 198, 25.5, 31.5, skin, dark=dark, neck_bot=254, ears=True)
+    _harlequin_torso(c, (20, 72, 76), (246, 204, 92), (248, 232, 190), (6, 22, 24), y_collar=242, y_bot=320)
+    _ruff_collar(c, 150, 243, (252, 238, 204), (92, 62, 22))
+
+    # 3. Charming winking face
+    shade_face(c, 150, 198, 25.5, 31.5, base=skin, side=side, dark=dark, jaw=0.78, blush=0.12)
+    draw_aligned_eyes(
+        c, 150, 195.0, 10.8, 6.0, 3.4,
+        iris=(48, 122, 108), lid=(44, 26, 18),
+        brow_col=(68, 40, 24), brow_style="cocked", brow_w=2.1,
+        gaze=(0.15, 0.0), wink_right=True,
+    )
+    draw_sculpted_nose_and_mouth(c, 150, 195.0, 207.5, 216.5, skin, dark=dark, expr="smirk", scale=0.96)
+
+    # 4. Cavalier hat crown + three lucky cards TUCKED INTO the gold hatband + swept front brim!
+    hat_sh = Canvas(c.w, c.h)
+    hat_sh.ellipse((116, 170, 184, 184), fill=rgb((8, 18, 20), 115))
+    c.paste(hat_sh.blur(3.0))
+
+    crown_pts = (
+        [(114, 168)]
+        + _quad_pts((114, 168), (120, 126), (150, 122), 10)[1:]
+        + _quad_pts((150, 122), (180, 126), (186, 168), 10)[1:]
+    )
+    c.polygon(crown_pts, fill=rgb((26, 92, 96), 255), outline=rgb((6, 22, 24), 255), width=2.1)
+    # Three lucky mini-cards tucked neatly behind the gold hatband (at right side of crown!)
+    for (cx_, cy_, rot, mark_c) in [(160, 146, -12, (28, 104, 104)), (170, 144, 8, (214, 68, 54)), (179, 148, 26, (28, 104, 104))]:
+        _mini_card(c, cx_, cy_, 16, 23, rot, (250, 238, 208), (118, 82, 24), mark=mark_c)
+
+    # Gold hatband overlapping the bottom of the tucked cards!
+    band_pts = _quad_pts((113, 164), (150, 158), (187, 164), 12) + _quad_pts((186, 170), (150, 164), (114, 170), 12)
+    c.polygon(band_pts, fill=rgb((250, 212, 104), 255), outline=rgb((84, 52, 16), 245), width=1.5)
+
+    # Swept cavalier front brim arching stylishly across forehead
+    front_brim = (
+        _cubic_pts((80, 176), (108, 156), (192, 158), (220, 176), 16)
+        + _cubic_pts((220, 176), (188, 167), (112, 166), (80, 176), 16)[1:]
+    )
+    c.polygon(front_brim, fill=rgb((22, 82, 86), 255), outline=rgb((6, 22, 24), 255), width=2.0)
+    c.line(_cubic_pts((86, 174.5), (114, 159.5), (186, 160.5), (214, 174.5), 14), rgb((250, 212, 104), 195), 1.3)
+    diamond(c, 150, 162, 4.6, rgb((212, 52, 48), 255), rgb(trim, 245))
+
+    # 5. Fanned winning cards + coins held by teal-sleeved hands
+    _glow(c, 9, lambda g: g.circle(150, 296, 26, fill=rgb((255, 200, 86), 125)))
+    for (cx_, rot, mc) in [(131, -24, (28, 100, 100)), (150, 0, (214, 66, 54)), (169, 24, (28, 100, 100))]:
+        _mini_card(c, cx_, 296, 20, 28, rot, (250, 238, 208), (124, 84, 24), mark=mc)
+    for (cx_, cy_, cr) in [(106, 294, 7.5), (194, 292, 8.0), (150, 314, 6.2)]:
         _coin(c, cx_, cy_, cr)
-    c.ellipse((108, 304, 124, 319), fill=rgb((228, 192, 152), 255), outline=rgb((70, 44, 30), 235), width=1.4)
-    c.ellipse((176, 304, 192, 319), fill=rgb((198, 158, 120), 255), outline=rgb((70, 44, 30), 235), width=1.4)
+    draw_sleeved_hands(c, 122, 305, 178, 305, skin, (20, 72, 76), (250, 214, 114), dark=dark, scale=0.94)
 
 
-# ---- Q♦ · Queen's Gaze : the sapphire seer --------------------------------
+# ---- Q♦ · Queen's Gaze : the sapphire seer ---------------------------------
 
 def draw_queens_gaze(c):
     base, glow, trim = (8, 26, 58), (92, 214, 240), (204, 232, 252)
     _court_arch(c, base, glow, trim=trim, inner_mix=0.22, seed=81)
-    # starfield + constellation
     rng = random.Random(81)
-    for _ in range(26):
-        x, y = rng.uniform(84, 218), rng.uniform(94, 250)
-        _star(c, x, y, rng.uniform(2.0, 4.4), rgb((206, 238, 255), rng.randint(150, 240)))
-    const = [(94, 136), (112, 118), (138, 124), (126, 150), (102, 158)]
+    for _ in range(20):
+        x, y = rng.uniform(86, 214), rng.uniform(98, 236)
+        if ((x - 150) ** 2 + (y - 186) ** 2) > 48 ** 2:
+            _star(c, x, y, rng.uniform(1.8, 3.8), rgb((206, 238, 255), rng.randint(150, 235)))
+    const = [(92, 138), (108, 120), (130, 126), (120, 148), (98, 154)]
     for a, b in [(0, 1), (1, 2), (2, 3), (3, 4), (4, 0)]:
         c.line([const[a], const[b]], rgb((150, 226, 248), 115), 1.1)
-    # crescent moon upper right
-    c.circle(204, 122, 15, fill=rgb((228, 242, 250), 230))
-    c.circle(210, 117, 13, fill=rgb(mix(base, glow, 0.24), 255))
-    # huge translucent watching eye behind the crown
-    _glow(c, 10, lambda g: g.ellipse((78, 148, 222, 230), fill=rgb((74, 186, 226), 100)))
-    lid_pts = []
-    for i in range(21):
-        t = i / 20
-        lid_pts.append((74 + 152 * t, 190 - 34 * math.sin(math.pi * t) ** 0.85))
-    for i in range(20, -1, -1):
-        t = i / 20
-        lid_pts.append((74 + 152 * t, 190 + 34 * math.sin(math.pi * t) ** 0.85))
-    c.polygon(lid_pts, fill=rgb((132, 218, 244), 34), outline=rgb((156, 232, 252), 150), width=2.0)
-    c.circle(150, 190, 24, outline=rgb((176, 238, 255), 105), width=1.6)
-    c.ellipse((138, 174, 162, 208), fill=rgb((18, 42, 74), 95), outline=rgb((176, 238, 255), 110), width=1.2)
-    # gown: deep sapphire with silver-teal panel
-    body = [(82, 324), (92, 278), (114, 262), (150, 252), (186, 262), (208, 278), (218, 324)]
-    c.polygon(body, fill=rgb((20, 62, 104), 255), outline=rgb((6, 18, 36), 255), width=2.2)
-    c.polygon([(126, 260), (150, 308), (174, 260)], fill=rgb((96, 190, 212), 255), outline=rgb(trim, 235), width=1.8)
-    c.line([(150, 308), (150, 324)], rgb(trim, 220), 1.8)
-    for i in range(4):
-        c.line([(92 + i * 2, 294 + i * 8), (128 + i * 2, 286 + i * 8)], rgb((154, 212, 236), 140), 1.4)
-        c.line([(208 - i * 2, 294 + i * 8), (172 - i * 2, 286 + i * 8)], rgb((154, 212, 236), 140), 1.4)
-    # long midnight-blue hair with star glints
+
+    # True cutout crescent moon inside upper-right arch (never punches an opaque circle over the arch!)
+    cres_bg = crescent_points(198, 126, 12.5, 10.2, 5.2, -3.0)
+    _glow(c, 5, lambda g: g.polygon(cres_bg, fill=rgb(glow, 130)))
+    c.polygon(cres_bg, fill=rgb((232, 246, 255), 240), outline=rgb((140, 206, 238), 210), width=1.1)
+
+    # Subtle celestial scrying ring centered neatly behind her crown (no bat-ear wings!)
+    _glow(c, 12, lambda g: g.circle(150, 178, 56, fill=rgb((74, 186, 226), 95)))
+    c.circle(150, 178, 54, outline=rgb((156, 232, 252), 125), width=1.5)
+    c.circle(150, 178, 46, outline=rgb((156, 232, 252), 78), width=1.0)
+
+    skin, side, dark = (240, 224, 212), (176, 148, 156), (38, 30, 54)
+    hair = (18, 32, 62)
+    # 1. Flowing midnight-blue hair with starlight glints
+    _flowing_hair_back(c, 150, 168, 278, 45, hair, (6, 12, 26), hi_col=(68, 114, 168))
     for sx in (-1, 1):
-        c.polygon([(150 + sx * 24, 158), (150 + sx * 48, 180), (150 + sx * 52, 250), (150 + sx * 40, 278), (150 + sx * 25, 244), (150 + sx * 30, 190)], fill=rgb((22, 36, 66), 255), outline=rgb((6, 12, 26), 230), width=1.8)
         for k in range(3):
-            _star(c, 150 + sx * (32 + k * 5), 208 + k * 18, 2.4, rgb((126, 224, 248), 205))
-    c.rect((140, 226, 160, 258), fill=rgb((244, 220, 198), 255), outline=rgb((70, 48, 48), 230), width=1.5)
-    shade_face(c, 150, 188, 25, 33, base=(242, 224, 206), side=(176, 146, 146), dark=(38, 32, 52))
-    c.polygon([(126, 164), (150, 150), (174, 164), (186, 194), (172, 176), (150, 166), (128, 176), (114, 194)], fill=rgb((24, 38, 68), 255), outline=rgb((8, 14, 28), 220), width=1.4)
+            _star(c, 150 + sx * (33 + k * 4), 214 + k * 17, 2.2, rgb((136, 228, 252), 215))
+
+    # 2. Tapered neck & ears + sapphire choker + deep sapphire seer gown
+    draw_neck_and_ears(c, 150, 196, 24.5, 31.5, skin, dark=dark, neck_w=0.38, neck_bot=256, ears=True)
+    c.line(_quad_pts((139, 237), (150, 242), (161, 237), 8), rgb(trim, 235), 1.6)
+    diamond(c, 150, 242.5, 3.6, rgb(glow, 255), rgb((14, 52, 78), 240))
+    _queen_gown(c, (18, 58, 102), (76, 174, 204), trim, outline_col=(6, 18, 36), y_collar=244, y_bot=320)
+
+    # 3. Moonlit face + luminous aligned cyan eyes (zero black eye-boxes!) + plum-rose lips
+    shade_face(c, 150, 196, 24.5, 31.5, base=skin, side=side, dark=dark, jaw=0.73, blush=0.12)
+    draw_aligned_eyes(
+        c, 150, 193.5, 10.6, 6.2, 3.4,
+        iris=(64, 212, 242), sclera=(238, 248, 254), lid=(16, 24, 44),
+        brow_col=(20, 30, 56), brow_style="arched", brow_w=1.8,
+        gaze=(0.0, 0.0), kohl=True, glow=(72, 196, 236),
+    )
+    draw_sculpted_nose_and_mouth(c, 150, 193.5, 206.0, 215.5, skin, dark=dark, lip_col=(148, 56, 92), scale=0.94)
+
     for sx in (-1, 1):
-        ex = 150 + sx * 11
-        c.polygon([(ex - 8, 186), (ex + 8, 185), (ex + 7, 193), (ex - 7, 193)], fill=rgb((20, 28, 44), 245))
-        c.ellipse((ex - 6.5, 185, ex + 6.5, 193), fill=rgb((238, 248, 252), 255))
-        c.circle(ex + sx * 1.0, 189, 3.7, fill=rgb((64, 206, 236), 255), outline=rgb((12, 44, 62), 250), width=1.0)
-        c.circle(ex + sx * 1.0, 189, 1.5, fill=rgb((8, 14, 24), 255))
-        c.circle(ex - 1.4, 187.2, 1.0, fill=rgb((255, 255, 255), 235))
-        c.arc((ex - 9, 178, ex + 9, 187), 204, 336, rgb((24, 32, 54), 250), 1.9)
-    c.line([(150, 189), (147, 201), (152, 203)], rgb((120, 92, 92), 210), 1.5)
-    c.polygon([(142, 209), (150, 208), (158, 209), (150, 215)], fill=rgb((154, 64, 96), 245), outline=rgb((64, 24, 44), 230), width=1.0)
-    # sapphire earrings
-    for sx in (-1, 1):
-        c.circle(150 + sx * 25, 204, 3.2, fill=rgb((212, 240, 250), 255), outline=rgb((50, 90, 120), 235), width=1.0)
-        diamond(c, 150 + sx * 25, 214, 4.2, rgb((84, 206, 236), 245), rgb((14, 50, 72), 240))
-    # silver crown with crescent and eye jewel
-    silver, silver_d, silver_l = (198, 222, 236), (74, 102, 124), (242, 250, 255)
-    c.polygon([(121, 162), (112, 122), (131, 140), (140, 108), (150, 126), (160, 108), (169, 140), (188, 122), (179, 162)], fill=rgb(silver, 255), outline=rgb(silver_d, 255), width=2.2)
-    c.ellipse((119, 154, 181, 169), fill=rgb((226, 240, 248), 255), outline=rgb(silver_d, 245), width=1.8)
-    # crescent moon finial + central eye gem
-    c.circle(150, 111, 9.0, fill=rgb(silver_l, 255), outline=rgb(silver_d, 240), width=1.2)
-    c.circle(154, 107, 7.6, fill=rgb(mix(base, glow, 0.25), 255))
-    c.ellipse((140, 157, 160, 167), fill=rgb((236, 250, 255), 255), outline=rgb((22, 62, 88), 255), width=1.1)
-    c.circle(150, 162, 4.0, fill=rgb((64, 204, 238), 255), outline=rgb((10, 40, 58), 250), width=0.8)
-    c.ellipse((148.2, 159.6, 150.2, 164.4), fill=rgb((10, 16, 26), 255))
-    for bx in (131, 169):
-        diamond(c, bx, 162, 4.2, rgb((86, 204, 238), 250), rgb((14, 48, 70), 240))
-    for bx, by in [(112, 122), (140, 108), (160, 108), (188, 122), (150, 110)]:
-        c.circle(bx, by, 3.0, fill=rgb(silver_l, 255), outline=rgb(silver_d, 235), width=0.9)
-    # crystal scrying orb with a watching eye
-    _orb(c, 150, 298, 16.5, (54, 180, 216), (16, 48, 84), glow=(80, 210, 242), glow_r=34)
-    c.ellipse((132, 299, 168, 313), fill=rgb((230, 248, 255), 255), outline=rgb((18, 70, 96), 255), width=1.6)
-    c.circle(150, 306, 6.0, fill=rgb((34, 160, 206), 255), outline=rgb((10, 40, 60), 250), width=1.0)
-    c.ellipse((147.6, 300.5, 152.4, 311.5), fill=rgb((6, 14, 28), 255))
-    c.circle(142, 292, 3.2, fill=rgb((236, 252, 255), 180))
-    c.ellipse((124, 302, 142, 320), fill=rgb((242, 222, 204), 255), outline=rgb((54, 48, 62), 235), width=1.5)
-    c.ellipse((158, 302, 176, 320), fill=rgb((190, 166, 162), 255), outline=rgb((54, 48, 62), 235), width=1.5)
+        c.circle(150 + sx * 24.5, 208, 2.6, fill=rgb((220, 244, 255), 255), outline=rgb((44, 84, 116), 235), width=0.9)
+        diamond(c, 150 + sx * 24.5, 216, 3.8, rgb((84, 208, 240), 250), rgb((14, 50, 72), 240))
+
+    # 4. Parted midnight hair + curved silver crown with watching-eye gem & true crescent finial
+    _flowing_hair_front(c, 150, 168, 25.5, hair, (8, 14, 28), long_locks=True)
+    draw_curved_crown(
+        c, 150, 169, 28.0,
+        peaks=[(116, 132), (132, 148), (141, 118), (150, 134), (159, 118), (168, 148), (184, 132)],
+        fill_col=(202, 224, 240),
+        band_col=(226, 240, 250),
+        outline_col=(68, 96, 122),
+        gems=[(-16, (86, 206, 240), "diamond", 3.6), (16, (86, 206, 240), "diamond", 3.6)],
+        finials=False,
+    )
+    for px, py in ((116, 132), (141, 118), (159, 118), (184, 132)):
+        c.circle(px, py, 2.6, fill=rgb((242, 250, 255), 255), outline=rgb((68, 96, 122), 235), width=0.9)
+    # Central eye jewel on crown brow-band + true crescent finial above center valley
+    _eye(c, 150, 164.5, 7.5, 3.8, (64, 206, 240), lid=(20, 56, 82), sclera=(240, 252, 255))
+    cres_top = crescent_points(150, 108, 8.2, 6.6, 3.4, -2.0)
+    c.polygon(cres_top, fill=rgb((242, 250, 255), 255), outline=rgb((68, 96, 122), 240), width=1.2)
+
+    # 5. Crystal scrying orb with watching eye held by sapphire-sleeved hands
+    _orb(c, 150, 296, 16.5, (48, 174, 214), (14, 44, 80), glow=(80, 212, 244), glow_r=32)
+    _eye(c, 150, 296, 11.5, 5.8, (36, 168, 214), lid=(14, 56, 84), sclera=(234, 250, 255))
+    draw_sleeved_hands(c, 129, 304, 171, 304, skin, (18, 58, 102), trim, dark=dark, scale=0.95)
 
 
-# ---- K♦ · King's Ransom : the plum king ------------------------------------
+# ---- K♦ · King's Ransom : the opulent plum king ----------------------------
 
 def draw_kings_ransom(c):
     base, glow, trim = (34, 14, 46), (255, 186, 82), (255, 222, 154)
     _court_arch(c, base, glow, trim=trim, inner_mix=0.24, seed=91)
-    _glow(c, 12, lambda g: g.circle(150, 188, 60, fill=rgb((255, 178, 78), 115)))
-    # hanging chains and coin rain
+    _glow(c, 12, lambda g: g.circle(150, 190, 60, fill=rgb((255, 178, 78), 115)))
+
+    # Properly interlocked hanging golden chains on left and right!
     for sgn in (-1, 1):
-        for k in range(4):
-            lx = 150 + sgn * (78 + k * 3)
-            ly = 104 + k * 16
-            c.ellipse((lx - 4, ly - 6, lx + 4, ly + 6), outline=rgb((246, 208, 120), 190), width=1.6)
-        c.line([(150 + sgn * 84, 160), (150 + sgn * 70, 150)], rgb((255, 210, 110), 190), 1.8)
-    for (cx_, cy_, cr) in [(84, 176, 7), (220, 184, 8), (76, 218, 6), (226, 228, 6.5), (94, 244, 5), (208, 256, 5.5), (110, 100, 5.5), (194, 102, 6.5)]:
+        cx_ch = 150 + sgn * 56
+        for k in range(5):
+            ly = 104 + k * 11
+            if k % 2 == 0:
+                c.ellipse((cx_ch - 4.2, ly - 6.5, cx_ch + 4.2, ly + 6.5), outline=rgb((248, 208, 118), 215), width=1.8)
+            else:
+                c.line([(cx_ch, ly - 6.5), (cx_ch, ly + 6.5)], rgb((255, 226, 152), 235), 2.4)
+    for (cx_, cy_, cr) in [(86, 176, 7.0), (214, 182, 7.5), (82, 218, 6.0), (218, 224, 6.2), (108, 102, 5.5), (192, 104, 6.0)]:
         _coin(c, cx_, cy_, cr)
-    # crossed keys behind shoulders
+    # Crossed golden keys behind shoulders
     for sgn in (-1, 1):
-        c.line([(150 - sgn * 4, 286), (150 + sgn * 38, 232)], rgb((92, 60, 26), 255), 4.0)
-        c.line([(150 - sgn * 4, 286), (150 + sgn * 38, 232)], rgb((244, 204, 108), 240), 2.2)
-        c.circle(150 + sgn * 40, 228, 7.0, outline=rgb((250, 214, 122), 245), width=2.2)
-    # plum robe with teal sash
-    body = [(78, 324), (88, 278), (112, 258), (150, 248), (188, 258), (212, 278), (222, 324)]
-    c.polygon(body, fill=rgb((66, 28, 78), 255), outline=rgb((22, 8, 28), 255), width=2.3)
-    c.polygon([(128, 264), (150, 306), (172, 264)], fill=rgb((24, 78, 78), 255), outline=rgb(trim, 230), width=1.7)
-    for i in range(5):
-        c.line([(102 + i * 3, 286 + i * 8), (140 + i * 2, 283 + i * 8)], rgb((246, 196, 104), 165), 1.4)
-        c.line([(198 - i * 3, 286 + i * 8), (160 - i * 2, 283 + i * 8)], rgb((246, 196, 104), 165), 1.4)
-    # heavy gold collar
-    for i in range(9):
-        ang = math.pi + math.pi * i / 8
-        c.circle(150 + 62 * math.cos(ang), 266 - 12 * math.sin(ang), 8.0, fill=rgb((242, 200, 104), 255), outline=rgb((84, 52, 18), 240), width=1.4)
-    c.rect((138, 226, 162, 256), fill=rgb((216, 176, 136), 255), outline=rgb((72, 46, 32), 230), width=1.5)
-    # face with sly raised-brow look
-    shade_face(c, 150, 190, 28, 33, base=(224, 188, 148), side=(172, 128, 92), dark=(74, 44, 30))
+        c.line([(150, 272), (150 + sgn * 42, 226)], rgb((88, 56, 22), 255), 4.0)
+        c.line([(150, 272), (150 + sgn * 42, 226)], rgb((246, 206, 108), 245), 2.2)
+        c.circle(150 + sgn * 45, 222, 6.8, outline=rgb((250, 216, 122), 245), width=2.1)
+
+    skin, side, dark = (224, 188, 150), (170, 126, 90), (72, 42, 28)
+    # 1. Dark hair + neck + royal plum robe with heavy gold chain-of-office collar
     for sx in (-1, 1):
-        c.polygon([(150 + sx * 24, 174), (150 + sx * 38, 190), (150 + sx * 36, 216), (150 + sx * 28, 206), (150 + sx * 26, 186)], fill=rgb((62, 40, 30), 255))
-    for sx in (-1, 1):
-        ex = 150 + sx * 12
-        c.ellipse((ex - 7, 185, ex + 7, 193), fill=rgb((246, 236, 214), 255), outline=rgb((42, 28, 22), 230), width=1.3)
-        c.circle(ex + sx * 1.4, 189, 2.9, fill=rgb((96, 62, 30), 255))
-        c.circle(ex + sx * 1.4, 189, 1.2, fill=rgb((16, 10, 8), 255))
-        c.circle(ex - 1.2, 187.5, 0.8, fill=rgb((255, 255, 255), 220))
-        # asymmetric brows: one arched high
-        if sx == 1:
-            c.arc((ex - 9, 175, ex + 9, 188), 198, 332, rgb((58, 36, 24), 245), 2.4)
-        else:
-            c.line([(ex - 8, 181), (ex + 9, 184)], rgb((216, 206, 188), 240), 3.2)
-    c.line([(150, 188), (146, 201), (153, 203)], rgb((114, 74, 54), 220), 1.8)
-    # dark neatly-trimmed beard with two gold rings
-    beard = [(122, 199), (132, 203), (145, 201), (150, 207), (155, 201), (168, 203), (178, 199), (185, 218), (172, 242), (160, 256), (150, 264), (140, 256), (128, 242), (115, 218)]
-    c.polygon(beard, fill=rgb((66, 44, 36), 255), outline=rgb((22, 12, 10), 245), width=1.8)
-    for i in range(-3, 4):
-        c.line([(150 + i * 7, 214), (150 + i * 5, 248 - abs(i) * 3)], rgb((128, 92, 64), 140), 1.2)
-    for bx in (136, 164):
-        c.circle(bx, 236, 2.6, fill=rgb((252, 214, 120), 255), outline=rgb((80, 48, 16), 240), width=0.8)
-    c.line([(138, 217), (147, 214), (153, 214), (163, 211)], rgb((24, 14, 12), 245), 2.2)
-    # crown, slightly tilted, loaded with gems
-    crown = [(118, 165), (107, 116), (129, 136), (139, 100), (150, 123), (162, 98), (171, 136), (194, 118), (182, 166)]
-    c.polygon(crown, fill=rgb((244, 196, 94), 255), outline=rgb((82, 48, 16), 255), width=2.3)
-    c.ellipse((116, 155, 184, 174), fill=rgb((252, 216, 130), 255), outline=rgb((82, 48, 16), 245), width=2.0)
-    diamond(c, 150, 164, 6.0, rgb((74, 200, 156), 255), rgb((14, 48, 36), 245))
-    for bx, col in [(131, (198, 48, 62)), (169, (198, 48, 62))]:
-        c.circle(bx, 164, 3.8, fill=rgb(col, 255), outline=rgb((64, 18, 22), 240), width=1.0)
-    for bx, by in [(107, 116), (139, 100), (162, 98), (194, 118)]:
-        c.circle(bx, by, 3.4, fill=rgb((255, 244, 204), 255), outline=rgb((82, 48, 16), 240), width=1.0)
-    # overflowing treasure chest
-    _glow(c, 10, lambda g: g.rect((112, 272, 188, 324), fill=rgb((255, 176, 72), 120), radius=10))
-    c.ellipse((116, 262, 184, 294), fill=rgb((92, 50, 30), 255), outline=rgb((30, 14, 10), 255), width=2.2)
-    c.ellipse((121, 266, 179, 288), fill=rgb((44, 22, 16), 255))
-    for (cx_, cy_, cr) in [(132, 276, 7.5), (146, 268, 8.5), (160, 270, 7.0), (172, 278, 6.5), (140, 284, 6.0), (158, 284, 7.0)]:
+        c.polygon([(150 + sx * 23, 172), (150 + sx * 36, 188), (150 + sx * 35, 224), (150 + sx * 24, 216)], fill=rgb((58, 38, 28), 255), outline=rgb((22, 12, 10), 230), width=1.4)
+    draw_neck_and_ears(c, 150, 195, 27.0, 32.5, skin, dark=dark, neck_bot=254, ears=True)
+
+    robe_pts = [(78, 320), (88, 270), (116, 246), (150, 242), (184, 246), (212, 270), (222, 320)]
+    c.polygon(robe_pts, fill=rgb((66, 28, 78), 255), outline=rgb((22, 8, 28), 255), width=2.2)
+    c.polygon([(126, 248), (150, 294), (174, 248)], fill=rgb((22, 78, 78), 255), outline=rgb(trim, 230), width=1.7)
+    for i in range(8):
+        ang = math.pi * (0.12 + 0.76 * i / 7)
+        c.circle(150 - 52 * math.cos(ang), 246 + 18 * math.sin(ang), 5.6, fill=rgb((244, 200, 102), 255), outline=rgb((84, 50, 16), 240), width=1.3)
+
+    # 2. Sly aristocratic face + aligned amber eyes with one cocked brow + trimmed dark beard
+    shade_face(c, 150, 195, 27.0, 32.5, base=skin, side=side, dark=dark, jaw=0.80, blush=0.08)
+    draw_aligned_eyes(
+        c, 150, 193.0, 11.4, 6.2, 3.3,
+        iris=(112, 72, 32), lid=(42, 26, 20),
+        brow_col=(48, 30, 22), brow_style="cocked", brow_w=2.3,
+        gaze=(0.2, 0.0),
+    )
+    draw_sculpted_nose_and_mouth(c, 150, 193.0, 205.5, 214.0, skin, dark=dark, expr="none", scale=0.98)
+    _royal_beard(
+        c, 150, 204, 264, 25.5,
+        fill_col=(62, 40, 32), shade_col=(30, 18, 14),
+        stache_col=(74, 48, 38), outline_col=(22, 12, 10),
+        smile_col=(24, 14, 12), rings=[(-11, 32), (11, 32)],
+    )
+
+    # 3. Curved gem-loaded golden crown
+    draw_curved_crown(
+        c, 150, 169, 29.5,
+        peaks=[(109, 120), (129, 140), (139, 104), (150, 126), (161, 102), (171, 140), (191, 121)],
+        fill_col=(244, 196, 94),
+        band_col=(252, 218, 132),
+        outline_col=(82, 48, 16),
+        gems=[(-17, (198, 44, 60), "circle", 3.2), (0, (68, 202, 154), "diamond", 5.2), (17, (198, 44, 60), "circle", 3.2)],
+    )
+
+    # 4. Overflowing gold-bound treasure chest held by plum-sleeved hands
+    _glow(c, 10, lambda g: g.rect((112, 270, 188, 318), fill=rgb((255, 178, 72), 120), radius=10))
+    c.ellipse((118, 264, 182, 292), fill=rgb((88, 48, 28), 255), outline=rgb((28, 14, 10), 255), width=2.0)
+    c.ellipse((123, 268, 177, 288), fill=rgb((42, 20, 14), 255))
+    for (cx_, cy_, cr) in [(133, 278, 6.8), (146, 271, 7.6), (159, 272, 6.8), (170, 279, 6.0), (141, 284, 5.8), (157, 284, 6.5)]:
         _coin(c, cx_, cy_, cr)
-    c.rect((116, 286, 184, 322), fill=rgb((112, 62, 34), 255), outline=rgb((30, 14, 10), 255), width=2.2, radius=3)
-    for bx in (122, 178):
-        c.rect((bx - 4, 286, bx + 4, 322), fill=rgb((244, 198, 98), 255), outline=rgb((82, 48, 16), 245), width=1.4)
-    c.rect((116, 298, 184, 304), fill=rgb((244, 198, 98), 255), outline=rgb((82, 48, 16), 245), width=1.4)
-    diamond(c, 150, 301, 6.5, rgb((80, 206, 160), 255), rgb((14, 48, 36), 250))
-    _coin(c, 150, 314, 6.0)
-    # another coin spilling over
-    _coin(c, 102, 316, 7.0)
-    _coin(c, 196, 314, 6.0)
-    c.ellipse((98, 300, 116, 316), fill=rgb((224, 188, 150), 255), outline=rgb((70, 44, 30), 235), width=1.4)
-    c.ellipse((184, 300, 202, 316), fill=rgb((190, 152, 116), 255), outline=rgb((70, 44, 30), 235), width=1.4)
+    c.rect((118, 286, 182, 319), fill=rgb((112, 62, 34), 255), outline=rgb((28, 14, 10), 255), width=2.0, radius=3)
+    for bx in (125, 175):
+        c.rect((bx - 3.5, 286, bx + 3.5, 319), fill=rgb((244, 198, 98), 255), outline=rgb((82, 48, 16), 245), width=1.3)
+    c.rect((118, 297, 182, 303), fill=rgb((244, 198, 98), 255), outline=rgb((82, 48, 16), 245), width=1.3)
+    diamond(c, 150, 300, 5.8, rgb((76, 206, 158), 255), rgb((14, 48, 36), 250))
+    draw_sleeved_hands(c, 112, 304, 188, 304, skin, (66, 28, 78), trim, dark=dark, scale=0.94)
 
 
 # ---- J♣ · Jack's Shakedown : the alley bruiser -----------------------------
 
 def draw_jacks_shakedown(c):
     base, glow, trim = (14, 34, 22), (238, 168, 84), (226, 200, 152)
-    _court_arch(c, base, glow, trim=trim, inner_mix=0.22, seed=101)
-    _glow(c, 12, lambda g: g.circle(150, 188, 58, fill=rgb((224, 152, 70), 105)))
-    # rough wooden/diamond lattice and a big ghosted club behind
-    for k in range(-4, 5):
-        c.line([(150 + k * 34, 90), (150 + k * 34 + 90, 250)], rgb((220, 170, 100), 30), 2.0)
-        c.line([(150 + k * 34, 90), (150 + k * 34 - 90, 250)], rgb((220, 170, 100), 30), 2.0)
-    _club(c, 150, 178, 112, rgb((140, 190, 130), 38))
-    for (cx_, cy_, cr) in [(84, 160, 7.0), (218, 158, 7.5), (96, 112, 5.0), (202, 108, 5.5), (72, 210, 5.5)]:
-        _coin(c, cx_, cy_, cr, alpha=190)
-    # two slightly bent cards being shaken loose
-    _mini_card(c, 86, 226, 18, 26, -32, (224, 216, 192), (78, 64, 40), mark=(48, 96, 62))
-    _mini_card(c, 214, 234, 18, 26, 28, (224, 216, 192), (78, 64, 40), mark=(180, 62, 50))
-    # ragged leather doublet
-    body = [(84, 324), (92, 274), (118, 256), (150, 246), (182, 256), (208, 274), (216, 324)]
-    c.polygon(body, fill=rgb((34, 64, 42), 255), outline=rgb((8, 18, 12), 255), width=2.3)
-    for iy, yy in enumerate(range(266, 326, 18)):
-        for ix, xx in enumerate(range(80, 226, 20)):
-            if 84 < xx < 216 and abs(xx - 150) < (yy - 232) * 1.25:
-                col = (196, 150, 84) if (ix + iy) % 2 == 0 else (72, 104, 72)
-                diamond(c, xx, yy, 7.5, rgb(mix(col, (20, 38, 24), 0.18), 225))
-    # stitched patch
-    c.rect((168, 280, 190, 300), fill=rgb((122, 88, 54), 250), outline=rgb((52, 34, 20), 245), width=1.4, radius=2)
-    for k in range(3):
-        c.line([(171 + k * 6, 282), (171 + k * 6, 298)], rgb((224, 200, 152), 190), 1.1)
-    # rough fur collar (brown scallops)
-    for i in range(7):
-        x = 108 + i * 14
-        c.circle(x, 250 + abs(3 - i) * 1.4, 9.2, fill=rgb((126, 92, 58), 255), outline=rgb((38, 24, 14), 240), width=1.5)
-        c.circle(x + 2, 252, 4.0, fill=rgb((168, 132, 88), 185))
-    c.rect((139, 224, 161, 252), fill=rgb((194, 152, 114), 255), outline=rgb((48, 32, 22), 230), width=1.6, radius=4)
-    # face: tan, eyepatch, scar, stubble
-    shade_face(c, 150, 194, 27, 33, base=(214, 178, 138), side=(160, 120, 86), dark=(62, 38, 26))
+    _, arch_in = _court_arch(c, base, glow, trim=trim, inner_mix=0.22, seed=101)
+    _glow(c, 12, lambda g: g.circle(150, 192, 58, fill=rgb((224, 152, 70), 100)))
+
+    # Strictly clip the diamond lattice & ghost club INSIDE the gothic arch so nothing spills out!
+    def _arch_lattice(ac):
+        for k in range(-5, 6):
+            ac.line([(150 + k * 28, 86), (150 + k * 28 + 90, 260)], rgb((220, 174, 102), 34), 1.8)
+            ac.line([(150 + k * 28, 86), (150 + k * 28 - 90, 260)], rgb((220, 174, 102), 34), 1.8)
+        _club(ac, 150, 182, 104, rgb((136, 188, 128), 36))
+    clip_to_poly(c, arch_in, _arch_lattice)
+
+    for (cx_, cy_, cr) in [(88, 158, 6.5), (212, 154, 7.0), (98, 116, 5.0), (200, 112, 5.2)]:
+        _coin(c, cx_, cy_, cr, alpha=195)
+    _mini_card(c, 88, 222, 17, 24, -28, (226, 218, 194), (78, 64, 40), mark=(48, 96, 62))
+
+    skin, side, dark = (214, 178, 140), (160, 118, 84), (60, 36, 24)
+    # 1. Scruffy brown hair + stout neck + patched green leather doublet & rugged fur collar
     for sx in (-1, 1):
-        c.polygon([(150 + sx * 22, 172), (150 + sx * 37, 190), (150 + sx * 38, 216), (150 + sx * 28, 204), (150 + sx * 24, 186)], fill=rgb((66, 44, 28), 255))
-    # stubble
-    for _ in range(26):
-        sx_, sy_ = random.Random(7 + _).uniform(-18, 18), random.Random(17 + _).uniform(203, 222)
-        if abs(sx_) < 22 and sy_ < 224:
-            c.circle(150 + sx_, sy_, 0.9, fill=rgb((74, 50, 36), 120))
-    # right eye (viewer left) normal, left eye covered by patch
-    ex = 138
-    c.ellipse((ex - 6, 188, ex + 6, 196), fill=rgb((246, 236, 216), 255), outline=rgb((38, 24, 18), 230), width=1.2)
-    c.circle(ex + 1, 192, 2.8, fill=rgb((74, 52, 34), 255))
-    c.line([(ex - 8, 183), (ex + 9, 187)], rgb((44, 28, 18), 255), 2.6)
-    patch = [(155, 184), (171, 185), (172, 199), (160, 203), (153, 196)]
-    c.polygon(patch, fill=rgb((24, 24, 24), 255), outline=rgb((8, 8, 8), 255), width=1.8)
-    c.line([(156, 186), (126, 178)], rgb((18, 18, 18), 245), 2.2)
-    c.line([(170, 186), (182, 180)], rgb((18, 18, 18), 245), 2.2)
-    # crooked nose + scar + toothy grin
-    c.line([(150, 192), (145, 206), (152, 207)], rgb((108, 72, 50), 225), 1.8)
-    c.line([(130, 202), (138, 214)], rgb((188, 120, 106), 220), 1.5)
-    c.line([(132, 208), (140, 219)], rgb((188, 120, 106), 200), 1.2)
-    c.polygon([(134, 211), (150, 215), (166, 209), (162, 220), (150, 223), (138, 220)], fill=rgb((64, 34, 30), 250), outline=rgb((26, 14, 12), 255), width=1.6)
-    c.rect((140, 215, 160, 219), fill=rgb((244, 234, 206), 245))
-    # torn green flat cap + flopped point with one bent bell
-    c.ellipse((112, 162, 190, 184), fill=rgb((30, 66, 42), 255), outline=rgb((8, 18, 12), 255), width=2.2)
-    c.polygon([(118, 170), (126, 140), (152, 132), (180, 142), (186, 168), (150, 160)], fill=rgb((40, 82, 52), 255), outline=rgb((8, 18, 12), 255), width=2.0)
-    c.polygon([(178, 154), (208, 134), (224, 148), (204, 156), (196, 172)], fill=rgb((34, 72, 46), 255), outline=rgb((8, 18, 12), 255), width=1.8)
-    c.line([(114, 166), (188, 168)], rgb((196, 158, 92), 235), 3.4)
-    c.circle(224, 152, 7.5, fill=rgb((224, 174, 92), 255), outline=rgb((70, 46, 20), 245), width=1.7)
-    c.line([(219, 154), (229, 154)], rgb((92, 58, 24), 230), 1.2)
-    # wooden cudgel over the right shoulder, studded
-    handle = [(188, 300), (214, 188), (224, 192), (200, 306)]
-    c.polygon(handle, fill=rgb((108, 68, 38), 255), outline=rgb((32, 18, 10), 255), width=2.2)
-    c.line([(200, 286), (220, 200)], rgb((166, 116, 68), 160), 2.2)
-    head = [(204, 186), (206, 158), (222, 146), (242, 152), (248, 174), (238, 196), (218, 200)]
-    c.polygon(head, fill=rgb((126, 82, 46), 255), outline=rgb((32, 18, 10), 255), width=2.3)
-    for (sx_, sy_) in [(216, 162), (232, 158), (240, 174), (226, 188), (212, 180)]:
-        c.circle(sx_, sy_, 2.8, fill=rgb((188, 192, 196), 255), outline=rgb((40, 40, 44), 240), width=0.9)
+        c.polygon([(150 + sx * 22, 174), (150 + sx * 33, 190), (150 + sx * 32, 218), (150 + sx * 23, 206)], fill=rgb((64, 42, 26), 255), outline=rgb((24, 14, 8), 225), width=1.3)
+    draw_neck_and_ears(c, 150, 198, 26.5, 31.5, skin, dark=dark, neck_w=0.48, neck_bot=254, ears=True)
+
+    _harlequin_torso(c, (34, 64, 42), (194, 148, 82), (68, 102, 68), (8, 18, 12), y_collar=242, y_bot=320)
+    # Stitched leather patch on chest
+    c.rect((162, 276, 182, 294), fill=rgb((124, 88, 52), 250), outline=rgb((48, 30, 18), 245), width=1.3, radius=2)
     for k in range(3):
-        c.line([(213 + k * 5, 154 + k * 2), (226 + k * 5, 160 + k * 2)], rgb((64, 36, 18), 220), 1.2)
-    # gripping hand on the cudgel
-    c.ellipse((188, 262, 212, 284), fill=rgb((214, 176, 136), 255), outline=rgb((52, 34, 22), 235), width=1.6)
-    # coin pouch turned upside down at lower left, coins falling
-    c.polygon([(82, 300), (108, 294), (116, 318), (98, 330), (76, 322)], fill=rgb((144, 104, 62), 255), outline=rgb((48, 28, 16), 255), width=2.0)
-    c.line([(84, 300), (104, 296)], rgb((226, 190, 128), 235), 2.2)
-    for (cx_, cy_, cr) in [(76, 336, 4.8), (92, 338, 5.2), (108, 334, 4.6), (116, 322, 4.2), (72, 322, 4.0)]:
-        _coin(c, cx_, cy_, cr, alpha=245)
+        c.line([(166 + k * 5, 278), (166 + k * 5, 292)], rgb((224, 200, 152), 185), 1.0)
+    _ruff_collar(c, 150, 243, (132, 96, 60), (38, 24, 14), n=7, half_span=42)
+
+    # 2. Rugged bruised/scarred face + aligned left eye + fitted leather eyepatch + crooked smirk!
+    shade_face(c, 150, 198, 26.5, 31.5, base=skin, side=side, dark=dark, jaw=0.83, blush=0.05)
+    # Subtle jaw stubble
+    rng_st = random.Random(107)
+    for _ in range(28):
+        sx_, sy_ = rng_st.uniform(-17, 17), rng_st.uniform(209, 224)
+        if sx_ * sx_ / (18 ** 2) + (sy_ - 210) ** 2 / (16 ** 2) < 1.0:
+            c.circle(150 + sx_, sy_, 0.65, fill=rgb((70, 48, 34), 105))
+
+    draw_aligned_eyes(
+        c, 150, 195.0, 11.0, 6.0, 3.3,
+        iris=(82, 56, 32), lid=(38, 24, 16),
+        brow_col=(46, 28, 18), brow_style="stern", brow_w=2.4,
+        gaze=(0.15, 0.0), skip_right=True,
+    )
+    # Diagonal eyepatch strap wrapping across forehead & temple + contoured leather patch over right eye
+    c.line(_quad_pts((126, 181), (154, 189), (176, 186), 8), rgb((20, 18, 18), 245), 2.3)
+    patch = _quad_pts((154, 188), (163, 186), (171, 189), 6) + _quad_pts((171, 189), (171, 202), (161, 203), 6)[1:] + _quad_pts((161, 203), (153, 201), (154, 188), 6)[1:]
+    c.polygon(patch, fill=rgb((26, 24, 24), 255), outline=rgb((8, 8, 8), 255), width=1.6)
+
+    draw_sculpted_nose_and_mouth(c, 150, 195.0, 207.5, 217.0, skin, dark=dark, expr="smirk", scale=0.98)
+    # Cheek scar
+    c.line([(131, 203), (138, 213)], rgb((176, 106, 92), 205), 1.4)
+    c.line([(132, 207), (138, 205)], rgb((176, 106, 92), 165), 1.0)
+
+    # 3. Slouching green rogue's cap with curved visor, gold cord & side bell (no floating frisbee!)
+    hat_sh = Canvas(c.w, c.h)
+    hat_sh.ellipse((120, 171, 180, 184), fill=rgb((8, 16, 10), 115))
+    c.paste(hat_sh.blur(3.0))
+    # Flopped side tail + bell
+    c.polygon([(172, 156), (198, 140), (210, 152), (192, 162), (178, 172)], fill=rgb((30, 66, 42), 255), outline=rgb((8, 18, 12), 255), width=1.8)
+    c.circle(211, 155, 6.2, fill=rgb((222, 174, 90), 255), outline=rgb((68, 44, 18), 245), width=1.5)
+    c.circle(211, 157, 1.6, fill=rgb((48, 28, 12), 255))
+    # Cap crown & curved visor
+    cap = (
+        [(118, 174)]
+        + _cubic_pts((118, 174), (114, 144), (138, 134), (160, 136), 10)[1:]
+        + _cubic_pts((160, 136), (184, 138), (190, 156), (182, 174), 10)[1:]
+        + _quad_pts((182, 174), (150, 166), (118, 174), 10)[1:]
+    )
+    c.polygon(cap, fill=rgb((40, 82, 52), 255), outline=rgb((8, 18, 12), 255), width=2.0)
+    visor = _quad_pts((116, 174), (150, 165), (184, 174), 12) + _quad_pts((182, 180), (150, 172), (118, 180), 12)
+    c.polygon(visor, fill=rgb((26, 58, 36), 255), outline=rgb((8, 18, 12), 255), width=1.8)
+    c.line(_quad_pts((119, 172), (150, 164), (181, 172), 10), rgb((202, 162, 92), 235), 2.4)
+
+    # 4. Iron-studded oak cudgel over right shoulder + gripped by sleeved hand; spilling coin pouch on left
+    handle = [(186, 318), (206, 198), (215, 201), (196, 318)]
+    c.polygon(handle, fill=rgb((108, 68, 38), 255), outline=rgb((30, 16, 10), 255), width=2.0)
+    head = (
+        _quad_pts((201, 202), (196, 170), (210, 154), 8)
+        + _quad_pts((210, 154), (228, 154), (233, 176), 8)[1:]
+        + _quad_pts((233, 176), (228, 202), (201, 202), 8)[1:]
+    )
+    c.polygon(head, fill=rgb((126, 82, 46), 255), outline=rgb((30, 16, 10), 255), width=2.1)
+    for (sx_, sy_) in [(208, 168), (222, 165), (226, 180), (214, 190), (204, 184)]:
+        c.circle(sx_, sy_, 2.5, fill=rgb((192, 198, 204), 255), outline=rgb((38, 38, 44), 240), width=0.9)
+
+    # Right sleeve + sculpted fist gripping cudgel
+    c.polygon([(196, 320), (220, 320), (208, 276), (190, 282)], fill=rgb((28, 56, 36), 255), outline=rgb((8, 18, 12), 245), width=1.8)
+    c.ellipse((186, 268, 206, 284), fill=rgb(mix(skin, side, 0.2), 255), outline=rgb(dark, 235), width=1.5)
+    for fk in (0, 1, 2):
+        c.line([(189, 272 + fk * 3.5), (201, 273 + fk * 3.5)], rgb(dark, 170), 1.0)
+
+    # Left sleeved hand tipping upside-down leather coin pouch spilling coins inside arch shelf!
+    pouch = _quad_pts((98, 284), (120, 282), (124, 304), 6) + _quad_pts((124, 304), (108, 314), (92, 304), 6)[1:] + [(98, 284)]
+    c.polygon(pouch, fill=rgb((146, 104, 62), 255), outline=rgb((46, 26, 14), 250), width=1.8)
+    c.line([(98, 286), (118, 284)], rgb(trim, 235), 2.0)
+    for (cx_, cy_, cr) in [(100, 315, 4.8), (113, 316, 5.2), (125, 312, 4.5)]:
+        _coin(c, cx_, cy_, cr)
+    c.polygon([(80, 320), (98, 320), (102, 296), (86, 292)], fill=rgb((34, 64, 42), 255), outline=rgb((8, 18, 12), 245), width=1.8)
+    c.ellipse((90, 284, 106, 298), fill=rgb(skin, 255), outline=rgb(dark, 235), width=1.4)
 
 
 # ---- Q♣ · Queen's Command : the emerald sovereign --------------------------
@@ -2112,84 +2322,86 @@ def draw_jacks_shakedown(c):
 def draw_queens_command(c):
     base, glow, trim = (6, 34, 26), (255, 196, 86), (255, 224, 146)
     _court_arch(c, base, glow, trim=trim, inner_mix=0.24, seed=111)
-    _glow(c, 14, lambda g: g.circle(150, 186, 64, fill=rgb((255, 188, 78), 140)))
-    # radiant gold sunburst
-    c.circle(150, 186, 60, outline=rgb((255, 228, 158), 125), width=1.5)
+    _glow(c, 14, lambda g: g.circle(150, 190, 64, fill=rgb((255, 188, 78), 135)))
+    c.circle(150, 190, 58, outline=rgb((255, 228, 158), 125), width=1.5)
     for k in range(24):
         a = 2 * math.pi * k / 24
-        r0, r1 = 64, 96 if k % 2 == 0 else 80
-        c.line([(150 + r0 * math.cos(a), 186 + r0 * math.sin(a)), (150 + r1 * math.cos(a), 186 + r1 * math.sin(a))], rgb((255, 224, 142), 135 if k % 3 else 190), 1.6 if k % 3 else 2.2)
-    # hanging crimson banners with gold trim
+        r0, r1 = 61, 88 if k % 2 == 0 else 74
+        c.line([(150 + r0 * math.cos(a), 190 + r0 * math.sin(a)), (150 + r1 * math.cos(a), 190 + r1 * math.sin(a))], rgb((255, 224, 142), 130 if k % 3 else 185), 1.4 if k % 3 else 2.0)
+
+    # Hanging crimson royal banners inside the upper arch shoulders
     for sgn in (-1, 1):
-        x0 = 150 + sgn * 74
-        c.polygon([(x0, 96), (x0 + sgn * 18, 100), (x0 + sgn * 18, 150), (x0 + sgn * 9, 140), (x0, 150)], fill=rgb((148, 30, 40), 230), outline=rgb((255, 212, 128), 200), width=1.3)
-        _star(c, x0 + sgn * 9, 122, 4.6, rgb((255, 228, 160), 240))
-    # emerald gown with gold brocade + crimson sash
-    body = [(82, 324), (92, 278), (114, 262), (150, 252), (186, 262), (208, 278), (218, 324)]
-    c.polygon(body, fill=rgb((10, 66, 48), 255), outline=rgb((4, 18, 14), 255), width=2.2)
-    c.polygon([(128, 262), (150, 310), (172, 262)], fill=rgb((24, 104, 72), 255), outline=rgb(trim, 240), width=1.8)
-    c.polygon([(100, 284), (184, 262), (188, 276), (106, 300)], fill=rgb((152, 30, 40), 235), outline=rgb((74, 14, 20), 250), width=1.4)
-    c.line([(150, 310), (150, 324)], rgb(trim, 225), 1.8)
-    for i in range(4):
-        c.line([(92 + i * 2, 296 + i * 8), (126 + i * 2, 288 + i * 8)], rgb((246, 200, 102), 160), 1.4)
-        c.line([(208 - i * 2, 296 + i * 8), (174 - i * 2, 288 + i * 8)], rgb((246, 200, 102), 160), 1.4)
-        diamond(c, 102 + i * 2, 296 + i * 8, 2.5, rgb((252, 218, 128), 225))
-        diamond(c, 198 - i * 2, 296 + i * 8, 2.5, rgb((252, 218, 128), 225))
-    # high pointed gold collar behind the neck
-    c.polygon([(120, 252), (92, 214), (132, 232)], fill=rgb((22, 88, 62), 255), outline=rgb(trim, 235), width=1.8)
-    c.polygon([(180, 252), (208, 214), (168, 232)], fill=rgb((22, 88, 62), 255), outline=rgb(trim, 235), width=1.8)
-    # dark updo with gold pins
-    c.ellipse((118, 140, 182, 180), fill=rgb((38, 24, 24), 255), outline=rgb((12, 8, 8), 245), width=1.8)
-    c.circle(150, 136, 16, fill=rgb((42, 26, 26), 255), outline=rgb((12, 8, 8), 240), width=1.6)
-    for bx in (126, 174):
-        c.line([(bx, 150), (bx - (6 if bx < 150 else -6), 170)], rgb((250, 212, 122), 240), 2.2)
-        c.circle(bx, 148, 3.2, fill=rgb((255, 236, 190), 255), outline=rgb((92, 58, 22), 235), width=0.9)
-    c.rect((140, 224, 160, 254), fill=rgb((222, 184, 146), 255), outline=rgb((74, 46, 32), 230), width=1.5)
-    # face: stern, arched brows, deep red lips
-    shade_face(c, 150, 188, 25, 33, base=(238, 206, 168), side=(190, 142, 106), dark=(70, 40, 28))
-    c.polygon([(126, 164), (150, 150), (174, 164), (184, 194), (172, 178), (150, 168), (128, 178), (116, 194)], fill=rgb((42, 26, 26), 255), outline=rgb((12, 8, 8), 220), width=1.4)
+        x0 = 150 + sgn * 56
+        c.polygon([(x0, 114), (x0 + sgn * 16, 118), (x0 + sgn * 16, 160), (x0 + sgn * 8, 151), (x0, 160)], fill=rgb((148, 28, 38), 232), outline=rgb((255, 212, 128), 205), width=1.3)
+        _star(c, x0 + sgn * 8, 136, 4.0, rgb((255, 228, 160), 240))
+
+    skin, side, dark = (238, 206, 170), (188, 140, 104), (68, 40, 28)
+    hair = (38, 24, 24)
+    # 1. Sleek dark royal chignon updo + gold hairpins (behind crown)
+    c.circle(150, 144, 18, fill=rgb(hair, 255), outline=rgb((12, 8, 8), 240), width=1.6)
+    c.ellipse((121, 152, 179, 190), fill=rgb(hair, 255), outline=rgb((12, 8, 8), 245), width=1.7)
     for sx in (-1, 1):
-        ex = 150 + sx * 11
-        c.ellipse((ex - 7, 185, ex + 7, 193), fill=rgb((252, 242, 222), 255), outline=rgb((34, 22, 18), 245), width=1.5)
-        c.circle(ex + sx * 1.4, 188.8, 3.4, fill=rgb((84, 54, 26), 255))
-        c.circle(ex + sx * 1.4, 188.8, 1.5, fill=rgb((12, 8, 8), 255))
-        c.circle(ex - 1.6, 187.2, 0.9, fill=rgb((255, 255, 255), 230))
-        c.line([(ex - 8, 184), (ex - 15, 180)] if sx == -1 else [(ex + 8, 184), (ex + 15, 180)], rgb((28, 18, 16), 250), 1.9)
-        c.line([(ex - 8, 181), (ex + 9, 177)], rgb((38, 24, 18), 250), 2.4)
-    c.line([(150, 189), (146, 201), (152, 203)], rgb((118, 82, 62), 215), 1.5)
-    c.polygon([(141, 208), (150, 206), (159, 208), (155, 215), (150, 217), (145, 215)], fill=rgb((156, 28, 42), 255), outline=rgb((66, 12, 22), 245), width=1.0)
-    # deep green drop earrings + gold torc
+        c.line([(150 + sx * 28, 154), (150 + sx * 18, 170)], rgb((250, 212, 122), 240), 2.1)
+        c.circle(150 + sx * 29, 153, 3.0, fill=rgb((255, 238, 192), 255), outline=rgb((92, 58, 22), 235), width=0.9)
+
+    # 2. Flared Medici collar + properly proportioned neck with golden torc + emerald gown
     for sx in (-1, 1):
-        c.circle(150 + sx * 25, 204, 3.2, fill=rgb((255, 230, 166), 255), outline=rgb((96, 62, 22), 230), width=1.0)
-        diamond(c, 150 + sx * 25, 215, 4.6, rgb((40, 172, 118), 255), rgb((8, 44, 30), 245))
-    c.arc((132, 224, 168, 248), 20, 160, rgb((248, 206, 108), 250), 2.4)
-    c.circle(150, 238, 3.2, fill=rgb((198, 44, 58), 255), outline=rgb((74, 16, 22), 240), width=0.9)
-    # tall gold crown with emerald centre
-    crown_col, crown_d = (244, 198, 94), (82, 50, 16)
-    c.polygon([(120, 162), (108, 112), (130, 133), (140, 98), (150, 120), (160, 98), (170, 133), (192, 112), (180, 162)], fill=rgb(crown_col, 255), outline=rgb(crown_d, 255), width=2.3)
-    c.ellipse((118, 154, 182, 170), fill=rgb((252, 218, 134), 255), outline=rgb(crown_d, 245), width=2.0)
-    diamond(c, 150, 162, 6.2, rgb((46, 196, 132), 255), rgb((8, 46, 32), 245))
-    for bx, col in [(131, (196, 44, 58)), (169, (196, 44, 58))]:
-        c.circle(bx, 162, 3.8, fill=rgb(col, 255), outline=rgb((64, 16, 22), 240), width=1.0)
-    for bx, by in [(108, 112), (140, 98), (160, 98), (192, 112)]:
-        c.circle(bx, by, 3.4, fill=rgb((255, 246, 208), 255), outline=rgb(crown_d, 240), width=1.0)
-    # ruby-flame scepter on the right
-    c.line([(200, 322), (210, 236)], rgb((84, 52, 22), 255), 4.2)
-    c.line([(200, 322), (210, 236)], rgb((250, 208, 112), 255), 2.4)
-    c.circle(211, 226, 7.5, fill=rgb((250, 208, 112), 255), outline=rgb(crown_d, 245), width=1.6)
-    _glow(c, 7, lambda g: g.circle(214, 204, 16, fill=rgb((255, 128, 52), 155)))
-    c.polygon([(214, 188), (224, 206), (218, 220), (208, 220), (202, 206)], fill=rgb((216, 48, 44), 255), outline=rgb((255, 206, 104), 240), width=1.6)
-    c.polygon([(214, 198), (219, 210), (214, 220), (209, 210)], fill=rgb((255, 180, 72), 255))
-    # sealed edict scroll on the left
-    c.polygon([(82, 288), (104, 278), (120, 320), (98, 330)], fill=rgb((242, 226, 194), 255), outline=rgb((94, 68, 38), 250), width=1.8)
-    c.ellipse((78, 282, 96, 296), fill=rgb((226, 204, 164), 255), outline=rgb((94, 68, 38), 245), width=1.4)
-    c.ellipse((112, 316, 130, 330), fill=rgb((226, 204, 164), 255), outline=rgb((94, 68, 38), 245), width=1.4)
+        c.polygon([(150 + sx * 26, 248), (150 + sx * 50, 216), (150 + sx * 16, 234)], fill=rgb((20, 86, 60), 255), outline=rgb(trim, 235), width=1.7)
+    draw_neck_and_ears(c, 150, 196, 24.5, 31.5, skin, dark=dark, neck_w=0.39, neck_bot=256, ears=True)
+    # Golden torc resting naturally at collarbone
+    c.line(_quad_pts((138, 236), (150, 243), (162, 236), 10), rgb((248, 206, 108), 250), 2.2)
+    c.circle(150, 242.5, 3.0, fill=rgb((198, 40, 54), 255), outline=rgb((74, 16, 22), 240), width=0.9)
+
+    gown_body = _queen_gown(c, (10, 66, 48), (24, 104, 72), trim, outline_col=(4, 18, 14), y_collar=244, y_bot=320)
+    # Royal crimson diagonal sash clipped cleanly to gown
+    clip_to_poly(
+        c, gown_body,
+        lambda sc: sc.polygon([(98, 282), (186, 256), (190, 270), (102, 296)], fill=rgb((154, 28, 38), 240), outline=rgb(trim, 205), width=1.3),
+    )
+
+    # 3. Commanding face + aligned piercing amber eyes + crimson sculpted lips
+    shade_face(c, 150, 196, 24.5, 31.5, base=skin, side=side, dark=dark, jaw=0.74, blush=0.14)
+    draw_aligned_eyes(
+        c, 150, 193.5, 10.6, 6.2, 3.4,
+        iris=(118, 72, 28), lid=(32, 18, 16),
+        brow_col=(32, 18, 16), brow_style="stern", brow_w=2.2,
+        gaze=(0.0, 0.0), kohl=True,
+    )
+    draw_sculpted_nose_and_mouth(c, 150, 193.5, 206.0, 215.5, skin, dark=dark, lip_col=(158, 26, 40), scale=0.94)
+
+    for sx in (-1, 1):
+        c.circle(150 + sx * 24.5, 208, 2.7, fill=rgb((255, 232, 168), 255), outline=rgb((96, 62, 22), 230), width=0.9)
+        diamond(c, 150 + sx * 24.5, 216.5, 4.2, rgb((40, 178, 120), 255), rgb((8, 44, 30), 245))
+
+    # 4. Sleek parted updo bangs + curved tall golden crown
+    _flowing_hair_front(c, 150, 168, 25.0, hair, (12, 8, 8), long_locks=False)
+    draw_curved_crown(
+        c, 150, 169, 28.5,
+        peaks=[(112, 120), (130, 141), (140, 104), (150, 127), (160, 104), (170, 141), (188, 120)],
+        fill_col=(244, 198, 94),
+        band_col=(252, 220, 136),
+        outline_col=(82, 50, 16),
+        gems=[(-16, (196, 42, 56), "circle", 3.2), (0, (44, 196, 132), "diamond", 5.4), (16, (196, 42, 56), "circle", 3.2)],
+    )
+
+    # 5. Sealed royal edict scroll in left hand + ruby-flame scepter in right hand
+    # Edict scroll (clean parchment cylinder with wax seal, inside arch baseline!)
+    c.polygon([(94, 280), (114, 273), (125, 312), (105, 318)], fill=rgb((244, 228, 196), 255), outline=rgb((92, 66, 36), 250), width=1.6)
+    c.ellipse((93, 272, 114, 282), fill=rgb((224, 202, 162), 255), outline=rgb((92, 66, 36), 245), width=1.3)
     for k in range(3):
-        c.line([(92 + k * 2, 294 + k * 8), (108 + k * 2, 288 + k * 8)], rgb((110, 78, 46), 170), 1.2)
-    c.circle(105, 308, 6.0, fill=rgb((188, 34, 46), 255), outline=rgb((78, 14, 22), 250), width=1.2)
-    _star(c, 105, 308, 4.2, rgb((255, 220, 140), 255))
-    c.ellipse((188, 300, 208, 316), fill=rgb((230, 196, 160), 255), outline=rgb((70, 44, 30), 235), width=1.5)
-    c.ellipse((84, 300, 104, 316), fill=rgb((198, 160, 124), 255), outline=rgb((70, 44, 30), 235), width=1.5)
+        c.line([(101 + k * 2, 288 + k * 6), (115 + k * 2, 284 + k * 6)], rgb((114, 82, 48), 165), 1.1)
+    c.circle(111, 300, 5.2, fill=rgb((188, 32, 44), 255), outline=rgb((74, 12, 20), 250), width=1.1)
+    _star(c, 111, 300, 3.6, rgb((255, 224, 144), 255))
+
+    # Ruby-flame scepter on right
+    c.line([(192, 319), (204, 232)], rgb((84, 52, 22), 255), 4.0)
+    c.line([(192, 319), (204, 232)], rgb((250, 210, 114), 255), 2.2)
+    c.circle(205, 226, 6.5, fill=rgb((250, 210, 114), 255), outline=rgb((82, 50, 16), 245), width=1.5)
+    _glow(c, 7, lambda g: g.circle(207, 206, 15, fill=rgb((255, 124, 48), 155)))
+    c.polygon([(207, 191), (216, 207), (211, 219), (202, 219), (198, 207)], fill=rgb((218, 46, 42), 255), outline=rgb((255, 210, 108), 245), width=1.5)
+    c.polygon([(207, 200), (212, 210), (207, 218), (203, 210)], fill=rgb((255, 186, 74), 255))
+
+    draw_sleeved_hands(c, 100, 304, 194, 298, skin, (10, 66, 48), trim, dark=dark, scale=0.92)
 
 
 # ---- K♣ · King's Standard : the iron standard-bearer ------------------------
@@ -2197,94 +2409,93 @@ def draw_queens_command(c):
 def draw_kings_standard(c):
     base, glow, trim = (18, 26, 32), (255, 172, 74), (232, 212, 174)
     _court_arch(c, base, glow, trim=trim, inner_mix=0.20, seed=121)
-    _glow(c, 12, lambda g: g.circle(150, 186, 62, fill=rgb((255, 166, 68), 125)))
-    # rising sun rays and battle smoke
-    for k in range(18):
-        a = math.pi + math.pi * k / 17
-        c.line([(150, 232), (150 + 92 * math.cos(a), 232 + 104 * math.sin(a))], rgb((255, 182, 86), 105), 1.8)
-    c.circle(150, 190, 58, outline=rgb((255, 208, 132), 90), width=1.3)
-    # crossed spears behind
+    _glow(c, 12, lambda g: g.circle(150, 190, 62, fill=rgb((255, 166, 68), 120)))
+    for k in range(16):
+        a = math.pi + math.pi * k / 15
+        c.line([(150, 232), (150 + 84 * math.cos(a), 232 + 96 * math.sin(a))], rgb((255, 182, 86), 95), 1.6)
+    c.circle(150, 192, 56, outline=rgb((255, 208, 132), 88), width=1.2)
+
+    # Crossed steel-tipped spears behind shoulders
     for sgn in (-1, 1):
-        c.line([(150 - sgn * 58, 112), (150 + sgn * 46, 250)], rgb((86, 66, 42), 235), 4.0)
-        c.polygon([(150 - sgn * 58, 112), (150 - sgn * 68, 104), (150 - sgn * 52, 92), (150 - sgn * 46, 110)], fill=rgb((196, 208, 218), 250), outline=rgb((36, 46, 56), 250), width=1.4)
-        c.polygon([(150 - sgn * 58, 116), (150 - sgn * 46, 110), (150 - sgn * 48, 128)], fill=rgb((152, 30, 40), 240))
-    # crimson cape flying from the shoulders
-    c.polygon([(104, 262), (78, 278), (66, 316), (92, 324), (112, 322)], fill=rgb((128, 26, 36), 255), outline=rgb((44, 10, 16), 250), width=1.9)
-    c.polygon([(196, 262), (222, 278), (234, 316), (208, 324), (188, 322)], fill=rgb((150, 30, 40), 255), outline=rgb((44, 10, 16), 250), width=1.9)
-    # steel plate + green tabard
-    body = [(82, 324), (90, 280), (112, 260), (150, 250), (188, 260), (210, 280), (218, 324)]
-    c.polygon(body, fill=rgb((68, 82, 94), 255), outline=rgb((16, 22, 28), 255), width=2.3)
-    # steel breastplate highlights
-    for (x0, y0, x1, y1) in [(102, 286, 116, 272), (110, 296, 132, 270), (190, 282, 174, 266), (186, 300, 166, 274)]:
-        c.line([(x0, y0), (x1, y1)], rgb((154, 170, 182), 180), 2.0)
-    # green tabard with gold border + club crest
-    c.polygon([(128, 264), (150, 310), (172, 264), (166, 258), (134, 258)], fill=rgb((24, 74, 48), 255), outline=rgb(trim, 235), width=1.8)
-    _club(c, 150, 286, 26, rgb((246, 206, 108), 255), rgb((90, 56, 18), 245), width=1.0)
-    # pauldrons (steel round plates, gold rims)
+        c.line([(150 - sgn * 54, 116), (150 + sgn * 44, 250)], rgb((86, 66, 42), 235), 3.8)
+        c.polygon([(150 - sgn * 54, 116), (150 - sgn * 63, 108), (150 - sgn * 49, 96), (150 - sgn * 43, 113)], fill=rgb((198, 210, 220), 250), outline=rgb((34, 44, 54), 250), width=1.3)
+        c.polygon([(150 - sgn * 54, 120), (150 - sgn * 43, 114), (150 - sgn * 45, 130)], fill=rgb((154, 30, 40), 240))
+
+    skin, side, dark = (216, 182, 146), (162, 122, 88), (62, 38, 26)
+    # 1. Iron-grey hair + neck + crimson war-cloak + steel breastplate, tabard & pauldrons
     for sx in (-1, 1):
-        c.ellipse((150 + sx * 58 - 22, 252, 150 + sx * 58 + 22, 292), fill=rgb((88, 104, 118), 255), outline=rgb((18, 24, 30), 255), width=2.2)
-        c.ellipse((150 + sx * 58 - 15, 258, 150 + sx * 58 + 15, 284), fill=rgb((118, 136, 150), 255), outline=rgb((246, 208, 118), 225), width=1.6)
+        c.polygon([(150 + sx * 23, 172), (150 + sx * 36, 188), (150 + sx * 35, 224), (150 + sx * 24, 216)], fill=rgb((132, 128, 122), 255), outline=rgb((54, 50, 46), 230), width=1.4)
+    draw_neck_and_ears(c, 150, 195, 27.0, 32.5, skin, dark=dark, neck_bot=254, ears=True)
+
+    # Flowing crimson cape behind steel pauldrons
+    c.polygon([(104, 256), (78, 276), (72, 320), (228, 320), (222, 276), (196, 256)], fill=rgb((136, 26, 36), 255), outline=rgb((42, 10, 14), 250), width=1.9)
+    # Steel breastplate & riveted gorget
+    plate = [(84, 320), (92, 272), (118, 248), (150, 244), (182, 248), (208, 272), (216, 320)]
+    c.polygon(plate, fill=rgb((76, 90, 104), 255), outline=rgb((18, 24, 30), 255), width=2.2)
+    for (x0, y0, x1, y1) in [(104, 286, 120, 268), (196, 286, 180, 268)]:
+        c.line([(x0, y0), (x1, y1)], rgb((160, 176, 190), 175), 1.9)
+    # Emerald heraldic tabard + gold Club crest
+    c.polygon([(126, 252), (150, 308), (174, 252)], fill=rgb((22, 74, 48), 255), outline=rgb(trim, 235), width=1.8)
+    _club(c, 150, 284, 23, rgb((246, 206, 108), 255), rgb((88, 54, 18), 245), width=1.0)
+    # Layered steel pauldrons
+    for sx in (-1, 1):
+        px = 150 + sx * 52
+        c.ellipse((px - 20, 252, px + 20, 288), fill=rgb((92, 108, 122), 255), outline=rgb((18, 24, 30), 255), width=2.1)
+        c.ellipse((px - 14, 257, px + 14, 281), fill=rgb((122, 138, 154), 255), outline=rgb((246, 208, 118), 225), width=1.5)
         for k in (-1, 0, 1):
-            c.circle(150 + sx * 58 + k * 8, 271, 2.2, fill=rgb((244, 208, 124), 255))
-    # chainmail neck guard + neck
-    c.ellipse((126, 246, 174, 268), fill=rgb((104, 118, 130), 255), outline=rgb((22, 28, 34), 245), width=1.8)
-    c.rect((139, 222, 161, 250), fill=rgb((208, 172, 136), 255), outline=rgb((66, 42, 30), 230), width=1.5, radius=3)
-    # weathered face
-    shade_face(c, 150, 188, 28, 33, base=(214, 180, 142), side=(162, 122, 88), dark=(64, 40, 28))
-    for sx in (-1, 1):
-        c.polygon([(150 + sx * 24, 172), (150 + sx * 38, 188), (150 + sx * 36, 214), (150 + sx * 28, 204), (150 + sx * 26, 184)], fill=rgb((122, 118, 112), 255))
-    # grey brow, steely eyes
-    for sx in (-1, 1):
-        ex = 150 + sx * 12
-        c.ellipse((ex - 7, 184, ex + 7, 192), fill=rgb((240, 234, 220), 255), outline=rgb((38, 26, 20), 240), width=1.3)
-        c.circle(ex + sx * 0.8, 188, 2.8, fill=rgb((76, 102, 116), 255))
-        c.circle(ex + sx * 0.8, 188, 1.2, fill=rgb((14, 12, 10), 255))
-        c.line([(ex - 9, 182 + sx * 1), (ex + 9, 179 - sx * 1)], rgb((206, 198, 184), 250), 2.8)
-        c.line([(ex - 8, 178), (ex + 8, 174)], rgb((74, 66, 58), 235), 1.6)
-    c.line([(150, 187), (145, 201), (153, 203)], rgb((110, 72, 52), 225), 1.8)
-    # full grey beard with braided ends
-    beard = [(122, 196), (132, 200), (145, 198), (150, 204), (155, 198), (168, 200), (178, 196), (186, 220), (174, 248), (164, 268), (150, 282), (136, 268), (126, 248), (114, 220)]
-    c.polygon(beard, fill=rgb((196, 196, 188), 255), outline=rgb((86, 82, 74), 245), width=1.8)
-    for i in range(-3, 4):
-        c.line([(150 + i * 7, 212), (150 + i * 5, 252 - abs(i) * 4)], rgb((150, 146, 136), 150), 1.2)
-    c.polygon([(150, 204), (132, 197), (122, 206), (140, 211), (150, 209)], fill=rgb((216, 212, 202), 255), outline=rgb((86, 82, 74), 225), width=1.0)
-    c.polygon([(150, 204), (168, 197), (178, 206), (160, 211), (150, 209)], fill=rgb((208, 204, 194), 255), outline=rgb((86, 82, 74), 225), width=1.0)
-    c.line([(138, 217), (162, 217)], rgb((96, 50, 40), 235), 2.2)
-    for bx in (140, 160):
-        c.circle(bx, 252, 3.0, fill=rgb((246, 206, 110), 255), outline=rgb((82, 52, 18), 240), width=0.9)
-    # steel war-crown with gold trim and club crest
-    crown, steel_h, steel_d = [(119, 164), (108, 118), (130, 137), (140, 104), (150, 124), (160, 104), (170, 137), (192, 118), (181, 164)], (178, 194, 206), (44, 56, 68)
-    c.polygon(crown, fill=rgb((112, 128, 142), 255), outline=rgb(steel_d, 255), width=2.3)
-    c.ellipse((117, 154, 183, 172), fill=rgb((154, 170, 184), 255), outline=rgb((246, 208, 120), 248), width=2.2)
-    # nose guard
-    c.polygon([(145, 166), (155, 166), (153, 190), (150, 196), (147, 190)], fill=rgb((138, 154, 168), 255), outline=rgb(steel_d, 245), width=1.5)
-    _club(c, 150, 160, 18, rgb((246, 204, 104), 255), rgb((84, 52, 18), 245), width=1.0)
-    for bx in (130, 170):
-        diamond(c, bx, 162, 4.2, rgb((64, 168, 112), 255), rgb((14, 50, 34), 245))
-    for bx, by in [(108, 118), (140, 104), (160, 104), (192, 118)]:
-        c.circle(bx, by, 3.4, fill=rgb((236, 242, 248), 255), outline=rgb(steel_d, 240), width=1.0)
-    # round shield at lower left
-    c.circle(98, 304, 23, fill=rgb((54, 70, 80), 255), outline=rgb((18, 24, 30), 255), width=2.4)
-    c.circle(98, 304, 19.5, fill=rgb((24, 74, 48), 255), outline=rgb((246, 206, 110), 250), width=2.2)
-    _club(c, 98, 304, 25, rgb((246, 206, 110), 255), rgb((84, 52, 18), 240), width=1.0)
+            c.circle(px + k * 7, 269, 1.9, fill=rgb((244, 208, 124), 255))
+
+    # 2. Weathered warrior-king face + aligned steely eyes + braided iron-grey beard
+    shade_face(c, 150, 195, 27.0, 32.5, base=skin, side=side, dark=dark, jaw=0.84, blush=0.06)
+    draw_aligned_eyes(
+        c, 150, 193.0, 11.4, 6.2, 3.3,
+        iris=(76, 108, 128), lid=(36, 24, 20),
+        brow_col=(204, 198, 186), brow_style="stern", brow_w=2.7,
+        gaze=(0.0, 0.0),
+    )
+    draw_sculpted_nose_and_mouth(c, 150, 193.0, 205.5, 214.0, skin, dark=dark, expr="none", scale=0.98)
+    _royal_beard(
+        c, 150, 204, 272, 26.5,
+        fill_col=(198, 196, 188), shade_col=(136, 132, 124),
+        stache_col=(216, 214, 204), outline_col=(78, 74, 68),
+        smile_col=(92, 48, 38), rings=[(-9, 44), (9, 44)],
+    )
+
+    # 3. Curved steel-and-gold war crown with golden club crest (clean & regal, no nose-icicle!)
+    draw_curved_crown(
+        c, 150, 169, 29.5,
+        peaks=[(109, 122), (129, 141), (140, 106), (150, 127), (160, 106), (171, 141), (191, 122)],
+        fill_col=(118, 134, 148),
+        band_col=(156, 172, 186),
+        outline_col=(38, 48, 60),
+        gems=[(-17, (58, 172, 114), "diamond", 3.8), (0, (248, 208, 108), "club", 5.8), (17, (58, 172, 114), "diamond", 3.8)],
+    )
+    c.line(_quad_pts((120, 165.5), (150, 159.5), (180, 165.5), 12), rgb((248, 210, 118), 235), 1.6)
+
+    # 4. Round iron-and-emerald buckler shield at lower-left
+    c.circle(100, 298, 21, fill=rgb((58, 74, 86), 255), outline=rgb((18, 24, 30), 255), width=2.2)
+    c.circle(100, 298, 17.5, fill=rgb((22, 74, 48), 255), outline=rgb((246, 206, 110), 250), width=2.0)
+    _club(c, 100, 298, 22, rgb((246, 206, 110), 255), rgb((84, 52, 18), 240), width=1.0)
     for k in range(8):
         a = 2 * math.pi * k / 8
-        c.circle(98 + 23 * math.cos(a), 304 + 23 * math.sin(a), 1.8, fill=rgb((232, 218, 184), 255))
-    # great standard pole + crimson-and-green banner at the right
-    c.line([(214, 326), (234, 96)], rgb((54, 36, 20), 255), 5.0)
-    c.line([(214, 326), (234, 96)], rgb((204, 160, 88), 255), 3.0)
-    c.polygon([(234, 94), (243, 108), (233, 116), (224, 108)], fill=rgb((246, 210, 126), 255), outline=rgb((80, 50, 18), 250), width=1.6)
-    c.circle(234, 68, 5.0, fill=rgb((255, 224, 146), 255), outline=rgb((80, 50, 18), 250), width=1.3)
-    flag = [(233, 112), (250, 128), (248, 166), (240, 158), (232, 168), (196, 158), (186, 140), (204, 122)]
-    c.polygon(flag, fill=rgb((154, 28, 38), 255), outline=rgb((44, 10, 14), 255), width=2.2)
-    c.line([(232, 114), (198, 140), (230, 164)], rgb((246, 206, 108), 235), 3.0)
-    c.line([(232, 114), (230, 164)], rgb((246, 206, 108), 235), 2.4)
-    _club(c, 218, 142, 28, rgb((248, 212, 120), 255), rgb((86, 54, 18), 250), width=1.1)
-    # raised gauntlet gripping the pole
-    c.ellipse((206, 258, 232, 282), fill=rgb((126, 142, 156), 255), outline=rgb((22, 28, 34), 250), width=2.0)
+        c.circle(100 + 19.2 * math.cos(a), 298 + 19.2 * math.sin(a), 1.4, fill=rgb((236, 222, 188), 255))
+
+    # 5. Great war standard pole + crimson-and-gold banner on right (NO stray floating yellow ball!)
+    flag = [(222, 116), (236, 130), (234, 166), (226, 158), (218, 168), (186, 158), (178, 140), (194, 124)]
+    c.polygon(flag, fill=rgb((154, 28, 38), 255), outline=rgb((44, 10, 14), 255), width=2.0)
+    c.line([(221, 118), (190, 141), (218, 164)], rgb((246, 206, 108), 235), 2.6)
+    _club(c, 207, 142, 24, rgb((248, 212, 120), 255), rgb((86, 54, 18), 250), width=1.0)
+
+    c.line([(208, 320), (224, 104)], rgb((54, 36, 20), 255), 4.6)
+    c.line([(208, 320), (224, 104)], rgb((208, 164, 90), 255), 2.6)
+    # Clean spearhead finial seated directly on top of the pole at (224, 104)
+    c.polygon([(225, 88), (232, 103), (224, 110), (217, 102)], fill=rgb((248, 214, 128), 255), outline=rgb((80, 50, 18), 250), width=1.5)
+
+    # Articulated steel gauntlet gripping the banner pole
+    c.polygon([(198, 320), (220, 320), (222, 282), (202, 284)], fill=rgb((78, 94, 108), 255), outline=rgb((18, 24, 30), 250), width=1.9)
+    c.ellipse((200, 266, 222, 284), fill=rgb((128, 144, 158), 255), outline=rgb((18, 24, 30), 250), width=1.9)
     for k in range(3):
-        c.line([(211 + k * 6, 262), (211 + k * 6, 278)], rgb((58, 72, 84), 235), 1.6)
-    c.ellipse((212, 280, 232, 300), fill=rgb((88, 102, 116), 255), outline=rgb((22, 28, 34), 250), width=2.0)
+        c.line([(205 + k * 4.5, 270), (205 + k * 4.5, 280)], rgb((54, 68, 80), 235), 1.4)
 
 
 COURT_DRAWERS = {
@@ -2307,116 +2518,129 @@ def draw_court_scene(c, rank_idx, suit_key):
 
 
 def draw_joker_art(c, variant):
-    # dark arcane background (not arch) with rays and stars
-    accent1, accent2 = ((220, 72, 48), (238, 194, 94)) if variant == 0 else ((64, 168, 220), (238, 194, 94))
-    g = Canvas(c.w, c.h)
-    g.circle(150, 208, 96, fill=rgb(accent1, 80))
-    c.paste(g.blur(22))
-    cx, cy = 150, 206
-    for r, w, a in [(98, 1.6, 130), (90, 0.9, 100), (64, 1.2, 110)]:
+    """Master Veleho arcane jester — crimson pyromancer (0) & cerulean astromancer (1)."""
+    accent1, accent2 = ((222, 72, 48), (242, 198, 98)) if variant == 0 else ((64, 172, 228), (242, 198, 98))
+    _glow(c, 22, lambda g: g.circle(150, 206, 94, fill=rgb(accent1, 82)))
+    cx, cy = 150, 204
+    for r, w, a in [(94, 1.6, 132), (86, 0.9, 100), (62, 1.2, 108)]:
         c.circle(cx, cy, r, outline=rgb(accent2, a), width=w)
     for i in range(24):
         ang = 2 * math.pi * i / 24
-        r0, r1 = 98, 108 if i % 2 == 0 else 104
-        c.line([(cx + r0 * math.cos(ang), cy + r0 * math.sin(ang)), (cx + r1 * math.cos(ang), cy + r1 * math.sin(ang))], rgb(accent2, 180), 1.2)
-    # tiny stars
+        r0, r1 = 94, 103 if i % 2 == 0 else 99
+        c.line([(cx + r0 * math.cos(ang), cy + r0 * math.sin(ang)), (cx + r1 * math.cos(ang), cy + r1 * math.sin(ang))], rgb(accent2, 175), 1.15)
+    # Keep stars strictly clear of the left 'J O K E R' column (x > 54)!
     rng = random.Random(51 + variant)
-    for _ in range(26):
+    for _ in range(24):
         ang = rng.uniform(0, 2 * math.pi)
-        r = rng.uniform(86, 118)
-        x, y = cx + r * math.cos(ang), cy + 4 + r * 0.9 * math.sin(ang)
-        if 48 < x < 252 and 62 < y < 346:
-            c.polygon(four_point_star(x, y, rng.uniform(2.0, 4.2)), fill=rgb(accent2, rng.randint(120, 230)))
-    # shoulders: dramatic high-collar robe
-    robe = (78, 26, 58) if variant == 0 else (22, 52, 92)
-    c.polygon([(86, 330), (92, 284), (118, 262), (150, 252), (182, 262), (208, 284), (214, 330)], fill=rgb(mix(robe, (16, 12, 22), 0.3), 255), outline=rgb((18, 12, 20), 255), width=2.2)
-    # high collar points
-    c.polygon([(114, 266), (92, 230), (128, 248)], fill=rgb(accent1, 255), outline=rgb((26, 16, 22), 255), width=2.0)
-    c.polygon([(186, 266), (208, 230), (172, 248)], fill=rgb(accent1, 255), outline=rgb((26, 16, 22), 255), width=2.0)
-    # ruff
-    for i in range(9):
-        x = 102 + i * 12
-        c.circle(x, 258 + abs(4 - i) * 0.9, 8.5, fill=rgb(mix(accent2, (250, 238, 204), 0.35), 255), outline=rgb((56, 34, 20), 235), width=1.3)
-    # neck
-    c.rect((140, 234, 160, 258), fill=rgb((218, 186, 152), 255), outline=rgb((68, 44, 34), 230), width=1.5)
-    # face - mask-like jester with glowing eyes
-    face_base = (238, 222, 202) if variant == 0 else (212, 222, 236)
-    shade_face(c, 150, 198, 27, 31, base=face_base, side=(164, 134, 122), dark=(46, 30, 36))
-    # eye diamonds (harlequin makeup)
+        r = rng.uniform(82, 114)
+        x, y = cx + r * math.cos(ang), cy + 4 + r * 0.88 * math.sin(ang)
+        if 56 < x < 248 and 64 < y < 342:
+            c.polygon(four_point_star(x, y, rng.uniform(2.0, 4.0)), fill=rgb(accent2, rng.randint(120, 225)))
+
+    face_base = (242, 228, 212) if variant == 0 else (222, 232, 244)
+    face_side = (176, 146, 136) if variant == 0 else (150, 166, 194)
+    dark = (44, 26, 34) if variant == 0 else (28, 36, 58)
+    robe = (78, 24, 56) if variant == 0 else (20, 50, 92)
+
+    # 1. Properly connected neck & ears FIRST (zero decapitation!)
+    draw_neck_and_ears(c, 150, 198, 25.5, 31.0, face_base, dark=dark, neck_bot=256, ears=True)
+
+    # 2. Flared arcane collar wings + harlequin robe + pleated golden ruff at neck base
     for sx in (-1, 1):
-        ex = 150 + sx * 12
-        c.polygon([(ex, 185), (ex + 8, 194), (ex, 203), (ex - 8, 194)], fill=rgb(accent1, 200))
-        c.ellipse((ex - 5.8, 190, ex + 5.8, 198), fill=rgb((250, 244, 224), 255), outline=rgb((30, 20, 26), 240), width=1.2)
-        c.circle(ex + sx * 1.2, 194, 3.0, fill=rgb(mix(accent1, (20, 16, 26), 0.35), 255))
-        c.circle(ex - 1.2, 193, 1.0, fill=rgb((255, 255, 255), 230))
-    c.line([(150, 196), (147, 208), (152, 209)], rgb((108, 74, 64), 210), 1.6)
-    # painted grin
-    c.polygon([(134, 212), (150, 218), (166, 212), (158, 223), (150, 226), (142, 223)], fill=rgb((142, 30, 40), 245), outline=rgb((54, 20, 26), 230), width=1.2)
-    # three-pointed jester hat with bells, floppy
-    hat1 = mix(accent1, (120, 20, 30), 0.15)
-    hat2 = mix(accent1, (20, 40, 100), 0.35)
-    pts_left = [(124, 184), (96, 156), (66, 144), (78, 124), (98, 132), (120, 152), (136, 174)]
-    pts_mid = [(134, 174), (150, 126), (150, 92), (166, 126), (166, 174)]
-    pts_right = [(176, 184), (204, 156), (234, 144), (222, 124), (202, 132), (180, 152), (164, 174)]
-    for pts, col in [(pts_left, hat2), (pts_right, hat2), (pts_mid, hat1)]:
-        c.polygon(pts, fill=rgb(col, 255), outline=rgb((22, 14, 24), 255), width=2.2)
-    # stripes on points
-    c.line([(104, 146), (116, 168), (130, 178)], rgb(accent2, 200), 2.2)
-    c.line([(196, 146), (184, 168), (170, 178)], rgb(accent2, 200), 2.2)
-    c.ellipse((116, 168, 184, 188), fill=rgb(accent2, 245), outline=rgb((46, 28, 16), 255), width=2.0)
-    c.ellipse((123, 174, 177, 184), fill=rgb(mix(accent2, (90, 56, 20), 0.25), 255))
-    for bx, by, dirx in [(78, 124, -4), (150, 92, 0), (222, 124, 4)]:
-        c.line([(bx - dirx, by + 12), (bx, by + 4)], rgb(accent2, 235), 2.0)
-        c.circle(bx, by, 9.5, fill=rgb(mix(accent2, (255, 246, 214), 0.2), 255), outline=rgb((66, 42, 18), 255), width=1.9)
-        c.circle(bx, by + 5, 2.3, fill=rgb((50, 30, 16), 255))
-        c.line([(bx - 6, by + 2.5), (bx + 6, by + 2.5)], rgb((90, 58, 24), 230), 1.3)
-    # glowing orb held in front, with flame
-    ox, oy = 150, 304
-    g2 = Canvas(c.w, c.h)
-    g2.circle(ox, oy, 26, fill=rgb(accent1, 150))
-    c.paste(g2.blur(11))
-    c.circle(ox, oy, 15.5, fill=rgb(mix(accent1, (30, 24, 40), 0.25), 255), outline=rgb(accent2, 250), width=2.2)
-    c.circle(ox, oy, 8.5, fill=rgb(mix(accent1, (255, 240, 190), 0.55), 255))
-    c.circle(ox - 5, oy - 5, 3.2, fill=rgb((255, 250, 225), 220))
-    # hands cupping orb
-    c.ellipse((126, 300, 144, 318), fill=rgb((222, 188, 152), 255), outline=rgb((62, 40, 30), 230), width=1.5)
-    c.ellipse((156, 300, 174, 318), fill=rgb((222, 188, 152), 255), outline=rgb((62, 40, 30), 230), width=1.5)
+        c.polygon([(150 + sx * 28, 252), (150 + sx * 56, 224), (150 + sx * 18, 242)], fill=rgb(accent1, 255), outline=rgb((22, 14, 24), 255), width=1.9)
+    _harlequin_torso(c, mix(robe, (16, 12, 24), 0.25), mix(accent1, robe, 0.35), mix(accent2, robe, 0.55), (16, 10, 22), y_collar=244, y_bot=328)
+    _ruff_collar(c, 150, 245, mix(accent2, (252, 242, 214), 0.4), (54, 34, 20), n=9, half_span=46)
+
+    # 3. Smoothly shaded porcelain harlequin face + painted eye-diamonds + aligned gleaming eyes!
+    shade_face(c, 150, 198, 25.5, 31.0, base=face_base, side=face_side, dark=dark, jaw=0.76, blush=0.10)
+    for sx in (-1, 1):
+        ex = 150 + sx * 11.2
+        c.polygon([(ex, 184), (ex + 7.5, 195), (ex, 206), (ex - 7.5, 195)], fill=rgb(accent1, 175))
+
+    draw_aligned_eyes(
+        c, 150, 195.0, 11.2, 6.0, 3.4,
+        iris=accent1, sclera=(252, 248, 238), lid=(26, 16, 26),
+        brow_col=dark, brow_style="arched", brow_w=1.9,
+        gaze=(0.0, 0.0), kohl=True, glow=accent1,
+    )
+    draw_sculpted_nose_and_mouth(c, 150, 195.0, 207.0, 216.0, face_base, dark=dark, lip_col=(154, 28, 44) if variant == 0 else (56, 112, 168), scale=0.95)
+    # Mischievous harlequin smile dimples at mouth corners
+    for sx in (-1, 1):
+        c.line([(150 + sx * 7.8, 215.8), (150 + sx * 11.2, 213.2)], rgb(dark, 215), 1.4)
+
+    # 4. Curved 3-pointed jester crown with stripes & gleaming golden bells
+    hat_main = mix(accent1, (120, 20, 34), 0.16) if variant == 0 else mix(accent1, (24, 62, 126), 0.22)
+    hat_side = mix(robe, accent1, 0.38)
+    _jester_hat(
+        c, 150, 175, 28.0,
+        left_col=hat_side, mid_col=hat_main, right_col=hat_side,
+        band_col=accent2, outline_col=(22, 14, 24),
+        tip_kind="bell", tip_col=mix(accent2, (255, 248, 218), 0.25), stripe_col=accent2,
+    )
+    diamond(c, 150, 170.5, 4.4, rgb(accent1, 255), rgb((38, 22, 14), 245))
+
+    # 5. Levitating arcane orb & flame/starlight cupped by harlequin-sleeved hands
+    ox, oy = 150, 298
+    _orb(c, ox, oy, 15.5, mix(accent1, (255, 240, 188), 0.45), mix(accent1, (24, 18, 36), 0.35), glow=accent1, glow_r=30)
+    c.circle(ox, oy, 15.5, outline=rgb(accent2, 248), width=2.0)
+    _star(c, ox, oy, 8.0, rgb((255, 248, 222), 235))
+    draw_sleeved_hands(c, 128, 306, 172, 306, face_base, robe, accent2, dark=dark, scale=0.95)
 
 
 def draw_ace(c, suit_key):
     col = SUIT_COLORS[suit_key]
-    accent = SUIT_ACCENTS[suit_key]
-    cx, cy = 150, 216
-    # fiery aura for all aces
+    cx, cy = 150, 214
+    # Soft layered amber/crimson radial glow
     g = Canvas(c.w, c.h)
-    g.circle(cx, cy, 86, fill=(255, 136, 48, 95))
+    g.circle(cx, cy, 98, fill=(214, 68, 34, 64))
+    g.circle(cx, cy, 72, fill=(255, 148, 46, 98))
+    g.circle(cx, cy, 42, fill=(255, 224, 124, 92))
     c.paste(g.blur(18))
+
+    # 12 stylized vector flame petals radiating behind the astrolabe rings
+    for i in range(12):
+        ang = -math.pi / 2 + 2 * math.pi * i / 12
+        is_major = (i % 2 == 0)
+        r_base = 52
+        r_mid = 88 if is_major else 74
+        r_tip = 112 if is_major else 94
+        spread = 0.24 if is_major else 0.17
+        ca, sa = math.cos(ang), math.sin(ang)
+        pl = (cx + r_mid * math.cos(ang - spread), cy + r_mid * math.sin(ang - spread))
+        pr = (cx + r_mid * math.cos(ang + spread), cy + r_mid * math.sin(ang + spread))
+        pb = (cx + r_base * ca, cy + r_base * sa)
+        pt = (cx + r_tip * ca, cy + r_tip * sa)
+        outer_col = (196, 52, 30) if is_major else (228, 108, 36)
+        inner_col = (250, 182, 68) if is_major else (244, 152, 56)
+        c.polygon([pb, pl, pt, pr], fill=rgb(outer_col, 148 if is_major else 120), outline=rgb((128, 34, 22), 110), width=1.1)
+        im = r_mid * 0.90
+        it = r_tip * 0.85
+        sp2 = spread * 0.56
+        c.polygon(
+            [
+                pb,
+                (cx + im * math.cos(ang - sp2), cy + im * math.sin(ang - sp2)),
+                (cx + it * ca, cy + it * sa),
+                (cx + im * math.cos(ang + sp2), cy + im * math.sin(ang + sp2)),
+            ],
+            fill=rgb(inner_col, 165),
+        )
+
+    # Crisp astrolabe rings and {8/3} star geometry
     ink = (92, 56, 26)
-    for r, w, a in [(92, 1.8, 125), (83, 0.9, 100), (68, 1.2, 110), (42, 1.0, 90)]:
+    for r, w, a in [(92, 1.9, 145), (83, 0.95, 110), (68, 1.25, 120), (42, 1.0, 95)]:
         c.circle(cx, cy, r, outline=rgb(ink, a), width=w)
-    # star points
     for k in range(2):
-        pts = []
-        for i in range(8):
-            ang = -math.pi / 2 + 2 * math.pi * i * 3 / 8 + k * math.pi / 8
-            pts.append((cx + 90 * math.cos(ang), cy + 90 * math.sin(ang)))
-        c.polygon(pts, outline=rgb(INK_SOFT, 85), width=1.1)
+        pts = [(cx + 88 * math.cos(-math.pi / 2 + 2 * math.pi * i * 3 / 8 + k * math.pi / 8), cy + 88 * math.sin(-math.pi / 2 + 2 * math.pi * i * 3 / 8 + k * math.pi / 8)) for i in range(8)]
+        c.polygon(pts, outline=rgb(INK_SOFT, 95), width=1.1)
     for i in range(24):
         ang = 2 * math.pi * i / 24
         r0, r1 = 92, 100 if i % 2 == 0 else 96
-        c.line([(cx + r0 * math.cos(ang), cy + r0 * math.sin(ang)), (cx + r1 * math.cos(ang), cy + r1 * math.sin(ang))], rgb(ink, 135), 1.1)
-    # flame motifs beneath suit
-    for sx in (-1, 1):
-        fx, fy = cx + sx * 40, cy + 56
-        c.polygon([(fx, fy - 20), (fx + 12, fy), (fx + 4, fy + 16), (fx - 8, fy + 14), (fx - 14, fy - 2)], fill=rgb((236, 132, 44), 150), outline=rgb((120, 56, 20), 150), width=1.1)
-        c.polygon([(fx, fy - 8), (fx + 6, fy + 2), (fx + 1, fy + 10), (fx - 5, fy + 7)], fill=rgb((250, 200, 92), 170))
-    # shadow + big suit
-    draw_suit(c, suit_key, cx + 3, cy + 4, 112, rgb((30, 16, 12), 60), rot=0)
-    draw_suit(c, suit_key, cx, cy, 112, rgb(col, 255), outline=rgb(mix(col, (0, 0, 0), 0.35), 220), hi=rgb((255, 255, 255), 95))
-    # gold inner glint, small gem on top
-    draw_suit(c, suit_key, cx - 1, cy - 1, 60, rgb(mix(col, (255, 230, 170), 0.22), 255))
-    c.circle(cx + 33, cy - 37, 7.5, fill=rgb((255, 150, 56), 240), outline=rgb((110, 50, 18), 220), width=1.4)
-    c.circle(cx + 31.5, cy - 38.5, 2.6, fill=rgb((255, 240, 190), 240))
+        c.line([(cx + r0 * math.cos(ang), cy + r0 * math.sin(ang)), (cx + r1 * math.cos(ang), cy + r1 * math.sin(ang))], rgb(ink, 145), 1.1)
+
+    # Soft blurred drop shadow + bold beveled suit emblem centered on top
+    _glow(c, 4.0, lambda g: draw_suit(g, suit_key, cx + 2.8, cy + 3.8, 112, rgb((28, 14, 10), 125)))
+    draw_suit(c, suit_key, cx, cy, 112, rgb(col, 255), outline=rgb(GOLD_LIGHT, 235), hi=rgb((255, 248, 224), 125))
 
 
 def draw_joker_card(c, variant):
@@ -2427,14 +2651,11 @@ def draw_joker_card(c, variant):
     c.rect((7, 7, W - 7, H - 7), outline=rgb((222, 184, 108), 240), width=2.6, radius=12)
     c.rect((14, 14, W - 14, H - 14), outline=rgb(accent1, 205), width=1.3, radius=8)
     c.rect((20, 20, W - 20, H - 20), outline=rgb(accent2, 110), width=0.8, radius=6)
-    # corner stars + JOKER text
-    for (x, y) in [(34, 34), (W - 34, 34), (34, H - 34), (W - 34, H - 34)]:
-        c.polygon(four_point_star(x, y, 8, 0.3), fill=rgb(accent2, 220))
-    f_j = font("Cinzel.ttf", 20, 900)
-    c.text((40, 40), "J", f_j, rgb((244, 222, 166)), anchor="mm")
-    c.text((W - 40, H - 40), "J", f_j, rgb((244, 222, 166)), anchor="mm")
-    draw_sparkle(c, 40, 62, 3.2, rgb(accent2, 200))
-    draw_sparkle(c, W - 40, H - 62, 3.2, rgb(accent2, 200))
+    # corner stars + top-left J index (omits bottom-right J/sparkle so it never collides with the ribbon)
+    c.polygon(four_point_star(W - 34, 34, 8, 0.3), fill=rgb(accent2, 220))
+    f_j = font("Cinzel.ttf", 22, 900)
+    c.text((34, 38), "J", f_j, rgb((244, 222, 166)), anchor="mm")
+    draw_sparkle(c, 34, 62, 3.6, rgb(accent2, 210))
     # vertical JOKER lettering along left/right
     f_v = font("Cinzel.ttf", 12.5, 900)
     for i, ch in enumerate("JOKER"):
@@ -2470,12 +2691,15 @@ def make_card(card_id, path):
         arr = np.asarray(c.img).astype(np.float32)
         tint = np.array([64, 40, 96] if variant == 0 else [22, 54, 96], dtype=np.float32)
         arr[..., :3] = arr[..., :3] * 0.62 + tint[None, None, :] * 0.38
-        # stars in background
+        c.img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "RGBA")
+        c.d = ImageDraw.Draw(c.img, "RGBA")
+        # stars in background (keep left 'J O K E R' strip clean!)
         rng = random.Random(120 + variant)
         for _ in range(55):
             x, y = rng.uniform(26, W - 26), rng.uniform(26, H - 26)
-            c.circle(x, y, rng.uniform(0.6, 1.6), fill=rgb(GOLD_LIGHT, rng.randint(50, 150)))
-        c.d = ImageDraw.Draw(c.img, "RGBA")
+            if x < 50 and 86 < y < 220:
+                continue
+            c.circle(x, y, rng.uniform(0.6, 1.5), fill=rgb(GOLD_LIGHT, rng.randint(50, 145)))
         draw_joker_card(c, variant)
         finish_card(c, W, H, path)
         return
@@ -2485,20 +2709,15 @@ def make_card(card_id, path):
     dark = False
     special_dark = (suit_key == "spades" and rank_idx == 11)  # Cursed Queen
     if special_dark:
-        c, _, _ = card_canvas(is_dark=True)
-        import numpy as np
-        arr = np.asarray(c.img).astype(np.float32)
-        tint = np.array([64, 22, 44], dtype=np.float32)
-        arr[..., :3] = arr[..., :3] * 0.65 + tint[None, None, :] * 0.35
-        c.d = ImageDraw.Draw(c.img, "RGBA")
+        c, _, _ = court_canvas((64, 22, 44))
         dark = True
-        accent = SUIT_ACCENTS[suit_key]
-        card_common_frame(c, W, H, suit_key, dark=dark)
+        accent = (218, 180, 96)
+        card_common_frame(c, W, H, suit_key, dark=dark, accent=accent)
         g = Canvas(W, H)
-        g.circle(150, 212, 105, fill=rgb(accent if dark else SUIT_COLORS[suit_key], 40 if dark else 24))
+        g.circle(150, 212, 105, fill=rgb((186, 48, 76), 34))
         c.paste(g.blur(26))
         draw_rank_index(c, rank_glyph, suit_key, dark=dark)
-        draw_queen(c, suit_key, spade_queen=True)
+        draw_cursed_queen(c)
         draw_ribbon_label(c, "CURSED QUEEN", dark=True, suit_key=suit_key)
         finish_card(c, W, H, path)
         return
@@ -2564,24 +2783,73 @@ def make_cards(only_missing=False):
 
 
 # ----------------------------------------------------------------------------
-# PORTRAITS
+# PORTRAITS (Four 256x256 Wizard Medallion Tokens)
 # ----------------------------------------------------------------------------
 def make_portrait(pid, path):
+    OUT_SIZE = 256
     W = H = 180
     c = Canvas(W, H)
-    cx, cy = W / 2, H / 2
-    # transparent circular alpha mask
+    cx, cy = W / 2.0, H / 2.0
     mask = Image.new("L", (W * S, H * S), 0)
     ImageDraw.Draw(mask).ellipse((0, 0, W * S - 1, H * S - 1), fill=255)
 
     specs = [
-        dict(key="player", bg1=(92, 28, 26), bg2=(22, 12, 20), accent=(236, 190, 96), robe=(132, 28, 34), trim=(232, 186, 86), skin=(232, 198, 158), hair=(188, 180, 164), hat="wizard", eyes=(62, 42, 28)),
-        dict(key="morvan", bg1=(20, 74, 66), bg2=(8, 22, 26), accent=(100, 218, 170), robe=(26, 84, 68), trim=(198, 168, 88), skin=(210, 174, 134), hair=(44, 34, 26), hat="hood", eyes=(128, 224, 168)),
-        dict(key="selene", bg1=(30, 64, 112), bg2=(8, 16, 36), accent=(160, 214, 255), robe=(36, 78, 132), trim=(214, 224, 236), skin=(242, 216, 186), hair=(214, 220, 232), hat="crown", eyes=(88, 164, 232)),
-        dict(key="azrael", bg1=(66, 30, 102), bg2=(14, 10, 24), accent=(196, 132, 250), robe=(46, 30, 72), trim=(142, 180, 224), skin=(174, 162, 186), hair=(26, 20, 34), hat="hood", eyes=(210, 130, 255)),
+        dict(
+            key="player",
+            bg1=(96, 28, 26),
+            bg2=(20, 10, 18),
+            accent=(242, 194, 98),
+            robe=(136, 28, 34),
+            trim=(236, 190, 90),
+            skin=(234, 198, 162),
+            side=(178, 132, 96),
+            dark=(68, 40, 28),
+            hair=(212, 206, 194),
+            eyes=(118, 72, 34),
+        ),
+        dict(
+            key="morvan",
+            bg1=(18, 76, 66),
+            bg2=(6, 20, 24),
+            accent=(104, 226, 174),
+            robe=(22, 82, 66),
+            trim=(204, 172, 92),
+            skin=(214, 178, 140),
+            side=(154, 116, 84),
+            dark=(52, 34, 24),
+            hair=(46, 34, 26),
+            eyes=(98, 232, 168),
+        ),
+        dict(
+            key="selene",
+            bg1=(28, 66, 118),
+            bg2=(8, 16, 36),
+            accent=(164, 218, 255),
+            robe=(30, 72, 128),
+            trim=(222, 234, 248),
+            skin=(244, 220, 196),
+            side=(188, 152, 134),
+            dark=(62, 44, 46),
+            hair=(224, 232, 244),
+            eyes=(64, 152, 232),
+        ),
+        dict(
+            key="azrael",
+            bg1=(68, 28, 106),
+            bg2=(12, 8, 24),
+            accent=(202, 136, 255),
+            robe=(44, 26, 72),
+            trim=(156, 190, 234),
+            skin=(192, 180, 204),
+            side=(126, 112, 146),
+            dark=(40, 28, 52),
+            hair=(26, 20, 36),
+            eyes=(208, 124, 255),
+        ),
     ]
     sp = specs[pid]
-    # background gradient
+
+    # Textured radial background gradient
     import numpy as np
     yy, xx = np.mgrid[0:H * S, 0:W * S].astype(np.float32)
     d = np.sqrt(((xx - cx * S) / (W * S * 0.55)) ** 2 + ((yy - cy * S) / (H * S * 0.55)) ** 2)
@@ -2591,156 +2859,370 @@ def make_portrait(pid, path):
     arr = np.clip(arr + n[..., None] * 7, 0, 255).astype(np.uint8)
     c.img = Image.fromarray(arr, "RGB").convert("RGBA")
     c.d = ImageDraw.Draw(c.img, "RGBA")
-    # magic circle / rays behind figure
-    g = Canvas(W, H)
-    g.circle(cx, cy, 70, fill=rgb(sp["accent"], 65))
-    c.paste(g.blur(18))
-    for r, w, a in [(76, 1.6, 130), (68, 0.9, 100), (52, 1.0, 90)]:
+
+    # Arcane astrolabe & octagram halo behind the character
+    _glow(c, 16, lambda g: g.circle(cx, cy - 2, 68, fill=rgb(sp["accent"], 62)))
+    for r, w, a in [(75, 1.5, 128), (67, 0.9, 98), (53, 1.0, 86)]:
         c.circle(cx, cy, r, outline=rgb(sp["accent"], a), width=w)
     for i in range(36):
         ang = 2 * math.pi * i / 36
-        r0, r1 = 68, 76 if i % 3 == 0 else 72
-        c.line([(cx + r0 * math.cos(ang), cy + r0 * math.sin(ang)), (cx + r1 * math.cos(ang), cy + r1 * math.sin(ang))], rgb(sp["accent"], 130), 1.1)
-    for i in range(8):
-        ang = -math.pi / 2 + 2 * math.pi * i * 3 / 8
-        pts = []
-        for r in (52, 40):
-            pass
-    # star polygon
-    pts = [(cx + 56 * math.cos(-math.pi / 2 + 2 * math.pi * i * 3 / 8), cy + 56 * math.sin(-math.pi / 2 + 2 * math.pi * i * 3 / 8)) for i in range(8)]
-    c.polygon(pts, outline=rgb(sp["accent"], 85), width=1.1)
+        r0, r1 = 67, 75 if i % 3 == 0 else 71.5
+        c.line([(cx + r0 * math.cos(ang), cy + r0 * math.sin(ang)), (cx + r1 * math.cos(ang), cy + r1 * math.sin(ang))], rgb(sp["accent"], 125), 1.05)
+    pts_star = [(cx + 55 * math.cos(-math.pi / 2 + 2 * math.pi * i * 3 / 8), cy + 55 * math.sin(-math.pi / 2 + 2 * math.pi * i * 3 / 8)) for i in range(8)]
+    c.polygon(pts_star, outline=rgb(sp["accent"], 82), width=1.05)
+
     rng = random.Random(500 + pid)
-    for _ in range(16):
+    for _ in range(14):
         x, y = rng.uniform(22, W - 22), rng.uniform(18, H - 30)
-        if ((x - cx) ** 2 + (y - 62) ** 2) > 42 ** 2:
-            c.circle(x, y, rng.uniform(0.7, 1.8), fill=rgb(sp["accent"], rng.randint(90, 200)))
+        if ((x - cx) ** 2 + (y - 82) ** 2) > 46 ** 2:
+            c.circle(x, y, rng.uniform(0.7, 1.6), fill=rgb(sp["accent"], rng.randint(90, 190)))
 
-    robe, trim, skin, hair, accent = sp["robe"], sp["trim"], sp["skin"], sp["hair"], sp["accent"]
-    # shoulders
-    c.ellipse((22, 118, 158, 218), fill=rgb(mix(robe, (12, 10, 18), 0.25), 255), outline=rgb((16, 12, 18), 255), width=2.2)
-    # inner robe center / V trim
-    c.polygon([(72, 132), (90, 164), (108, 132), (118, 210), (62, 210)], fill=rgb(mix(robe, accent, 0.16), 255), outline=rgb(trim, 210), width=2.0)
-    c.line([(90, 164), (90, 204)], rgb(trim, 190), 1.8)
-    # neck
-    c.rect((80, 108, 100, 136), fill=rgb(mix(skin, (90, 60, 44), 0.2), 255), outline=rgb((40, 26, 20), 220), width=1.6, radius=4)
+    robe, trim, skin, side, dark, hair, accent = (
+        sp["robe"], sp["trim"], sp["skin"], sp["side"], sp["dark"], sp["hair"], sp["accent"]
+    )
 
-    def coat_of_arms_trim():
-        pass
+    if pid == 0:
+        # ---- PLAYER 0: Crimson Pyromancer (Wizard hat ON head, never behind!) ----
+        hat_red = mix(robe, (164, 34, 38), 0.5)
+        hat_dark = (58, 14, 18)
+        hat_underside = (78, 22, 24)
 
-    if pid == 2:
-        # Selene: long silver hair behind shoulders + gown
+        # 1. Back half of wide wizard hat brim (behind head and flowing silver hair)
+        back_brim = (
+            _quad_pts((33, 86), (52, 98), (90, 98), 10)
+            + _quad_pts((90, 98), (128, 98), (147, 86), 10)[1:]
+            + _quad_pts((147, 86), (126, 74), (90, 74), 10)[1:]
+            + _quad_pts((90, 74), (54, 74), (33, 86), 10)[1:]
+        )
+        c.polygon(back_brim, fill=rgb(hat_underside, 255), outline=rgb((28, 12, 14), 255), width=2.0)
+        c.line(_quad_pts((37, 86), (90, 95), (143, 86), 14), rgb(trim, 165), 1.3)
+
+        # 2. Flowing silver-white wizard hair draping behind ears onto shoulders
         for sx in (-1, 1):
-            c.polygon([(cx + sx * 22, 68), (cx + sx * 50, 92), (cx + sx * 56, 150), (cx + sx * 42, 174), (cx + sx * 28, 138), (cx + sx * 28, 96)], fill=rgb(hair, 255), outline=rgb((60, 74, 98), 230), width=1.8)
-            c.line([(cx + sx * 36, 102), (cx + sx * 43, 144)], rgb((138, 156, 184), 170), 1.8)
-        # face
-        shade_face(c, 90, 88, 22, 28, base=skin, side=(196, 160, 132), dark=(66, 48, 44))
-        # hair front
-        c.polygon([(66, 72), (90, 54), (114, 72), (122, 98), (110, 84), (90, 74), (70, 84), (58, 98)], fill=rgb(hair, 255), outline=rgb((104, 122, 146), 230), width=1.6)
-        # tiara / crescent crown
-        c.polygon([(66, 68), (58, 42), (76, 56), (90, 32), (104, 56), (122, 42), (114, 68)], fill=rgb((222, 232, 244), 255), outline=rgb((60, 76, 104), 255), width=2.0)
-        c.ellipse((68, 62, 112, 74), fill=rgb((196, 212, 232), 255), outline=rgb((60, 76, 104), 240), width=1.6)
-        c.circle(90, 64, 4.4, fill=rgb((70, 145, 228), 250), outline=rgb((40, 60, 96), 240), width=1.0)
-        # crescent above
-        c.circle(90, 34, 14, fill=rgb((226, 236, 248), 240), outline=rgb((70, 90, 124), 220), width=1.4)
-        c.circle(96, 30, 12, fill=rgb(mix(sp["bg1"], sp["bg2"], 0.4), 255))
-        # eyes
+            hair_back = (
+                [(cx + sx * 19, 76)]
+                + _cubic_pts((cx + sx * 19, 76), (cx + sx * 33, 84), (cx + sx * 38, 110), (cx + sx * 34, 134), 12)[1:]
+                + [(cx + sx * 22, 132), (cx + sx * 18, 102)]
+            )
+            c.polygon(hair_back, fill=rgb(mix(hair, (130, 122, 112), 0.18 if sx == 1 else 0.0), 255), outline=rgb((92, 84, 74), 225), width=1.5)
+            c.line(_quad_pts((cx + sx * 25, 86), (cx + sx * 31, 106), (cx + sx * 28, 126), 8), rgb((148, 140, 128), 160), 1.2)
+
+        # 3. Neck & ears, then crimson archmage mantle & gold-trimmed collar
+        draw_neck_and_ears(c, 90, 92, 21.5, 26.5, skin, dark=dark, neck_bot=132, ears=True)
+        mantle = (
+            [(22, 180)]
+            + _quad_pts((22, 180), (32, 134), (68, 124), 10)[1:]
+            + [(90, 134), (112, 124)]
+            + _quad_pts((112, 124), (148, 134), (158, 180), 10)[1:]
+        )
+        c.polygon(mantle, fill=rgb(mix(robe, (16, 10, 16), 0.22), 255), outline=rgb((20, 10, 14), 255), width=2.2)
+        # Inner stole / V-collar
+        c.polygon([(64, 125), (90, 168), (116, 125), (124, 182), (56, 182)], fill=rgb(mix(robe, accent, 0.16), 255), outline=rgb(trim, 225), width=1.9)
         for sx in (-1, 1):
-            ex = 90 + sx * 9.5
-            c.ellipse((ex - 6, 84, ex + 6, 91), fill=rgb((246, 244, 238), 255), outline=rgb((40, 34, 40), 240), width=1.3)
-            c.circle(ex + sx * 1, 87.5, 3.0, fill=rgb((62, 132, 214), 255))
-            c.circle(ex + sx * 1, 87.5, 1.2, fill=rgb((12, 14, 24), 255))
-            c.line([(ex - 6, 79), (ex + 6, 78)], rgb((98, 84, 80), 230), 1.6)
-        c.line([(90, 89), (87, 99), (92, 100)], rgb((152, 108, 92), 210), 1.5)
-        c.polygon([(83, 104), (90, 102), (97, 104), (90, 109)], fill=rgb((152, 44, 58), 240))
-        # earrings / necklace
+            c.line([(cx + sx * 38, 158), (cx + sx * 22, 140)], rgb(trim, 195), 2.0)
+            c.line([(cx + sx * 42, 168), (cx + sx * 25, 150)], rgb(trim, 120), 1.2)
+
+        # 4. Sculpted face
+        shade_face(c, 90, 92, 21.5, 26.5, base=skin, side=side, dark=dark, jaw=0.80, blush=0.10, brow_shadow=True)
+
+        # 5. Wise aligned amber-brown eyes, sculpted nose, layered flowing beard & moustache
+        draw_aligned_eyes(
+            c, 90, 90.5, 8.6, 5.2, 3.0,
+            iris=sp["eyes"], lid=(48, 30, 22),
+            brow_col=(224, 218, 206), brow_style="kind", brow_w=2.7,
+            gaze=(0.0, 0.0),
+        )
+        draw_sculpted_nose_and_mouth(c, 90, 90.5, 100.5, 107.0, skin, dark=dark, expr="none", scale=0.92)
+
+        # Full layered wizard beard & curved handlebar moustache
+        beard_pts = (
+            [(68.5, 99)]
+            + _quad_pts((68.5, 99), (78, 105), (90, 104), 6)[1:]
+            + _quad_pts((90, 104), (102, 105), (111.5, 99), 6)[1:]
+            + _cubic_pts((111.5, 99), (117, 118), (107, 144), (90, 163), 12)[1:]
+            + _cubic_pts((90, 163), (73, 144), (63, 118), (68.5, 99), 12)[1:]
+        )
+        def _paint_beard(bc):
+            bc.polygon(beard_pts, fill=rgb((224, 216, 202), 255))
+            bsh = Canvas(W, H)
+            bsh.ellipse((88, 102, 124, 164), fill=rgb((164, 152, 136), 115))
+            bsh.ellipse((74, 104, 106, 118), fill=rgb((148, 136, 120), 85))
+            bc.paste(bsh.blur(4.0))
+        clip_to_poly(c, beard_pts, _paint_beard)
+        c.line(beard_pts + [beard_pts[0]], rgb((96, 84, 72), 235), 1.7)
+        for i in (-2, -1, 0, 1, 2):
+            x_top = 90 + i * 5.8
+            x_mid = 90 + i * 6.6
+            x_bot = 90 + i * 3.4
+            y_end = 154 - abs(i) * 5.5
+            c.line(_quad_pts((x_top, 111), (x_mid, (111 + y_end) * 0.52), (x_bot, y_end), 8), rgb((152, 140, 124), 145), 1.15)
         for sx in (-1, 1):
-            c.circle(90 + sx * 22, 97, 3.0, fill=rgb((180, 216, 250), 250), outline=rgb((54, 76, 110), 220), width=1.0)
-        c.circle(90, 126, 4.0, fill=rgb((180, 216, 250), 250), outline=rgb(trim, 240), width=1.2)
+            stache = (
+                [(90, 103.5)]
+                + _quad_pts((90, 103.5), (90 + sx * 10, 100.5), (90 + sx * 18, 107.5), 7)[1:]
+                + _quad_pts((90 + sx * 18, 107.5), (90 + sx * 10, 111.5), (90, 107.8), 7)[1:]
+            )
+            c.polygon(stache, fill=rgb((238, 232, 218) if sx == -1 else (222, 214, 198), 255), outline=rgb((96, 84, 72), 215), width=1.2)
+
+        # Side hair temples tucking up INTO the hat
+        for sx in (-1, 1):
+            c.polygon(
+                [(cx + sx * 18, 76), (cx + sx * 23, 78), (cx + sx * 23, 98), (cx + sx * 19, 92)],
+                fill=rgb(hair, 255), outline=rgb((96, 84, 72), 200), width=1.1,
+            )
+
+        # 6. FOREGROUND WIZARD HAT (cone + band + sweeping front brim OVER forehead!)
+        hat_sh = Canvas(W, H)
+        hat_sh.ellipse((62, 73, 118, 86), fill=rgb((24, 10, 12), 115))
+        c.paste(hat_sh.blur(2.8))
+
+        # Tall creased wizard cone curving gracefully to a tilted right tip
+        cone_pts = (
+            [(58, 75)]
+            + _cubic_pts((58, 75), (60, 46), (72, 22), (96, 13), 12)[1:]
+            + _quad_pts((96, 13), (114, 10), (125, 22), 8)[1:]
+            + _quad_pts((125, 22), (111, 23), (105, 34), 7)[1:]
+            + _quad_pts((105, 34), (112, 54), (122, 75), 8)[1:]
+            + _quad_pts((122, 75), (90, 69), (58, 75), 8)[1:]
+        )
+        def _paint_cone(hc):
+            hc.polygon(cone_pts, fill=rgb(hat_red, 255))
+            csh = Canvas(W, H)
+            csh.polygon([(90, 12), (130, 12), (128, 78), (94, 76)], fill=rgb(hat_dark, 115))
+            csh.polygon([(62, 72), (76, 26), (86, 24), (74, 72)], fill=rgb((218, 78, 72), 85))
+            hc.paste(csh.blur(3.6))
+        clip_to_poly(c, cone_pts, _paint_cone)
+        c.line(cone_pts[:-7], rgb((28, 10, 14), 255), 2.1)
+        # Soft cloth crease fold in the cone
+        c.line(_quad_pts((68, 52), (86, 45), (104, 51), 8), rgb(hat_dark, 165), 1.8)
+        draw_sparkle(c, 77, 41, 3.2, rgb(GOLD_LIGHT, 230))
+        draw_sparkle(c, 100, 26, 2.5, rgb(GOLD_LIGHT, 210))
+
+        # Gold hatband & crimson gem buckle sitting above the brim
+        band_pts = _quad_pts((57, 74), (90, 67.5), (123, 74), 12) + _quad_pts((122, 79), (90, 72.5), (58, 79), 12)
+        c.polygon(band_pts, fill=rgb(trim, 255), outline=rgb((62, 36, 14), 245), width=1.5)
+
+        # Sweeping front brim arching cleanly ACROSS the upper forehead!
+        front_brim = (
+            _cubic_pts((33, 86), (52, 71), (128, 71), (147, 86), 18)
+            + _cubic_pts((147, 86), (124, 77), (56, 77), (33, 86), 18)[1:]
+        )
+        c.polygon(front_brim, fill=rgb(mix(hat_red, (190, 48, 46), 0.25), 255), outline=rgb((28, 10, 14), 255), width=2.0)
+        c.line(_cubic_pts((38, 84.5), (58, 73.5), (122, 73.5), (142, 84.5), 16), rgb(trim, 210), 1.3)
+        diamond(c, 90, 73.0, 4.8, rgb((210, 36, 44), 255), rgb(GOLD_LIGHT, 245))
+
+    elif pid == 2:
+        # ---- PLAYER 2: Selene, Sapphire Moon Sorceress ----
+        # 1. Flowing silver hair behind shoulders
+        for sx in (-1, 1):
+            back_h = (
+                [(cx + sx * 20, 62)]
+                + _cubic_pts((cx + sx * 20, 62), (cx + sx * 44, 74), (cx + sx * 52, 124), (cx + sx * 46, 168), 14)[1:]
+                + [(cx + sx * 24, 164), (cx + sx * 20, 96)]
+            )
+            c.polygon(back_h, fill=rgb(mix(hair, (132, 152, 184), 0.22 if sx == 1 else 0.06), 255), outline=rgb((54, 70, 98), 230), width=1.7)
+            c.line(_cubic_pts((cx + sx * 30, 82), (cx + sx * 40, 108), (cx + sx * 42, 134), (cx + sx * 38, 156), 10), rgb((152, 172, 202), 165), 1.4)
+
+        # 2. Graceful tapered neck & ears FIRST, then sapphire gown overlapping neck base!
+        draw_neck_and_ears(c, 90, 90, 20.5, 26.5, skin, dark=dark, neck_w=0.38, neck_bot=138, ears=True)
+        # Delicate lunar silver choker/necklace resting cleanly on the collarbone
+        c.line(_quad_pts((79, 124), (90, 130), (101, 124), 10), rgb(trim, 235), 1.7)
+        c.circle(90, 129.5, 3.4, fill=rgb((132, 198, 255), 255), outline=rgb((42, 68, 104), 240), width=1.0)
+
+        # Moonlit sapphire gown with curved sweetheart/V collar
+        gown = (
+            [(24, 180)]
+            + _quad_pts((24, 180), (36, 134), (73, 124), 10)[1:]
+            + _quad_pts((73, 124), (90, 142), (107, 124), 10)[1:]
+            + _quad_pts((107, 124), (144, 134), (156, 180), 10)[1:]
+        )
+        c.polygon(gown, fill=rgb(mix(robe, (10, 18, 38), 0.22), 255), outline=rgb((12, 20, 42), 255), width=2.1)
+        c.polygon([(73, 124), (90, 162), (107, 124), (116, 182), (64, 182)], fill=rgb(mix(robe, accent, 0.22), 255), outline=rgb(trim, 225), width=1.8)
+        c.line([(90, 162), (90, 182)], rgb(trim, 205), 1.7)
+        for sx in (-1, 1):
+            c.line([(cx + sx * 38, 158), (cx + sx * 22, 142)], rgb(trim, 185), 1.8)
+
+        # 3. Serene moonlit face (softer brow shadow for silver hair)
+        shade_face(c, 90, 90, 20.5, 26.5, base=skin, side=side, dark=dark, jaw=0.73, blush=0.18, brow_shadow=False)
+        b_sh = Canvas(W, H)
+        b_sh.ellipse((68, 62, 112, 76), fill=rgb((96, 84, 108), 55))
+        c.paste(b_sh.blur(2.8))
+
+        # 4. Aligned sapphire eyes with dark lashes, delicate nose & berry lips
+        draw_aligned_eyes(
+            c, 90, 88.5, 8.4, 5.2, 3.0,
+            iris=sp["eyes"], lid=(30, 26, 40),
+            brow_col=(116, 128, 150), brow_style="arched", brow_w=1.7,
+            gaze=(0.0, 0.0), kohl=True,
+        )
+        draw_sculpted_nose_and_mouth(c, 90, 88.5, 98.5, 106.0, skin, dark=dark, lip_col=(158, 46, 68), scale=0.88)
+
+        # Pearl-sapphire drop earrings
+        for sx in (-1, 1):
+            c.circle(cx + sx * 21.5, 99, 2.2, fill=rgb(trim, 255), outline=rgb((54, 76, 110), 220), width=0.9)
+            c.circle(cx + sx * 21.5, 104.5, 2.8, fill=rgb((142, 204, 255), 250), outline=rgb((44, 68, 104), 230), width=1.0)
+
+        # 5. Soft wavy silver locks framing temples UNDER the tiara
+        front_hair = (
+            _quad_pts((68, 72), (90, 60), (112, 72), 10)
+            + _cubic_pts((112, 72), (118, 86), (118, 112), (112, 134), 10)[1:]
+            + _cubic_pts((112, 134), (110, 108), (110, 84), (90, 72), 10)[1:]
+            + _cubic_pts((90, 72), (70, 84), (70, 108), (68, 134), 10)[1:]
+            + _cubic_pts((68, 134), (62, 112), (62, 86), (68, 72), 10)[1:]
+        )
+        c.polygon(front_hair, fill=rgb(hair, 255), outline=rgb((78, 96, 126), 225), width=1.4)
+
+        # 6. Curved silver lunar tiara + TRUE cutout crescent finial (zero dark circle blotch!)
+        draw_curved_crown(
+            c, 90, 70.5, 22.5,
+            peaks=[(64, 48), (77, 60), (90, 41), (103, 60), (116, 48)],
+            fill_col=(222, 234, 248),
+            band_col=(198, 216, 238),
+            outline_col=(54, 72, 104),
+            gems=[(-12, (164, 214, 255), "circle", 2.2), (0, (66, 148, 236), "diamond", 3.8), (12, (164, 214, 255), "circle", 2.2)],
+            finials=False,
+        )
+        for px, py in ((64, 48), (116, 48)):
+            c.circle(px, py, 2.4, fill=rgb((244, 250, 255), 255), outline=rgb((54, 72, 104), 235), width=0.9)
+        cres = crescent_points(90, 29, 11.5, 9.4, 4.8, -2.6)
+        _glow(c, 5, lambda g: g.polygon(cres, fill=rgb((168, 220, 255), 140)))
+        c.polygon(cres, fill=rgb((238, 246, 255), 255), outline=rgb((58, 78, 112), 240), width=1.4)
+
     else:
-        # hooded / hatted wizard figures
-        if pid == 0:
-            # red wizard hat
-            # cone behind head base
-            c.polygon([(48, 80), (46, 56), (60, 38), (86, 16), (102, 22), (104, 46), (118, 78)], fill=rgb(mix(robe, (150, 36, 38), 0.55), 255), outline=rgb((36, 18, 20), 255), width=2.4)
-            # floppy tip
-            c.polygon([(78, 26), (88, 10), (112, 4), (120, 14), (106, 22), (102, 36)], fill=rgb(mix(robe, (150, 36, 38), 0.55), 255), outline=rgb((36, 18, 20), 255), width=2.2)
-            c.line([(60, 54), (78, 48), (96, 54)], rgb((92, 22, 24), 160), 2.0)
-            # brim
-            c.ellipse((40, 66, 140, 92), fill=rgb(mix(robe, (150, 36, 38), 0.5), 255), outline=rgb((32, 18, 20), 255), width=2.2)
-            c.ellipse((44, 70, 136, 86), fill=rgb(trim, 235))
-            c.circle(90, 78, 6.0, fill=rgb(CRIMSON, 255), outline=rgb((52, 28, 16), 240), width=1.4)
-            draw_sparkle(c, 72, 46, 3.4, rgb(GOLD_LIGHT, 220))
-            draw_sparkle(c, 104, 34, 2.8, rgb(GOLD_LIGHT, 200))
-            # grey hair sides
+        # ---- PLAYER 1 (Morvan) & PLAYER 3 (Azrael): Draped Arcane Cowl Hoods ----
+        hood_main = mix(robe, sp["bg1"], 0.18)
+        hood_deep = mix(sp["bg2"], (4, 4, 10), 0.55)
+        hood_shadow = mix(robe, (8, 8, 16), 0.48)
+
+        # 1. Outer draped hood cloak flowing naturally from pointed apex onto shoulders
+        outer_hood = (
+            [(40, 140)]
+            + _cubic_pts((40, 140), (42, 92), (54, 46), (90, 20), 14)[1:]
+            + _cubic_pts((90, 20), (126, 46), (138, 92), (140, 140), 14)[1:]
+            + [(90, 152)]
+        )
+        c.polygon(outer_hood, fill=rgb(hood_main, 255), outline=rgb((12, 10, 18), 255), width=2.2)
+
+        # 2. Deep shadowy hood interior behind head & neck
+        cavity = (
+            _cubic_pts((90, 48), (118, 54), (120, 112), (104, 134), 12)
+            + [(76, 134)]
+            + _cubic_pts((76, 134), (60, 112), (62, 54), (90, 48), 12)[1:]
+        )
+        c.polygon(cavity, fill=rgb(hood_deep, 255))
+
+        # 3. Neck & Robe shoulders/mantle
+        draw_neck_and_ears(c, 90, 91, 20.5, 26.0, skin, dark=dark, neck_w=0.42, neck_bot=136, ears=False)
+        mantle = (
+            [(20, 180)]
+            + _quad_pts((20, 180), (32, 132), (68, 124), 10)[1:]
+            + [(90, 138), (112, 124)]
+            + _quad_pts((112, 124), (148, 132), (160, 180), 10)[1:]
+        )
+        c.polygon(mantle, fill=rgb(mix(robe, (12, 10, 18), 0.24), 255), outline=rgb((12, 10, 18), 255), width=2.2)
+        c.polygon([(66, 126), (90, 166), (114, 126), (122, 182), (58, 182)], fill=rgb(mix(robe, accent, 0.16), 255), outline=rgb(trim, 215), width=1.9)
+        c.line([(90, 166), (90, 182)], rgb(trim, 195), 1.8)
+        for sx in (-1, 1):
+            c.line([(cx + sx * 38, 158), (cx + sx * 22, 142)], rgb(trim, 190), 2.0)
+            c.line([(cx + sx * 42, 168), (cx + sx * 25, 152)], rgb(trim, 110), 1.2)
+
+        # 4. Sculpted face inside hood
+        jaw_taper = 0.78 if pid == 1 else 0.68
+        shade_face(c, 90, 91, 20.5, 26.0, base=skin, side=side, dark=dark, jaw=jaw_taper, blush=0.0, brow_shadow=True)
+
+        # Hair temples visible inside the cowl
+        for sx in (-1, 1):
+            c.polygon(
+                [(cx + sx * 17, 68), (cx + sx * 22, 74), (cx + sx * 22, 98), (cx + sx * 18, 90)],
+                fill=rgb(hair, 255),
+            )
+
+        # 5. Aligned luminous arcane eyes & facial features
+        eye_sclera = mix(sp["eyes"], (18, 26, 24), 0.62)
+        draw_aligned_eyes(
+            c, 90, 89.5, 8.3, 5.2, 2.9,
+            iris=sp["eyes"], sclera=eye_sclera, lid=(22, 16, 24),
+            brow_col=hair, brow_style="stern", brow_w=2.3,
+            gaze=(0.0, 0.0), glow=sp["eyes"],
+        )
+        if pid == 1:
+            # Morvan: sculpted nose, groomed dark woodland beard & moustache, clasp BELOW beard
+            draw_sculpted_nose_and_mouth(c, 90, 89.5, 99.5, 106.0, skin, dark=dark, expr="none", scale=0.90)
+            m_beard = (
+                [(70, 99)]
+                + _quad_pts((70, 99), (80, 104), (90, 103.5), 6)[1:]
+                + _quad_pts((90, 103.5), (100, 104), (110, 99), 6)[1:]
+                + _cubic_pts((110, 99), (113, 118), (104, 136), (90, 148), 10)[1:]
+                + _cubic_pts((90, 148), (76, 136), (67, 118), (70, 99), 10)[1:]
+            )
+            c.polygon(m_beard, fill=rgb((42, 32, 24), 255), outline=rgb((18, 12, 10), 245), width=1.7)
+            for i in (-2, -1, 0, 1, 2):
+                c.line(_quad_pts((90 + i * 5.2, 110), (90 + i * 5.6, 124), (90 + i * 3.0, 141 - abs(i) * 4.5), 7), rgb((86, 68, 50), 150), 1.1)
             for sx in (-1, 1):
-                c.polygon([(90 + sx * 22, 80), (90 + sx * 32, 92), (90 + sx * 30, 116), (90 + sx * 22, 106)], fill=rgb(hair, 255), outline=rgb((80, 74, 66), 210), width=1.3)
+                st = [(90, 103.5), (90 + sx * 10, 100.5), (90 + sx * 16, 107), (90 + sx * 8, 109.5), (90, 107.5)]
+                c.polygon(st, fill=rgb((54, 42, 32), 255), outline=rgb((20, 14, 12), 210), width=1.0)
+            # Emerald clasp positioned cleanly at chest V-junction below the beard tip!
+            _glow(c, 4, lambda g: g.circle(90, 156, 7.5, fill=rgb(sp["eyes"], 150)))
+            diamond(c, 90, 156, 5.2, rgb(sp["eyes"], 255), rgb(trim, 245))
         else:
-            # pointed hood frames face
-            hood_col = mix(robe, (sp["bg1"]), 0.25)
-            c.polygon([(42, 132), (46, 82), (60, 44), (90, 20), (120, 44), (134, 82), (138, 132), (118, 116), (112, 78), (90, 62), (68, 78), (62, 116)], fill=rgb(hood_col, 255), outline=rgb((14, 12, 20), 255), width=2.3)
-            # inner hood shadow
-            c.ellipse((64, 54, 116, 130), fill=rgb(mix(sp["bg2"], (0, 0, 0), 0.35), 255), outline=rgb(trim, 170), width=1.4)
-        # face
-        shade_face(c, 90, 90, 21, 26, base=skin, side=mix(skin, (80, 50, 44), 0.35), dark=(50, 34, 30) if pid != 2 else (66, 48, 44))
-        # eyes - wizard 0 normal, others glowing
-        if pid == 0:
+            # Azrael: gaunt cheekbones, subtle violet runic cheek marks, stern dark mouth & sculpted van-dyke goatee
             for sx in (-1, 1):
-                ex = 90 + sx * 8.5
-                c.ellipse((ex - 5.2, 86, ex + 5.2, 92), fill=rgb((244, 234, 214), 255), outline=rgb((52, 36, 28), 230), width=1.2)
-                c.circle(ex + sx * 0.9, 89, 2.5, fill=rgb(sp["eyes"], 255))
-                c.line([(ex - 6, 81 + (1 if sx == 1 else 0)), (ex + 6, 81)], rgb((196, 190, 176), 240), 3.0)
-            c.line([(90, 91), (87, 100), (92, 101)], rgb((130, 88, 66), 210), 1.5)
-            # big grey beard
-            c.polygon([(68, 100), (78, 104), (90, 102), (102, 104), (112, 100), (116, 118), (104, 138), (96, 154), (90, 160), (84, 154), (76, 138), (64, 118)], fill=rgb((214, 206, 190), 255), outline=rgb((104, 92, 80), 240), width=1.8)
-            for i in range(-2, 3):
-                c.line([(90 + i * 6, 108), (90 + i * 4, 148 - abs(i) * 4)], rgb((158, 146, 128), 140), 1.2)
-            c.polygon([(90, 103), (78, 99), (72, 106), (84, 108)], fill=rgb((232, 224, 208), 255), outline=rgb((104, 92, 80), 180), width=1.0)
-            c.polygon([(90, 103), (102, 99), (108, 106), (96, 108)], fill=rgb((232, 224, 208), 255), outline=rgb((104, 92, 80), 180), width=1.0)
-        else:
-            # hooded: glowing eyes, beard / gaunt features
+                c.line(_quad_pts((cx + sx * 15.5, 95), (cx + sx * 12.5, 104), (cx + sx * 9.5, 110), 6), rgb(mix(side, dark, 0.45), 145), 1.2)
+                c.line([(cx + sx * 14, 83), (cx + sx * 16.5, 91), (cx + sx * 14.5, 97)], rgb(sp["eyes"], 130), 1.0)
+            draw_sculpted_nose_and_mouth(c, 90, 89.5, 99.5, 106.5, skin, dark=dark, expr="stern", scale=0.88)
+            # Thin moustache & pointed goatee attached properly to chin
             for sx in (-1, 1):
-                ex = 90 + sx * 8.5
-                g2 = Canvas(W, H)
-                g2.circle(ex, 89, 6.5, fill=rgb(sp["eyes"], 140))
-                c.paste(g2.blur(4))
-                c.ellipse((ex - 5.5, 86, ex + 5.5, 92), fill=rgb(mix(sp["eyes"], (0, 0, 0), 0.55), 255), outline=rgb(mix(sp["eyes"], (255, 255, 255), 0.3), 230), width=1.1)
-                c.circle(ex + sx * 0.8, 89, 2.2, fill=rgb(sp["eyes"], 255))
-                c.line([(ex - 6, 82), (ex + 6, 80 + sx * 0.5)], rgb((32, 26, 32), 240), 2.4)
-            c.line([(90, 91), (87, 100), (92, 101)], rgb((70, 48, 44), 220), 1.5)
-            if pid == 1:
-                # dark beard, moustache
-                c.polygon([(70, 102), (80, 104), (90, 103), (100, 104), (110, 102), (112, 116), (102, 138), (90, 152), (78, 138), (68, 116)], fill=rgb((38, 30, 24), 255), outline=rgb((16, 12, 12), 240), width=1.8)
-                for i in range(-2, 3):
-                    c.line([(90 + i * 5.5, 108), (90 + i * 4, 142 - abs(i) * 5)], rgb((84, 66, 48), 160), 1.2)
-                c.polygon([(90, 104), (78, 100), (72, 108), (84, 109)], fill=rgb((48, 38, 30), 255))
-                c.polygon([(90, 104), (102, 100), (108, 108), (96, 109)], fill=rgb((48, 38, 30), 255))
-            else:
-                # Azrael: gaunt, sharp goatee, dark veins
-                c.polygon([(80, 108), (90, 106), (100, 108), (96, 124), (90, 138), (84, 124)], fill=rgb((28, 22, 34), 255), outline=rgb((12, 10, 16), 240), width=1.6)
-                c.line([(90, 106), (90, 112)], rgb((80, 64, 84), 180), 1.2)
-                c.line([(76, 82), (72, 92), (76, 98)], rgb(mix(sp["eyes"], (20, 16, 28), 0.5), 150), 1.0)
-                c.line([(104, 84), (108, 92)], rgb(mix(sp["eyes"], (20, 16, 28), 0.5), 150), 1.0)
-            # hood rim foreground
-            c.polygon([(60, 80), (66, 56), (78, 42), (90, 34), (102, 42), (114, 56), (120, 80), (108, 64), (90, 56), (72, 64)], fill=rgb(hood_col, 255), outline=rgb(trim, 160), width=1.4)
-            # amulet / trim
-            c.circle(90, 126, 4.2, fill=rgb(sp["eyes"], 230), outline=rgb(trim, 240), width=1.2)
-    # decorative trim on robes
-    c.line([(50, 156), (66, 140)], rgb(trim, 200), 2.2)
-    c.line([(130, 156), (114, 140)], rgb(trim, 200), 2.2)
-    c.line([(52, 166), (68, 150)], rgb(trim, 110), 1.2)
-    c.line([(128, 166), (112, 150)], rgb(trim, 110), 1.2)
-    # outer gold ring + dark edge
-    c.circle(cx, cy, 87.5, outline=rgb((8, 12, 20), 255), width=5.0)
-    c.circle(cx, cy, 86.0, outline=rgb(GOLD, 255), width=2.8)
-    c.circle(cx, cy, 81.0, outline=rgb(GOLD_DARK, 180), width=1.0)
-    # gap ring ornaments
-    for i in range(24):
-        ang = 2 * math.pi * i / 24
-        c.circle(cx + 86 * math.cos(ang), cy + 86 * math.sin(ang), 1.6, fill=rgb(GOLD_LIGHT if i % 2 == 0 else GOLD_DARK, 230))
-    # apply mask
+                c.polygon([(90, 103.8), (90 + sx * 8, 104.2), (90 + sx * 12, 108.5), (90 + sx * 7, 108.8)], fill=rgb(hair, 255))
+            goatee = (
+                [(82.5, 110)]
+                + _quad_pts((82.5, 110), (90, 112), (97.5, 110), 6)[1:]
+                + _quad_pts((97.5, 110), (95, 122), (90, 130), 6)[1:]
+                + _quad_pts((90, 130), (85, 122), (82.5, 110), 6)[1:]
+            )
+            c.polygon(goatee, fill=rgb(hair, 255), outline=rgb((12, 8, 18), 240), width=1.4)
+            # Amethyst brooch resting cleanly on his robe clasp below neck!
+            _glow(c, 4, lambda g: g.circle(90, 142, 7.5, fill=rgb(sp["eyes"], 155)))
+            diamond(c, 90, 142, 5.2, rgb(sp["eyes"], 255), rgb(trim, 245))
+
+        # 6. Foreground draped cowl fold wrapping smoothly lower over the brow and down into collar lapels!
+        cowl_sh = Canvas(W, H)
+        cowl_sh.ellipse((66, 68, 114, 83), fill=rgb((6, 4, 10), 135))
+        c.paste(cowl_sh.blur(2.8))
+
+        cowl_fold = (
+            [(52, 132)]
+            + _cubic_pts((52, 132), (48, 96), (56, 52), (90, 32), 14)[1:]
+            + _cubic_pts((90, 32), (124, 52), (132, 96), (128, 132), 14)[1:]
+            + [(112, 126)]
+            + _cubic_pts((112, 126), (118, 96), (112, 74), (90, 69), 12)[1:]
+            + _cubic_pts((90, 69), (68, 74), (62, 96), (68, 126), 12)[1:]
+        )
+        c.polygon(cowl_fold, fill=rgb(mix(hood_main, hood_shadow, 0.22), 255), outline=rgb((12, 10, 18), 240), width=1.6)
+        # Inner gold/silver rune-stitched hood trim curve
+        inner_edge = (
+            _cubic_pts((68, 126), (62, 96), (68, 74), (90, 69), 12)
+            + _cubic_pts((90, 69), (112, 74), (118, 96), (112, 126), 12)[1:]
+        )
+        c.line(inner_edge, rgb(trim, 225), 1.8)
+        outer_seam = (
+            _cubic_pts((56, 120), (54, 88), (62, 54), (90, 36), 12)
+            + _cubic_pts((90, 36), (118, 54), (126, 88), (124, 120), 12)[1:]
+        )
+        c.line(outer_seam, rgb(trim, 145), 1.3)
+
+    # Polished bevelled medallion bezel: dark outer edge, gold ring, inner hairline, 16 studs
+    c.circle(cx, cy, 88.2, outline=rgb((8, 12, 22), 255), width=5.6)
+    c.circle(cx, cy, 85.4, outline=rgb(GOLD, 255), width=3.0)
+    c.circle(cx, cy, 82.0, outline=rgb(GOLD_LIGHT, 175), width=1.0)
+    c.circle(cx, cy, 79.8, outline=rgb(GOLD_DARK, 195), width=1.0)
+    for i in range(16):
+        ang = 2 * math.pi * i / 16
+        r_stud = 2.1 if i % 4 == 0 else 1.4
+        c.circle(cx + 85.4 * math.cos(ang), cy + 85.4 * math.sin(ang), r_stud, fill=rgb(GOLD_LIGHT if i % 2 == 0 else GOLD_DARK, 240))
+
     c.img.putalpha(mask)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    c.finish(W, H).save(path, "PNG", optimize=True)
+    c.finish(OUT_SIZE, OUT_SIZE).save(path, "PNG", optimize=True)
 
 
 def make_portraits():

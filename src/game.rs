@@ -20,7 +20,6 @@ pub const START_HAND: usize = 4;
 pub const FIREBALL_DAMAGE: i32 = 2;
 pub const DUEL_DAMAGE: i32 = 2;
 pub const JACK_HIT_DAMAGE: i32 = 2;
-pub const JACK_MISS_DAMAGE: i32 = 1;
 pub const SHAKEDOWN_DAMAGE: i32 = 1;
 pub const COMMAND_DAMAGE: i32 = 2;
 pub const HEX_BONUS: i32 = 1;
@@ -525,25 +524,25 @@ impl CourtCard {
     pub fn description(self) -> &'static str {
         match self {
             CourtCard::JackOfSpades => {
-                "Name a rank against a rival (never Jack; Cursed Queen and Joker need their own guess). Hit: they discard it and take 2 fire damage. Miss: you take 1 fire damage (Fool's Revenge)."
+                "Name a rank against a rival. Hit: they discard it and take 2 fire damage. Miss: nothing happens."
             }
             CourtCard::QueenOfSpades => {
-                "Cannot be played. Wins every duel, but if discarded from your hand you are eliminated. Bottom it with a 10, gift it with a King, or lose it to a theft to be safe."
+                "Cannot be played. Wins every duel, but if discarded from your hand you are eliminated."
             }
             CourtCard::KingOfSpades => {
                 "Hex a rival until the end of your next turn. Every time the hexed rival takes damage, they take 1 extra — from any source, including their own cards."
             }
             CourtCard::JackOfHearts => {
-                "Restore 2 HP and gain 2 Ward. A steady swing that blunts the next attack."
+                "Restore 2 HP and gain 2 Ward. Ward absorbs damage, 1 for 1, until spent."
             }
             CourtCard::QueenOfHearts => {
                 "Restore 5 HP to yourself. Every living rival also restores 1 HP."
             }
             CourtCard::KingOfHearts => {
-                "You and the target each secretly give one card, then swap. A safe way to pass Cursed Queen — if they do not pass it back."
+                "You and the target each secretly give one card, then swap."
             }
             CourtCard::JackOfDiamonds => {
-                "Draw 2 cards. Pure card advantage — and a nudge toward the next Rising Stakes."
+                "Draw 2 cards from the deck. Drawing through an empty deck reshuffles the discard pile and raises the stakes."
             }
             CourtCard::QueenOfDiamonds => {
                 "Secretly view the target's whole hand. Every card is marked SEEN on their panel until it leaves their hand."
@@ -675,7 +674,7 @@ impl RedSpell {
                 fire_shield_reflect_bonus(pip_sum)
             ),
             RedSpell::MendingBubble => format!(
-                "Restore {} HP (up to 10). A safe, steady defence when rivals are whittling you down.",
+                "Restore {} HP (up to 10).",
                 mending_bubble_heal(pip_sum)
             ),
             RedSpell::CourtWard => format!(
@@ -738,6 +737,7 @@ pub enum Guess {
     Eight,
     Nine,
     Ten,
+    Jack,
     Queen,
     King,
     CursedQueen,
@@ -745,9 +745,9 @@ pub enum Guess {
 }
 
 impl Guess {
-    /// All legal guesses. Jack cannot be guessed; Cursed Queen and Joker are
+    /// All legal guesses. Jack catches any Jack; Cursed Queen and Joker are
     /// separate, specific guesses.
-    pub const ALL: [Guess; 14] = [
+    pub const ALL: [Guess; 15] = [
         Guess::Ace,
         Guess::Two,
         Guess::Three,
@@ -758,6 +758,7 @@ impl Guess {
         Guess::Eight,
         Guess::Nine,
         Guess::Ten,
+        Guess::Jack,
         Guess::Queen,
         Guess::King,
         Guess::CursedQueen,
@@ -775,6 +776,7 @@ impl Guess {
             Guess::Eight => "8",
             Guess::Nine => "9",
             Guess::Ten => "10",
+            Guess::Jack => "Jack",
             Guess::Queen => "Queen",
             Guess::King => "King",
             Guess::CursedQueen => "Cursed Queen",
@@ -793,10 +795,10 @@ impl Guess {
             Rank::Eight => Guess::Eight,
             Rank::Nine => Guess::Nine,
             Rank::Ten => Guess::Ten,
+            Rank::Jack => Guess::Jack,
             Rank::Queen => Guess::Queen,
             Rank::King => Guess::King,
             Rank::Joker => Guess::Joker,
-            Rank::Jack => return None,
         })
     }
     pub fn matches(self, card: Card) -> bool {
@@ -817,14 +819,13 @@ impl Guess {
             Rank::Eight => self == Guess::Eight,
             Rank::Nine => self == Guess::Nine,
             Rank::Ten => self == Guess::Ten,
+            Rank::Jack => self == Guess::Jack,
             Rank::Queen => self == Guess::Queen,
             Rank::King => self == Guess::King,
-            Rank::Jack => false,
             Rank::Joker => self == Guess::Joker,
         }
     }
     /// Convert a known card into the guess that catches it.
-    /// Returns None for a Jack (which cannot be guessed).
     pub fn countering(card: Card) -> Option<Guess> {
         if card.is_joker() {
             Some(Guess::Joker)
@@ -2439,7 +2440,7 @@ impl Game {
                 }
             }
             None => {
-                self.log_fx(
+                self.log(
                     format!(
                         "{} {} wrong! {} {} no {}.",
                         nc,
@@ -2449,10 +2450,7 @@ impl Game {
                         guess.label()
                     ),
                     LogKind::Spell,
-                    // The failed guess backfires from the target onto the caster.
-                    vec![CardProjectile::new(target, caster, ProjectileKind::Fire)],
                 );
-                self.apply_damage(caster, JACK_MISS_DAMAGE, "Fool's Revenge", None);
             }
         }
     }
@@ -4701,7 +4699,7 @@ mod tests {
         assert!(g.discard.contains(&c("7H")));
         assert!(log_text(&g).contains("You guessed right! Morvan discards Seven of Hearts."));
 
-        // Miss: 1 self-damage, nothing discarded from the target.
+        // Miss: no damage, nothing discarded from the target.
         let mut g = table();
         deal(
             &mut g,
@@ -4709,12 +4707,12 @@ mod tests {
         );
         g.players[1].hp = 6;
         g.play_court(HUMAN, 0, Some(1), Some(Guess::King));
-        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP);
         assert_eq!(g.players[1].hp, 6);
         assert!(g.players[1].hand.contains(&c("7H")));
         let log = log_text(&g);
         assert!(log.contains("You guessed wrong! Morvan holds no King."));
-        assert!(log.contains("Fool's Revenge"));
+        assert!(!log.contains("Fool's Revenge"));
 
         // Cursed Queen guessed exactly: discarded, curse eliminates the holder.
         let mut g = table();
@@ -4736,7 +4734,20 @@ mod tests {
         );
         g.play_court(HUMAN, 0, Some(1), Some(Guess::Queen));
         assert!(g.players[1].alive);
-        assert!(g.players[HUMAN].hp == MAX_HP - 1, "wrong guess: Queen does not match Cursed Queen");
+        assert!(g.players[1].hand.contains(&c("QS")));
+        assert_eq!(g.players[HUMAN].hp, MAX_HP, "wrong guess: Queen does not match Cursed Queen");
+
+        // Guess Jack catches any Jack held by the target.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("JS"), c("4D"), c("5C")], vec![c("JH"), c("3C"), c("6D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+        );
+        g.play_court(HUMAN, 0, Some(1), Some(Guess::Jack));
+        assert_eq!(g.players[1].hp, MAX_HP - 2);
+        assert!(!g.players[1].hand.contains(&c("JH")));
+        assert!(g.discard.contains(&c("JH")));
+        assert!(log_text(&g).contains("You guessed right! Morvan discards Jack's Vow (Jack of Hearts)."));
     }
 
     #[test]
@@ -5267,7 +5278,7 @@ mod tests {
     }
 
     #[test]
-    fn ward_absorbs_self_damage_costs_but_fire_shield_does_not_reflect_backlash() {
+    fn ward_absorbs_self_damage_costs_and_fire_shield_does_not_reflect_them() {
         let mut g = table();
         deal(
             &mut g,
@@ -5278,25 +5289,17 @@ mod tests {
         assert_eq!(g.players[HUMAN].hp, MAX_HP, "Ward paid the 1 HP Cursed Fireball cost");
         assert_eq!(g.players[HUMAN].ward, 1);
 
-        // Fool's Revenge (failed Jack guess) is absorbed by Ward and never reflected.
+        // Fire Shield does not reflect black-magic self-costs.
         let mut g = table();
         deal(
             &mut g,
-            [vec![c("JS"), c("4D"), c("5C")], vec![c("KH"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
-        );
-        g.players[HUMAN].ward = 1;
-        g.play_court(HUMAN, 0, Some(1), Some(Guess::King)); // Morvan holds King: hit! Use Queen to miss.
-        assert!(g.players[1].alive);
-
-        let mut g = table();
-        deal(
-            &mut g,
-            [vec![c("JS"), c("4D"), c("5C")], vec![c("KH"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
+            [vec![c("3C"), c("4C"), c("JS"), c("5D")], vec![c("KH"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
         g.players[HUMAN].fire_shield = true;
-        g.play_court(HUMAN, 0, Some(1), Some(Guess::Queen));
-        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "own backlash is not reflected");
-        assert_eq!(g.players[1].hp, MAX_HP, "Fire Shield did not hurt the target");
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2], [0, 1]);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "self-cost is not reflected");
+        assert_eq!(g.players[1].hp, MAX_HP - 2, "Fire Shield did not add reflection damage");
+        assert_eq!(g.players[2].hp, MAX_HP - 2);
         assert!(g.players[HUMAN].fire_shield, "Fire Shield still waits for a rival's card");
     }
 
@@ -5352,7 +5355,12 @@ mod tests {
         assert!(Guess::Queen.matches(c("QH")));
         assert!(Guess::Queen.matches(c("QC")));
         assert!(Guess::King.matches(c("KC")));
-        assert!(!Guess::from_rank(Rank::Jack).is_some());
+        assert!(Guess::Jack.matches(c("JS")));
+        assert!(Guess::Jack.matches(c("JH")));
+        assert!(Guess::Jack.matches(c("JD")));
+        assert!(Guess::Jack.matches(c("JC")));
+        assert!(!Guess::Jack.matches(c("QS")));
+        assert_eq!(Guess::from_rank(Rank::Jack), Some(Guess::Jack));
     }
 
     #[test]
@@ -5960,7 +5968,7 @@ mod tests {
         g.submit_wager(0); // wager the King
         assert_eq!(shots_since(&g, at), vec![(HUMAN, 1, Duel)]);
 
-        // Jack's Guess: hit -> caster to target; miss -> backfires on caster; Cursed Queen -> curse.
+        // Jack's Guess: hit -> caster to target; miss -> no projectile; Cursed Queen -> curse.
         let mut g = table();
         turn_of(&mut g, HUMAN);
         g.players[HUMAN].hand = vec![c("JS"), c("4C")];
@@ -5975,7 +5983,7 @@ mod tests {
         g.players[1].hand = vec![c("4D"), c("5D")];
         let at = g.log.len();
         g.play_court(HUMAN, 0, Some(1), Some(Guess::Three));
-        assert_eq!(shots_since(&g, at), vec![(1, HUMAN, Fire)]);
+        assert!(shots_since(&g, at).is_empty(), "a wrong guess fires no projectile");
 
         let mut g = table();
         turn_of(&mut g, HUMAN);
@@ -6216,15 +6224,15 @@ mod tests {
         deal(
             &mut g,
             [
-                vec![c("JS"), c("4D")],
+                vec![c("3C"), c("4C"), c("4D")],
                 vec![c("KH"), c("7H")],
                 vec![c("8D"), c("9D")],
                 vec![c("10D"), c("QD"), c("JD")],
             ],
         );
         g.players[HUMAN].hp = 1;
-        // Wrong Jack's Guess: Fool's Revenge knocks the human out.
-        g.play_court(HUMAN, 0, Some(1), Some(Guess::Queen));
+        // A black-magic self-cost knocks the human out.
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2], [0, 1]);
         assert!(!g.players[HUMAN].alive);
         assert_eq!(g.phase, Phase::AiTurn, "two or more rivals still stand");
         let log_before = g.log.len();
