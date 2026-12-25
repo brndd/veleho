@@ -1075,13 +1075,15 @@ impl Game {
                 match color {
                     PairColor::Black => {
                         let bm = self.black_spell_targets(pid, BlackSpell::CursedFireball);
-                        if bm.len() >= 2 {
+                        let need =
+                            self.black_spell_target_count(pid, BlackSpell::CursedFireball);
+                        if bm.len() >= need {
                             let mut best: Option<(f32, Vec<usize>)> = None;
-                            for i in 0..bm.len() {
-                                for j in (i + 1)..bm.len() {
-                                    let ts = vec![bm[i], bm[j]];
-                                    // Jitter each candidate so equal-looking
-                                    // pairs are broken symmetrically.
+                            if need == 1 {
+                                // Only one rival remains: Cursed Fireball can
+                                // blast the last rival once.
+                                for &t in &bm {
+                                    let ts = vec![t];
                                     let s = self.score_black_pair(
                                         pid,
                                         BlackSpell::CursedFireball,
@@ -1091,6 +1093,24 @@ impl Game {
                                         + self.rng.jitter(5.0);
                                     if best.as_ref().map(|(b, _)| s > *b).unwrap_or(true) {
                                         best = Some((s, ts));
+                                    }
+                                }
+                            } else {
+                                for i in 0..bm.len() {
+                                    for j in (i + 1)..bm.len() {
+                                        let ts = vec![bm[i], bm[j]];
+                                        // Jitter each candidate so equal-looking
+                                        // pairs are broken symmetrically.
+                                        let s = self.score_black_pair(
+                                            pid,
+                                            BlackSpell::CursedFireball,
+                                            &ts,
+                                            pip,
+                                        ) - pair_cost
+                                            + self.rng.jitter(5.0);
+                                        if best.as_ref().map(|(b, _)| s > *b).unwrap_or(true) {
+                                            best = Some((s, ts));
+                                        }
                                     }
                                 }
                             }

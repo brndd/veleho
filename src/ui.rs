@@ -110,9 +110,9 @@ impl PairSpell {
         matches!(self, PairSpell::Black(_))
     }
 
-    pub fn target_count(self) -> usize {
+    pub fn target_count(self, game: &Game) -> usize {
         match self {
-            PairSpell::Black(spell) => spell.target_count(),
+            PairSpell::Black(spell) => game.black_spell_target_count(HUMAN, spell),
             PairSpell::Red(_) => 0,
         }
     }
@@ -141,7 +141,8 @@ impl PairSpell {
     pub fn state_available(self, game: &Game) -> bool {
         match self {
             PairSpell::Black(spell) => {
-                game.black_spell_targets(HUMAN, spell).len() >= spell.target_count()
+                game.black_spell_targets(HUMAN, spell).len()
+                    >= game.black_spell_target_count(HUMAN, spell)
             }
             PairSpell::Red(spell) => game.red_spell_available(HUMAN, spell),
         }
@@ -1320,7 +1321,7 @@ pub fn compute_target_view(ui: &UiState) -> TargetView {
             return TargetView {
                 candidates: game.black_spell_targets(HUMAN, spell),
                 chosen: Vec::new(),
-                need: spell.target_count(),
+                need: game.black_spell_target_count(HUMAN, spell),
             };
         }
         return TargetView::default();
@@ -1754,12 +1755,13 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
                     if valid {
                         match pair.spell {
                             PairSpell::Black(spell) => {
+                                let need = pair.spell.target_count(&ui.game);
                                 ui.pair_mode = None;
                                 ui.selected_card = None;
                                 ui.plan = Some(TargetPlan {
                                     source: PlaySource::BlackPair(spell, cards),
                                     kind: TargetKind::BlackMagic,
-                                    need: pair.spell.target_count(),
+                                    need,
                                     chosen: Vec::new(),
                                 });
                                 ui.dirty = true;
@@ -1817,7 +1819,7 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
                         && ui.game.black_spell_targets(HUMAN, spell).contains(&pid)
                         && ui.game.black_spell_available_for_pair(HUMAN, spell, cards);
                     if allowed {
-                        let need = pair.spell.target_count();
+                        let need = pair.spell.target_count(&ui.game);
                         let plan = TargetPlan {
                             source: PlaySource::BlackPair(spell, cards),
                             kind: TargetKind::BlackMagic,
@@ -5073,9 +5075,14 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
                             pair_names,
                             pip
                         );
+                        let need = game.black_spell_target_count(HUMAN, *spell);
                         (
                             spell.name().to_uppercase(),
-                            format!("Pick {} target{}", spell.target_count(), if spell.target_count() == 1 { "" } else { "s" }),
+                            format!(
+                                "Pick {} target{}",
+                                need,
+                                if need == 1 { "" } else { "s" }
+                            ),
                             extra,
                         )
                     }
@@ -5792,6 +5799,69 @@ mod tests {
         assert!(ui.game.discard.contains(&c(0)) && ui.game.discard.contains(&c(41)));
         assert!(ui.game.players[HUMAN].hand.contains(&c(29)) && ui.game.players[HUMAN].hand.contains(&c(19)));
         assert!(ui.plan.is_none() && ui.selected_card.is_none() && ui.pair_mode.is_none());
+        assert_eq!(ui.game.phase, Phase::AiTurn);
+    }
+
+    #[test]
+    fn cursed_fireball_can_target_the_last_remaining_rival() {
+        // Only Morvan remains: Cursed Fireball asks for one target and CAST
+        // leads to a one-target plan.
+        let human_hand = || vec![c(41), c(0), c(29), c(19)]; // 3♣, A♠, 4♦, 7♥
+        let make_ui = || {
+            let mut g = table(
+                [
+                    human_hand(),
+                    vec![c(25), c(14)],
+                    vec![c(33)],
+                    vec![c(48)],
+                ],
+                vec![],
+            );
+            g.players[2].alive = false;
+            g.players[3].alive = false;
+            ui_for(g)
+        };
+
+        let mut ui = make_ui();
+        dispatch_action(&mut ui, Action::HandCard(0)); // select 3♣
+        dispatch_action(
+            &mut ui,
+            Action::ChoosePairSpell(PairSpell::Black(BlackSpell::CursedFireball)),
+        );
+        assert!(ui.pair_mode.is_some(), "Cursed Fireball is available with one enemy left");
+        dispatch_action(&mut ui, Action::HandCard(1)); // A♠ partner
+        let tv = compute_target_view(&ui);
+        assert_eq!(tv.need, 1);
+        assert_eq!(tv.candidates, vec![1]);
+        dispatch_action(&mut ui, Action::FinalizePairSpell);
+        assert!(matches!(
+            ui.plan,
+            Some(TargetPlan {
+                source: PlaySource::BlackPair(BlackSpell::CursedFireball, [0, 1]),
+                need: 1,
+                ..
+            })
+        ));
+        dispatch_action(&mut ui, Action::TargetPlayer(1));
+        assert!(ui.plan.is_none() && ui.pair_mode.is_none());
+        assert_eq!(ui.game.players[HUMAN].hp, MAX_HP - 1);
+        assert_eq!(ui.game.players[1].hp, MAX_HP - 2);
+        assert_eq!(ui.game.phase, Phase::AiTurn);
+        assert_eq!(ui.game.current, 1);
+
+        // Directly clicking the last rival while the pair is ready also
+        // resolves the one-target spell immediately.
+        let mut ui = make_ui();
+        dispatch_action(&mut ui, Action::HandCard(0));
+        dispatch_action(
+            &mut ui,
+            Action::ChoosePairSpell(PairSpell::Black(BlackSpell::CursedFireball)),
+        );
+        dispatch_action(&mut ui, Action::HandCard(1));
+        dispatch_action(&mut ui, Action::TargetPlayer(1));
+        assert!(ui.plan.is_none() && ui.pair_mode.is_none());
+        assert_eq!(ui.game.players[HUMAN].hp, MAX_HP - 1);
+        assert_eq!(ui.game.players[1].hp, MAX_HP - 2);
         assert_eq!(ui.game.phase, Phase::AiTurn);
     }
 
@@ -6659,7 +6729,8 @@ mod tests {
                             .iter()
                             .copied()
                             .find(|&s| {
-                                ui.game.black_spell_targets(HUMAN, s).len() >= s.target_count()
+                                ui.game.black_spell_targets(HUMAN, s).len()
+                                    >= ui.game.black_spell_target_count(HUMAN, s)
                             })
                             .map(PairSpell::Black),
                         PairColor::Red => RedSpell::ALL

@@ -109,7 +109,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Black Magic · Spades & Clubs",
-                "Cursed Fireball: take 1 damage; deal 2 / 3 / 4 fire damage by tier to two rivals. Lesser Evil: take 1 / 2 / 3 damage by tier; one rival discards their highest card and takes 2 damage. High pips power Fireball; low pips cut self-cost.",
+                "Cursed Fireball: take 1 damage; deal 2 / 3 / 4 fire damage by tier to two rivals — or to the sole remaining rival if only one is left. Lesser Evil: take 1 / 2 / 3 damage by tier; one rival discards their highest card and takes 2 damage. High pips power Fireball; low pips cut self-cost.",
             ),
             (
                 "Rogue's Heist · Pip-Cost Theft",

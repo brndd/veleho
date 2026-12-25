@@ -70,7 +70,7 @@ pub fn pip_sum_damage(pip_sum: i32) -> i32 {
     pip_tier(pip_sum)
 }
 
-/// Cursed Fireball's damage to each of its two targets: 2 / 3 / 4 by tier.
+/// Cursed Fireball's damage to each target (up to two): 2 / 3 / 4 by tier.
 pub fn cursed_fireball_damage(pip_sum: i32) -> i32 {
     CURSED_FIREBALL_MIN_DAMAGE + pip_tier(pip_sum) - 1
 }
@@ -629,7 +629,7 @@ impl BlackSpell {
     pub fn description_for(self, pip_sum: i32) -> String {
         match self {
             BlackSpell::CursedFireball => format!(
-                "Take 1 damage, then deal {} fire damage to each of two different rivals.",
+                "Take 1 damage, then deal {} fire damage to each of two different rivals — or to the sole remaining rival if only one is left.",
                 cursed_fireball_damage(pip_sum)
             ),
             BlackSpell::LesserEvil => format!(
@@ -640,12 +640,6 @@ impl BlackSpell {
                 "Take {} damage. Look at a rival's hand and steal one card of your choice into yours. You remember the rest of their hand.",
                 pip_sum_damage(pip_sum)
             ),
-        }
-    }
-    pub fn target_count(self) -> usize {
-        match self {
-            BlackSpell::CursedFireball => 2,
-            BlackSpell::LesserEvil | BlackSpell::RoguesHeist => 1,
         }
     }
 }
@@ -1365,7 +1359,8 @@ impl Game {
     pub fn pair_color_has_spell(&self, pid: usize, color: PairColor) -> bool {
         match color {
             PairColor::Black => BlackSpell::ALL.iter().any(|&spell| {
-                self.black_spell_targets(pid, spell).len() >= spell.target_count()
+                self.black_spell_targets(pid, spell).len()
+                    >= self.black_spell_target_count(pid, spell)
             }),
             PairColor::Red => RedSpell::ALL
                 .iter()
@@ -1414,6 +1409,21 @@ impl Game {
         self.hex.map(|h| h.target)
     }
 
+    /// Number of distinct rivals a black spell must target. Cursed Fireball
+    /// needs two while at least two rivals are alive, but can still target
+    /// the sole remaining rival when only one enemy is left.
+    pub fn black_spell_target_count(&self, pid: usize, spell: BlackSpell) -> usize {
+        match spell {
+            BlackSpell::CursedFireball => self
+                .players
+                .iter()
+                .filter(|p| p.alive && p.id != pid)
+                .count()
+                .clamp(1, 2),
+            BlackSpell::LesserEvil | BlackSpell::RoguesHeist => 1,
+        }
+    }
+
     /// Targets valid for a specific black-magic spell (ignoring the pair).
     pub fn black_spell_targets(&self, pid: usize, spell: BlackSpell) -> Vec<usize> {
         let mut v: Vec<usize> = (0..self.players.len())
@@ -1432,7 +1442,8 @@ impl Game {
 
     pub fn black_spell_available(&self, pid: usize, spell: BlackSpell) -> bool {
         self.pair_info_for(pid, PairColor::Black).is_some()
-            && self.black_spell_targets(pid, spell).len() >= spell.target_count()
+            && self.black_spell_targets(pid, spell).len()
+                >= self.black_spell_target_count(pid, spell)
     }
 
     fn pair_pip_for(hand: &[Card], color: PairColor, a: usize, b: usize) -> Option<i32> {
@@ -1548,7 +1559,8 @@ impl Game {
         pair: [usize; 2],
     ) -> bool {
         self.pair_info_for_indices(pid, PairColor::Black, pair).is_some()
-            && self.black_spell_targets(pid, spell).len() >= spell.target_count()
+            && self.black_spell_targets(pid, spell).len()
+                >= self.black_spell_target_count(pid, spell)
     }
 
     pub fn red_spell_available_for_pair(
@@ -3668,7 +3680,7 @@ impl Game {
         let Some(info) = self.pair_info_for_indices(pid, PairColor::Black, pair) else {
             return;
         };
-        if targets.len() != spell.target_count() {
+        if targets.len() != self.black_spell_target_count(pid, spell) {
             return;
         }
         let mut valid = self.black_spell_targets(pid, spell);
@@ -4301,6 +4313,70 @@ mod tests {
         assert_eq!(court_ward_bonus_ward(4), 0);
         assert_eq!(court_ward_bonus_ward(9), 1);
         assert_eq!(court_ward_bonus_ward(13), 2);
+    }
+
+    #[test]
+    fn cursed_fireball_can_target_the_last_remaining_rival() {
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3C"), c("AS"), c("6H"), c("9D")], vec![c("KH"), c("7C")], vec![c("8S")], vec![c("10S")]],
+        );
+        assert_eq!(
+            g.black_spell_target_count(HUMAN, BlackSpell::CursedFireball),
+            2,
+            "with two or more rivals alive Cursed Fireball still needs two targets"
+        );
+        assert_eq!(g.black_spell_targets(HUMAN, BlackSpell::CursedFireball).len(), 3);
+
+        g.players[2].alive = false;
+        g.players[3].alive = false;
+        assert_eq!(g.alive_count(), 2);
+        assert_eq!(
+            g.black_spell_target_count(HUMAN, BlackSpell::CursedFireball),
+            1,
+            "with only one rival left Cursed Fireball needs one target"
+        );
+        assert!(g.black_spell_available(HUMAN, BlackSpell::CursedFireball));
+        assert!(g.black_spell_available_for_pair(
+            HUMAN,
+            BlackSpell::CursedFireball,
+            [0, 1]
+        ));
+        assert!(g.pair_color_has_spell(HUMAN, PairColor::Black));
+        assert_eq!(
+            g.black_spell_targets(HUMAN, BlackSpell::CursedFireball),
+            vec![1]
+        );
+
+        // A two-target call is rejected when only one rival remains.
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 1], [0, 1]);
+        assert_eq!(g.players[HUMAN].hand.len(), 4, "invalid target count spends nothing");
+        assert_eq!(g.players[1].hp, MAX_HP);
+
+        // One valid target resolves the blast once on the last rival.
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1], [0, 1]);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "Fireball self-cost remains 1");
+        assert_eq!(g.players[1].hp, MAX_HP - 2, "low-tier blast hits the last rival once");
+        assert!(g.discard.contains(&c("3C")) && g.discard.contains(&c("AS")));
+        assert_eq!(g.alive_count(), 2);
+        assert_eq!(g.current, 1);
+        assert_eq!(g.phase, Phase::AiTurn);
+
+        // With three rivals alive, a lone target is still not enough.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3C"), c("AS"), c("6H"), c("9D")], vec![c("KH"), c("7C")], vec![c("8S")], vec![c("10S")]],
+        );
+        g.players[3].alive = false;
+        assert_eq!(
+            g.black_spell_target_count(HUMAN, BlackSpell::CursedFireball),
+            2
+        );
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1], [0, 1]);
+        assert_eq!(g.players[HUMAN].hand.len(), 4, "one target rejected with two rivals alive");
+        assert_eq!(g.players[1].hp, MAX_HP);
     }
 
     #[test]
