@@ -73,6 +73,7 @@ fn main() {
                 ui::end_screen_gate_system,
                 ui::rebuild_ui,
                 ui::hover_buttons,
+                ui::update_card_tooltip,
                 ui::animate_hand_cards,
                 ui::animate_hover_zoom,
                 presentation::animate_pulse_dots,

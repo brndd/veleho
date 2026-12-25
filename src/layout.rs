@@ -108,7 +108,7 @@ impl LayoutMetrics {
                 let pad_y = 6.0;
                 let section_gap = 6.0;
                 let top_bar_h = 42.0;
-                let opp_row_h = 94.0;
+                let opp_row_h = 106.0;
                 let opp_gap = 8.0;
                 let dock_h = 236.0;
                 let dock_gap = 8.0;

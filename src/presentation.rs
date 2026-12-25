@@ -710,9 +710,7 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
         tone = BeatTone::Ward;
         cue = SfxCue::Ward;
         hold = 0.95;
-    } else if text.contains("Mending Bubble")
-        && (text.contains("restored") || text.contains("raises"))
-    {
+    } else if text.contains("Mending Bubble") {
         kicker = "MENDING BUBBLE".into();
         tone = if text.contains("restored") {
             BeatTone::Good

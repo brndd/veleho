@@ -476,6 +476,24 @@ impl Game {
         best.1
     }
 
+    /// Pick a King's Gift target when the AI holds King of Hearts. King's Gift
+    /// keeps the turn, so use it as a free action whenever the expected swap
+    /// is favorable.
+    fn ai_choose_free_gift(&self, pid: usize) -> Option<(usize, usize)> {
+        let king_idx = self.players[pid]
+            .hand
+            .iter()
+            .position(|c| c.court() == Some(CourtCard::KingOfHearts))?;
+        let mut best: Option<(f32, usize)> = None;
+        for t in self.valid_targets(pid, TargetKind::Gift) {
+            let score = self.score_king(pid, t);
+            if score > 0.0 && best.map(|(s, _)| score > s).unwrap_or(true) {
+                best = Some((score, t));
+            }
+        }
+        best.map(|(_, t)| (king_idx, t))
+    }
+
     /// Choose which card to steal. The effect legitimately reveals the
     /// victim's hand to the thief, so this looks at the real hand.
     pub(crate) fn ai_choose_steal(&self, _thief: usize, victim: usize) -> usize {
@@ -608,9 +626,10 @@ impl Game {
 
     // ---- candidate scoring --------------------------------------------------
 
-    /// Pick one 3–7 to Stoke for free this turn: the least valuable card
-    /// that is not currently a piece of any usable pair. Returns None once
-    /// the once-per-turn Stoke has been used or no surplus low card remains.
+    /// Pick one card to Stoke for free this turn: the least valuable
+    /// expendable card, avoiding Cursed Queen and cards needed for a usable
+    /// pair ritual. Returns None once Stoke has been used or nothing is worth
+    /// cycling.
     fn ai_choose_free_stoke(&self, pid: usize) -> Option<usize> {
         if self.players[pid].stoked_this_turn {
             return None;
@@ -618,17 +637,21 @@ impl Game {
         let hand = &self.players[pid].hand;
         let mut best: Option<(f32, usize)> = None;
         for (idx, card) in hand.iter().enumerate() {
-            if !card.is_low_magic() {
+            if card.is_cursed_queen() {
                 continue;
             }
-            let useful_pair_piece = self
-                .pair_colors_with_card(pid, idx)
-                .into_iter()
-                .any(|color| self.pair_color_has_spell(pid, color));
+            let useful_pair_piece = card.is_low_magic()
+                && self
+                    .pair_colors_with_card(pid, idx)
+                    .into_iter()
+                    .any(|color| self.pair_color_has_spell(pid, color));
             if useful_pair_piece {
                 continue;
             }
             let value = keep_value(*card);
+            if !card.is_low_magic() && value > 44.0 {
+                continue;
+            }
             if best.as_ref().map(|(b, _)| value < *b).unwrap_or(true) {
                 best = Some((value, idx));
             }
@@ -671,8 +694,8 @@ impl Game {
         let hand = &self.players[pid].hand;
         let has_cursed_queen = hand.iter().any(|c| c.is_cursed_queen());
         let avg = self.avg_unseen_keep(pid);
-        // Two fresh cards, then bottom the worst: a steady card-advantage play.
-        let mut score = 40.0 + (avg - 44.0).max(-6.0);
+        // Three fresh cards, then bottom the worst: a steady card-advantage play.
+        let mut score = 46.0 + (avg - 44.0).max(-6.0);
         if has_cursed_queen {
             // Reclaim can safely bury Cursed Queen.
             score += 16.0;
@@ -896,9 +919,6 @@ impl Game {
 
     fn score_king(&self, pid: usize, target: usize) -> f32 {
         let hand = &self.players[pid].hand;
-        if hand.len() < 2 {
-            return -999.0;
-        }
         let give_idx = self.ai_choose_gift(pid, target);
         let give_card = hand[give_idx];
         // Giving Cursed Queen away is a liberty; otherwise we lose the card's value.
@@ -923,7 +943,10 @@ impl Game {
             base * (1.0 - p_cursed_queen) - 26.0 * p_cursed_queen
         };
         let _ = known;
-        9.0 + receive_value - give_cost
+        // Drawing a card before the swap makes the gift hand-neutral and gives
+        // the caster a fresh option to give away.
+        let draw_value = 16.0 + (self.avg_unseen_keep(pid) - 44.0) * 0.12;
+        9.0 + draw_value + receive_value - give_cost
     }
 
     fn pair_card_cost(&self, pid: usize, indices: [usize; 2]) -> f32 {
@@ -1013,13 +1036,12 @@ impl Game {
                 s
             }
             RedSpell::MendingBubble => {
-                let heal = mending_bubble_heal(pip_sum).min(p.max_hp - hp).max(0);
-                let mut s = heal as f32 * 8.0;
-                if hp <= 5 && heal > 0 {
+                let heal = mending_bubble_heal(pip_sum);
+                let hp_gain = heal.min(p.max_hp - hp).max(0);
+                let ward_gain = heal - hp_gain;
+                let mut s = hp_gain as f32 * 8.0 + ward_gain as f32 * 5.5;
+                if hp <= 5 && hp_gain > 0 {
                     s += 6.0;
-                }
-                if heal == 0 {
-                    s = 1.0;
                 }
                 s
             }
@@ -1050,10 +1072,18 @@ impl Game {
             self.pass_turn(pid);
             return;
         }
-        // Free Stoke once per turn: cycle one surplus 3–7 before choosing
+        // Free Stoke once per turn: cycle one expendable card before choosing
         // the turn's real play. The turn continues afterwards.
         if let Some(idx) = self.ai_choose_free_stoke(pid) {
             self.play_stoke(pid, idx);
+        }
+        // King's Gift also keeps the turn, so play it as a free action when
+        // its expected swap is favorable.
+        if let Some((idx, target)) = self.ai_choose_free_gift(pid) {
+            self.play_court(pid, idx, Some(target), None);
+            if self.awaiting.is_some() || self.phase != Phase::AiTurn || self.current != pid {
+                return;
+            }
         }
         let hand = self.players[pid].hand.clone();
         let n = hand.len();
@@ -1229,11 +1259,7 @@ impl Game {
                         cands.push((self.score_mercy(pid), AiMove::Mercy(idx)));
                     }
                     CourtCard::KingOfHearts => {
-                        if n >= 2 {
-                            for t in self.valid_targets(pid, TargetKind::Gift) {
-                                cands.push((self.score_king(pid, t), AiMove::Gift(idx, t)));
-                            }
-                        }
+                        // Handled above as a free action.
                     }
                     CourtCard::JackOfDiamonds => {
                         cands.push((self.score_windfall(pid), AiMove::Windfall(idx)));

@@ -662,7 +662,7 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
         }
         8 => {
             ui.screen = Screen::Game;
-            ui.overlay = Some(Overlay::Log { page: 0 });
+            ui.overlay = Some(Overlay::Log);
             ui.game = showcase_board();
         }
         9 => {
@@ -793,14 +793,14 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
         20 => {
             // Clicking the discard pile opens the full discard list.
             ui.screen = Screen::Game;
-            ui.overlay = Some(Overlay::DiscardPile { page: 0 });
+            ui.overlay = Some(Overlay::DiscardPile);
             ui.game = discard_fixture();
         }
         21 => {
             // Two CPU rivals exchange a King's Gift in secret: the chronicle
             // only says that cards were exchanged.
             ui.screen = Screen::Game;
-            ui.overlay = Some(Overlay::Log { page: 0 });
+            ui.overlay = Some(Overlay::Log);
             ui.game = secret_exchange_fixture();
         }
         22 => {

@@ -128,11 +128,11 @@ impl PairSpell {
     /// Compact one-line pip-independent caption for the three-spell list.
     pub fn short_hint(self) -> &'static str {
         match self {
-            PairSpell::Black(BlackSpell::CursedFireball) => "2–4 DMG · 1 SELF",
+            PairSpell::Black(BlackSpell::CursedFireball) => "1–3 DMG · 1 SELF",
             PairSpell::Black(BlackSpell::LesserEvil) => "SELF 1–3 · STRIP + 2",
             PairSpell::Black(BlackSpell::RoguesHeist) => "SELF 1–3 · STEAL",
             PairSpell::Red(RedSpell::FireShield) => "REFLECT +0–2",
-            PairSpell::Red(RedSpell::MendingBubble) => "HEAL 3–5",
+            PairSpell::Red(RedSpell::MendingBubble) => "HEAL 3–5 · WARD",
             PairSpell::Red(RedSpell::CourtWard) => "WARD 0–2 · SHIELD",
         }
     }
@@ -195,8 +195,9 @@ impl PairMode {
 pub enum Overlay {
     Rules { page: usize, from: RulesFrom },
     GameMenu,
-    Log { page: usize },
-    DiscardPile { page: usize },
+    Log,
+    DiscardPile,
+    OpponentHand { pid: usize },
     JokerSpells { idx: usize },
     Guess { source: PlaySource, target: usize },
 }
@@ -216,15 +217,12 @@ pub enum Action {
     ToggleSound,
     OpenLog,
     OpenDiscard,
+    OpenOpponentHand(usize),
     CloseOverlay,
-    LogNewer,
-    LogOlder,
-    DiscardNewer,
-    DiscardOlder,
     // Hand & turn
     HandCard(usize),
     CancelSelection,
-    PlayStoke(usize),
+    BeginStoke,
     PlayEight(usize),
     PlayNine(usize),
     PlayTen(usize),
@@ -324,6 +322,8 @@ pub struct UiState {
     pub pair_mode: Option<PairMode>,
     pub plan: Option<TargetPlan>,
     pub bottom_selected: Vec<usize>,
+    /// True while the human is choosing a card to Stoke this turn.
+    pub stoking: bool,
     pub dirty: bool,
     pub ai_timer: f32,
     pub ai_pending_serial: Option<u32>,
@@ -363,6 +363,7 @@ impl Default for UiState {
             pair_mode: None,
             plan: None,
             bottom_selected: Vec::new(),
+            stoking: false,
             dirty: true,
             ai_timer: 1.0,
             ai_pending_serial: None,
@@ -463,6 +464,7 @@ impl UiState {
         self.selected_card = None;
         self.pair_mode = None;
         self.plan = None;
+        self.stoking = false;
     }
 
     /// The game state the board should paint: the AI replay snapshot while a
@@ -540,6 +542,28 @@ pub struct HoverStyle {
     pub hover_bg: Color,
     pub normal_border: Color,
     pub hover_border: Color,
+}
+
+/// Attach to a card node to show its effect in the hover tooltip.
+#[derive(Component, Clone, Copy)]
+pub struct CardTooltip {
+    pub card: Card,
+}
+
+#[derive(Component)]
+struct TooltipLayer;
+
+#[derive(Component)]
+pub(crate) struct TooltipRoot;
+
+#[derive(Component)]
+pub(crate) struct TooltipPart(TooltipPartKind);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TooltipPartKind {
+    Title,
+    Tagline,
+    Body,
 }
 
 /// Smooth hover preview for a small card in a rival's hand: while hovered it
@@ -999,15 +1023,11 @@ pub fn card_tagline(card: Card) -> String {
         Rank::Ace => format!("Strength {} · 2 fire damage", s),
         Rank::Two => format!("Strength {} · Hidden-wager duel", s),
         Rank::Three | Rank::Four | Rank::Five | Rank::Six | Rank::Seven => {
-            if card.is_black() {
-                format!("Strength {} · Stoke or black pair", s)
-            } else {
-                format!("Strength {} · Stoke or red pair", s)
-            }
+            format!("Strength {} · Invoke pair magic", s)
         }
         Rank::Eight => format!("Strength {} · Gain 3 Ward", s),
         Rank::Nine => format!("Strength {} · Hits every rival", s),
-        Rank::Ten => format!("Strength {} · Draw 2, bottom 1", s),
+        Rank::Ten => format!("Strength {} · Draw 3, bottom 1", s),
         Rank::Joker => format!("Strength {} · Copies a basic spell", s),
         _ => format!("Strength {}", s),
     }
@@ -1022,26 +1042,25 @@ pub fn card_description(card: Card) -> &'static str {
         Rank::Two => "Challenge a rival to a duel: each secretly wagers a card. Higher strength wins; the loser discards their wager and takes 2 fire damage.",
         Rank::Three | Rank::Four | Rank::Five | Rank::Six | Rank::Seven => {
             if card.is_black() {
-                "Stoke once per turn: discard it and draw a replacement without ending your turn. Or pair with any black non-face card (A through 10) or a Joker for Black Magic: high pips power Cursed Fireball, low pips cut self-cost."
+                "Invoke pair magic: pair with any black non-face card (A through 10) or a Joker for Black Magic. High pips power Cursed Fireball, low pips cut self-cost."
             } else {
-                "Stoke once per turn: discard it and draw a replacement without ending your turn. Or pair with any red non-face card (A through 10) or a Joker for Protection Magic: higher pips strengthen Fire Shield, Mending Bubble and Court Ward."
+                "Invoke pair magic: pair with any red non-face card (A through 10) or a Joker for Protection Magic. Higher pips strengthen Fire Shield, Mending Bubble and Court Ward."
             }
         }
         Rank::Eight => "Gain 3 Ward. Ward absorbs any damage, 1 for 1, from any source — including self-damage costs — until spent.",
         Rank::Nine => "Deal 1 fire damage to every rival — or 2 if only one rival remains. Court Ward cannot stop it; Ward absorbs it.",
-        Rank::Ten => "Draw 2 cards, then put 1 card from your hand on the bottom of the deck.",
-        Rank::Joker => "Play as a basic spell: Stoke (free once per turn, keeps your turn), Duel, Octet Ward, Ninth Wave, Reclaim or Fireball. Or stand in as a 3-pip partner for any 3–7. Strength 14.",
+        Rank::Ten => "Draw 3 cards, then put 1 card from your hand on the bottom of the deck.",
+        Rank::Joker => "Play as a basic spell: Duel, Octet Ward, Ninth Wave, Reclaim or Fireball. Or stand in as a 3-pip partner for any 3–7. Strength 14.",
         _ => "",
     }
 }
 
 pub fn copy_blurb(copy: CopySpell) -> &'static str {
     match copy {
-        CopySpell::Stoke => "Discard the Joker and draw 1 card without ending your turn. Once per turn.",
         CopySpell::Two => "Challenge a rival to a hidden-wager duel: loser discards their wager and takes 2 fire damage.",
         CopySpell::Eight => "Gain 3 Ward (absorbs any damage, 1 for 1).",
         CopySpell::Nine => "Deal 1 fire damage to every rival — or 2 if only one rival remains.",
-        CopySpell::Ten => "Draw 2 cards, then put 1 card from your hand on the bottom of the deck.",
+        CopySpell::Ten => "Draw 3 cards, then put 1 card from your hand on the bottom of the deck.",
         CopySpell::Ace => "Deal 2 fire damage to any rival.",
     }
 }
@@ -1125,6 +1144,9 @@ pub fn setup(
         portraits,
     };
     let board_img = art.board.clone();
+    let tooltip_title_font = fonts.heading_bold.clone();
+    let tooltip_tagline_font = fonts.body_italic.clone();
+    let tooltip_body_font = fonts.body_semibold.clone();
     commands.insert_resource(fonts);
     commands.insert_resource(art);
     commands.insert_resource(Sfx::load(&asset_server));
@@ -1194,6 +1216,98 @@ pub fn setup(
                     },
                     Pickable::IGNORE,
                 ));
+                board
+                    .spawn((
+                        TooltipLayer,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(0.0),
+                            top: Val::Px(0.0),
+                            width: Val::Percent(100.0),
+                            height: Val::Percent(100.0),
+                            ..default()
+                        },
+                        GlobalZIndex(1000),
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|layer| {
+                        layer
+                            .spawn((
+                                TooltipRoot,
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Px(0.0),
+                                    top: Val::Px(0.0),
+                                    width: Val::Px(340.0),
+                                    flex_direction: FlexDirection::Column,
+                                    row_gap: Val::Px(4.0),
+                                    padding: UiRect::px(12.0, 12.0, 10.0, 10.0),
+                                    border: UiRect::all(Val::Px(1.5)),
+                                    border_radius: BorderRadius::all(Val::Px(10.0)),
+                                    overflow: Overflow::clip(),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgba_u8(8, 14, 24, 250)),
+                                BorderColor::all(Color::srgba_u8(188, 146, 74, 225)),
+                                Visibility::Hidden,
+                                GlobalZIndex(1001),
+                                Pickable::IGNORE,
+                            ))
+                            .with_children(|tip| {
+                                tip.spawn((
+                                    TooltipPart(TooltipPartKind::Title),
+                                    Text::new(""),
+                                    TextFont {
+                                        font: tooltip_title_font.into(),
+                                        font_size: FontSize::Px(readable_size(11.8)),
+                                        ..default()
+                                    },
+                                    TextColor(GOLD_BRIGHT),
+                                    TextLayout::justify(Justify::Left),
+                                    Node {
+                                        width: Val::Percent(100.0),
+                                        flex_shrink: 0.0,
+                                        ..default()
+                                    },
+                                    Pickable::IGNORE,
+                                ));
+                                tip.spawn((
+                                    TooltipPart(TooltipPartKind::Tagline),
+                                    Text::new(""),
+                                    TextFont {
+                                        font: tooltip_tagline_font.into(),
+                                        font_size: FontSize::Px(readable_size(9.8)),
+                                        ..default()
+                                    },
+                                    TextColor(CYAN),
+                                    TextLayout::justify(Justify::Left),
+                                    Node {
+                                        width: Val::Percent(100.0),
+                                        flex_shrink: 0.0,
+                                        ..default()
+                                    },
+                                    Pickable::IGNORE,
+                                ));
+                                tip.spawn((
+                                    TooltipPart(TooltipPartKind::Body),
+                                    Text::new(""),
+                                    TextFont {
+                                        font: tooltip_body_font.into(),
+                                        font_size: FontSize::Px(readable_size(11.2)),
+                                        ..default()
+                                    },
+                                    TextColor(BONE),
+                                    TextLayout::justify(Justify::Left),
+                                    Node {
+                                        width: Val::Percent(100.0),
+                                        min_width: Val::Px(0.0),
+                                        flex_shrink: 0.0,
+                                        ..default()
+                                    },
+                                    Pickable::IGNORE,
+                                ));
+                            });
+                    });
             });
         });
 }
@@ -1230,6 +1344,78 @@ pub fn hover_buttons(
         let active = hovered.get();
         bg.0 = if active { style.hover_bg } else { style.normal_bg };
         border.set_all(if active { style.hover_border } else { style.normal_border });
+    }
+}
+
+/// Shows a tooltip with the hovered card's effect next to the cursor.
+#[allow(clippy::type_complexity)]
+pub(crate) fn update_card_tooltip(
+    windows: Query<&Window, With<PrimaryWindow>>,
+    layout: Res<LayoutMetrics>,
+    scale: Res<UiScale>,
+    hovered: Query<(&Hovered, &CardTooltip)>,
+    mut root_q: Query<(&mut Node, &mut Visibility), With<TooltipRoot>>,
+    mut parts_q: Query<(&TooltipPart, &mut Text)>,
+) {
+    let Ok((mut root, mut visibility)) = root_q.single_mut() else {
+        return;
+    };
+    let Some(card) = hovered
+        .iter()
+        .find_map(|(hovered, tooltip)| hovered.get().then_some(tooltip.card))
+    else {
+        *visibility = Visibility::Hidden;
+        return;
+    };
+    let Ok(window) = windows.single() else {
+        *visibility = Visibility::Hidden;
+        return;
+    };
+    let Some(cursor) = window.cursor_position() else {
+        *visibility = Visibility::Hidden;
+        return;
+    };
+
+    for (part, mut text) in &mut parts_q {
+        let value = match part.0 {
+            TooltipPartKind::Title => card.name(),
+            TooltipPartKind::Tagline => card_tagline(card),
+            TooltipPartKind::Body => card_description(card).to_string(),
+        };
+        if **text != value {
+            **text = value;
+        }
+    }
+
+    let width = (layout.board_w - 24.0).clamp(220.0, 360.0);
+    let width_val = Val::Px(width);
+    if root.width != width_val {
+        root.width = width_val;
+    }
+    let cursor_ui = cursor / scale.0.max(0.01);
+    let offset = 16.0;
+    let margin = 8.0;
+    let mut x = cursor_ui.x + offset;
+    if x + width > layout.board_w - margin {
+        x = cursor_ui.x - offset - width;
+    }
+    x = x.clamp(margin, (layout.board_w - width - margin).max(margin));
+    let estimated_h = 230.0_f32.min((layout.board_h - margin * 2.0).max(0.0));
+    let mut y = cursor_ui.y + offset;
+    if y + estimated_h > layout.board_h - margin {
+        y = cursor_ui.y - offset - estimated_h;
+    }
+    y = y.clamp(margin, (layout.board_h - estimated_h - margin).max(margin));
+    let left = Val::Px(x);
+    let top = Val::Px(y);
+    if root.left != left {
+        root.left = left;
+    }
+    if root.top != top {
+        root.top = top;
+    }
+    if *visibility != Visibility::Inherited {
+        *visibility = Visibility::Inherited;
     }
 }
 
@@ -1345,6 +1531,7 @@ pub fn compute_target_view(ui: &UiState) -> TargetView {
     if game.phase == Phase::GameOver
         || game.awaiting.is_some()
         || ui.overlay.is_some()
+        || ui.stoking
         || game.current != HUMAN
         || game.phase != Phase::HumanTurn
     {
@@ -1398,6 +1585,7 @@ fn after_engine(ui: &mut UiState) {
     ui.pair_mode = None;
     ui.plan = None;
     ui.bottom_selected.clear();
+    ui.stoking = false;
     ui.overlay = None;
     ui.ai_pending_serial = None;
     ui.dirty = true;
@@ -1446,10 +1634,7 @@ fn action_allowed_while_presenting(action: &Action) -> bool {
             | Action::CloseRules
             | Action::OpenLog
             | Action::OpenDiscard
-            | Action::LogNewer
-            | Action::LogOlder
-            | Action::DiscardNewer
-            | Action::DiscardOlder
+            | Action::OpenOpponentHand(_)
             | Action::CloseOverlay
             | Action::ToggleSound
             | Action::Restart
@@ -1528,10 +1713,7 @@ pub(crate) fn dispatch_action(ui: &mut UiState, action: Action) {
             | Action::CloseRules
             | Action::OpenLog
             | Action::OpenDiscard
-            | Action::LogNewer
-            | Action::LogOlder
-            | Action::DiscardNewer
-            | Action::DiscardOlder => SfxCue::Page,
+            | Action::OpenOpponentHand(_) => SfxCue::Page,
             Action::Guess(_) => SfxCue::Guess,
             Action::ChooseJokerCopy(_) | Action::OpenJokerChooser(_) => SfxCue::Joker,
             Action::ChoosePairSpell(_) | Action::FinalizePairSpell => SfxCue::Spell,
@@ -1599,54 +1781,30 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
         }
         Action::OpenLog => {
             if ui.screen == Screen::Game {
-                ui.overlay = Some(Overlay::Log { page: 0 });
+                ui.overlay = Some(Overlay::Log);
                 ui.dirty = true;
             }
         }
         Action::OpenDiscard => {
             if ui.screen == Screen::Game && ui.overlay.is_none() {
-                ui.overlay = Some(Overlay::DiscardPile { page: 0 });
+                ui.overlay = Some(Overlay::DiscardPile);
                 ui.dirty = true;
             }
         }
-        Action::DiscardNewer => {
-            if let Some(Overlay::DiscardPile { page }) = ui.overlay.clone() {
-                ui.overlay = Some(Overlay::DiscardPile {
-                    page: page.saturating_sub(1),
-                });
-                ui.dirty = true;
-            }
-        }
-        Action::DiscardOlder => {
-            if let Some(Overlay::DiscardPile { page }) = ui.overlay.clone() {
-                let total = ui.view().discard.len();
-                let per = overlays::DISCARD_PER_PAGE;
-                let max_page = (total.saturating_sub(1)) / per;
-                let next = (page + 1).min(max_page);
-                ui.overlay = Some(Overlay::DiscardPile { page: next });
+        Action::OpenOpponentHand(pid) => {
+            if ui.screen == Screen::Game
+                && ui.overlay.is_none()
+                && pid != HUMAN
+                && pid < ui.view().players.len()
+                && ui.view().players[pid].alive
+            {
+                ui.overlay = Some(Overlay::OpponentHand { pid });
                 ui.dirty = true;
             }
         }
         Action::CloseOverlay => {
             ui.overlay = None;
             ui.dirty = true;
-        }
-        Action::LogNewer => {
-            if let Some(Overlay::Log { page }) = ui.overlay.clone() {
-                ui.overlay = Some(Overlay::Log {
-                    page: page.saturating_sub(1),
-                });
-                ui.dirty = true;
-            }
-        }
-        Action::LogOlder => {
-            if let Some(Overlay::Log { page }) = ui.overlay.clone() {
-                let total = ui.game.log.len();
-                let max_page = (total.saturating_sub(1)) / overlays::LOG_PER_PAGE;
-                let next = (page + 1).min(max_page);
-                ui.overlay = Some(Overlay::Log { page: next });
-                ui.dirty = true;
-            }
         }
         Action::HandCard(idx) => {
             if let Some(Await::Bottom { count }) = ui.game.awaiting.clone() {
@@ -1656,6 +1814,27 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
                     ui.bottom_selected.push(idx);
                 }
                 ui.dirty = true;
+                return;
+            }
+            if ui.stoking {
+                if ui.screen == Screen::Game
+                    && ui.overlay.is_none()
+                    && ui.plan.is_none()
+                    && ui.game.awaiting.is_none()
+                    && ui.game.phase == Phase::HumanTurn
+                    && ui.game.current == HUMAN
+                    && !ui.game.players[HUMAN].stoked_this_turn
+                    && ui
+                        .game
+                        .players[HUMAN]
+                        .hand
+                        .get(idx)
+                        .map(|c| !c.is_cursed_queen())
+                        .unwrap_or(false)
+                {
+                    ui.game.play_stoke(HUMAN, idx);
+                    after_engine(ui);
+                }
                 return;
             }
             if ui.screen != Screen::Game
@@ -1705,16 +1884,21 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
             }
             ui.dirty = true;
         }
-        Action::PlayStoke(idx) => {
-            if selected_ready(ui, idx)
-                && ui.game.players[HUMAN]
-                    .hand
-                    .get(idx)
-                    .map(|c| c.is_low_magic())
-                    .unwrap_or(false)
+        Action::BeginStoke => {
+            let player = &ui.game.players[HUMAN];
+            if ui.screen == Screen::Game
+                && ui.overlay.is_none()
+                && ui.plan.is_none()
+                && ui.game.awaiting.is_none()
+                && ui.game.phase == Phase::HumanTurn
+                && ui.game.current == HUMAN
+                && player.alive
+                && !player.stoked_this_turn
+                && player.hand.iter().any(|c| !c.is_cursed_queen())
             {
-                ui.game.play_stoke(HUMAN, idx);
-                after_engine(ui);
+                ui.clear_selection();
+                ui.stoking = true;
+                ui.dirty = true;
             }
         }
         Action::PlayEight(idx) => {
@@ -1970,7 +2154,6 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
                 let hand = &ui.game.players[HUMAN].hand;
                 if hand.get(idx).map(|c| c.is_joker()).unwrap_or(false) {
                     let blocked = match copy {
-                        CopySpell::Stoke => ui.game.players[HUMAN].stoked_this_turn,
                         CopySpell::Two => {
                             hand.len() < 2
                                 || ui.game.valid_targets(HUMAN, TargetKind::Duel).is_empty()
@@ -2122,7 +2305,10 @@ pub fn handle_escape(keys: Res<ButtonInput<KeyCode>>, mut ui: ResMut<UiState>) {
             ui.pending_sounds.push((SfxCue::Page, 0.0));
             ui.dirty = true;
         }
-        Some(Overlay::GameMenu) | Some(Overlay::Log { .. }) | Some(Overlay::DiscardPile { .. }) => {
+        Some(Overlay::GameMenu)
+        | Some(Overlay::Log)
+        | Some(Overlay::DiscardPile)
+        | Some(Overlay::OpponentHand { .. }) => {
             ui.overlay = None;
             ui.pending_sounds.push((SfxCue::Page, 0.0));
             ui.dirty = true;
@@ -2132,7 +2318,11 @@ pub fn handle_escape(keys: Res<ButtonInput<KeyCode>>, mut ui: ResMut<UiState>) {
             ui.dirty = true;
         }
         None => {
-            if ui.plan.is_some() || ui.selected_card.is_some() || ui.pair_mode.is_some() {
+            if ui.plan.is_some()
+                || ui.selected_card.is_some()
+                || ui.pair_mode.is_some()
+                || ui.stoking
+            {
                 ui.clear_selection();
                 ui.dirty = true;
             } else if (ui.game.awaiting.is_none() || ui.is_presenting())
@@ -3003,11 +3193,10 @@ fn spawn_opponent_panel(
         min_width: Val::Px(0.0),
         height: Val::Percent(100.0),
         position_type: PositionType::Relative,
-        flex_direction: if portrait_mode { FlexDirection::Column } else { FlexDirection::Row },
-        align_items: AlignItems::Center,
-        justify_content: if portrait_mode { JustifyContent::SpaceBetween } else { JustifyContent::FlexStart },
-        column_gap: Val::Px(if compact { 6.0 } else { 9.0 }),
-        row_gap: Val::Px(4.0),
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Stretch,
+        justify_content: JustifyContent::Center,
+        row_gap: Val::Px(if compact { 2.0 } else { 3.0 }),
         padding: UiRect::px(
             if compact || portrait_mode { 6.0 } else { 9.0 },
             if compact || portrait_mode { 6.0 } else { 9.0 },
@@ -3174,211 +3363,415 @@ fn spawn_opponent_panel(
                     .with_children(|hp| {
                         spawn_hp_bar(hp, f, pid, ui.hp_display[pid], player.max_hp, hp_w);
                     });
-                    if !portrait_mode {
-                        mid.spawn(Node {
-                            flex_direction: FlexDirection::Row,
-                            flex_wrap: FlexWrap::Wrap,
-                            align_items: AlignItems::Center,
-                            max_height: Val::Px(if compact { 20.0 } else { 32.0 }),
-                            overflow: Overflow::clip(),
-                            ..default()
-                        })
-                        .with_children(|chips| {
-                            spawn_chips(
-                                chips,
-                                player,
-                                game.hex_target() == Some(pid),
-                                true,
-                                &f.sans_bold,
-                            );
-                        });
-                    }
                 });
         };
+
+        let known = game.human_notes.get(&pid).cloned().unwrap_or_default();
+        let hand_len = player.hand.len();
 
         if portrait_mode {
             panel
                 .spawn(Node {
                     width: Val::Percent(100.0),
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::Center,
-                    column_gap: Val::Px(5.0),
-                    ..default()
-                })
-                .with_children(render_identity);
-        } else {
-            render_identity(panel);
-        }
-
-        // Hand: face-up SEEN cards first, then a compact hidden-backs stack (or individual backs when roomy).
-        if alive {
-            let known = game.human_notes.get(&pid).cloned().unwrap_or_default();
-            let hand_len = player.hand.len();
-            let max_seen = if compact || portrait_mode { 2 } else { 3 };
-            let shown_seen = known.len().min(hand_len).min(max_seen);
-            let backs = hand_len.saturating_sub(shown_seen);
-            let collapse_backs = compact || portrait_mode || backs > 3 || layout.opp_w < 360.0;
-
-            panel
-                .spawn(Node {
-                    flex_shrink: 0.0,
-                    flex_direction: if portrait_mode { FlexDirection::Row } else { FlexDirection::Column },
-                    align_items: if portrait_mode { AlignItems::Center } else { AlignItems::FlexEnd },
-                    justify_content: JustifyContent::Center,
-                    column_gap: Val::Px(5.0),
-                    row_gap: Val::Px(2.0),
-                    ..default()
-                })
-                .with_children(|col| {
-                    col.spawn((
-                        Node {
-                            flex_direction: FlexDirection::Row,
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(3.0),
-                            ..default()
-                        },
-                        ZIndex(1),
-                    ))
-                    .with_children(|row| {
-                        for card in known.iter().take(shown_seen) {
-                            row.spawn((
-                                Node {
-                                    width: Val::Px(mini_w),
-                                    height: Val::Px(mini_h),
-                                    flex_shrink: 0.0,
-                                    border: UiRect::all(Val::Px(2.0)),
-                                    overflow: Overflow::clip(),
-                                    border_radius: BorderRadius::all(Val::Px(5.0)),
-                                    ..default()
-                                },
-                                BorderColor::all(CYAN),
-                                BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
-                                ImageNode {
-                                    image: art.cards[card.id as usize].clone(),
-                                    image_mode: NodeImageMode::Stretch,
-                                    ..default()
-                                },
-                                Hovered::default(),
-                                HoverZoom {
-                                    amount: 0.0,
-                                    zoom: 3.0,
-                                    lift: 0.0,
-                                    hover_z: 50,
-                                    rest_z: 1,
-                                },
-                                UiTransform::IDENTITY,
-                                ZIndex(1),
-                            ));
-                        }
-                        if backs > 0 {
-                            if collapse_backs {
-                                // Single stacked card-back badge with count.
-                                row.spawn((
-                                    Node {
-                                        width: Val::Px(mini_w),
-                                        height: Val::Px(mini_h),
-                                        flex_shrink: 0.0,
-                                        align_items: AlignItems::Center,
-                                        justify_content: JustifyContent::Center,
-                                        border: UiRect::all(Val::Px(1.5)),
-                                        overflow: Overflow::clip(),
-                                        border_radius: BorderRadius::all(Val::Px(5.0)),
-                                        ..default()
-                                    },
-                                    BorderColor::all(Color::srgba_u8(170, 134, 76, 210)),
-                                    BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
-                                    ImageNode {
-                                        image: art.card_back.clone(),
-                                        color: Color::srgba(0.62, 0.64, 0.72, 1.0),
-                                        image_mode: NodeImageMode::Stretch,
-                                        ..default()
-                                    },
-                                ))
-                                .with_children(|stack| {
-                                    stack
-                                        .spawn((
-                                            Node {
-                                                padding: UiRect::px(4.0, 4.0, 1.0, 1.0),
-                                                border_radius: BorderRadius::all(Val::Px(5.0)),
-                                                border: UiRect::all(Val::Px(1.0)),
-                                                ..default()
-                                            },
-                                            BackgroundColor(Color::srgba_u8(8, 14, 24, 232)),
-                                            BorderColor::all(GOLD),
-                                        ))
-                                        .with_children(|b| {
-                                            label(b, format!("×{backs}"), &f.sans_bold, 10.5, GOLD_BRIGHT);
-                                        });
-                                });
-                            } else {
-                                for _ in 0..backs {
-                                    row.spawn((
-                                        Node {
-                                            width: Val::Px(mini_w),
-                                            height: Val::Px(mini_h),
-                                            flex_shrink: 0.0,
-                                            border: UiRect::all(Val::Px(1.2)),
-                                            overflow: Overflow::clip(),
-                                            border_radius: BorderRadius::all(Val::Px(5.0)),
-                                            ..default()
-                                        },
-                                        BorderColor::all(Color::srgba_u8(150, 116, 64, 170)),
-                                        BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
-                                        ImageNode {
-                                            image: art.card_back.clone(),
-                                            image_mode: NodeImageMode::Stretch,
-                                            ..default()
-                                        },
-                                    ));
-                                }
-                            }
-                        }
-                        if hand_len == 0 {
-                            label(row, "—", &f.sans_bold, 13.0, MUTED_DIM);
-                        }
-                    });
-                    let info = if hand_len == 0 {
-                        "EMPTY".to_string()
-                    } else if known.len() > 0 {
-                        format!("{} · {} SEEN", hand_len, known.len().min(hand_len))
-                    } else {
-                        format!("{} CARDS", hand_len)
-                    };
-                    label(
-                        col,
-                        info,
-                        &f.heading_bold,
-                        8.8,
-                        if !known.is_empty() { CYAN } else { MUTED },
-                    );
-                });
-        } else {
-            panel
-                .spawn(Node {
-                    flex_shrink: 0.0,
-                    padding: UiRect::px(6.0, 6.0, 2.0, 2.0),
+                    flex_grow: 1.0,
+                    min_height: Val::Px(0.0),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center,
+                    row_gap: Val::Px(3.0),
                     ..default()
                 })
-                .with_children(|slot| {
-                    label(slot, "OUT", &f.heading_bold, if compact || portrait_mode { 11.5 } else { 13.0 }, Color::srgba_u8(190, 130, 118, 210));
-                    if !compact && !portrait_mode {
-                        if let Some(why) = &player.eliminated_reason {
-                            label_w(
-                                slot,
-                                truncate_chars(why, 32),
-                                &f.sans,
-                                9.5,
-                                Color::srgba_u8(160, 140, 124, 200),
-                                130.0,
-                                Justify::Center,
-                            );
-                        }
+                .with_children(|body| {
+                    body.spawn(Node {
+                        width: Val::Percent(100.0),
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(5.0),
+                        ..default()
+                    })
+                    .with_children(render_identity);
+                    if alive {
+                        spawn_opponent_hand(
+                            &mut *body,
+                            f,
+                            art,
+                            pid,
+                            &known,
+                            hand_len,
+                            mini_w,
+                            mini_h,
+                            layout,
+                            !clickable,
+                        );
+                    } else {
+                        spawn_out_slot(&mut *body, f, player, compact, portrait_mode);
                     }
                 });
+        } else {
+            panel
+                .spawn(Node {
+                    width: Val::Percent(100.0),
+                    flex_grow: 1.0,
+                    min_height: Val::Px(0.0),
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(if compact { 6.0 } else { 9.0 }),
+                    ..default()
+                })
+                .with_children(|body| {
+                    body.spawn(Node {
+                        flex_grow: 1.0,
+                        min_width: Val::Px(0.0),
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(if compact { 6.0 } else { 9.0 }),
+                        ..default()
+                    })
+                    .with_children(render_identity);
+                    if alive {
+                        spawn_opponent_hand(
+                            &mut *body,
+                            f,
+                            art,
+                            pid,
+                            &known,
+                            hand_len,
+                            mini_w,
+                            mini_h,
+                            layout,
+                            !clickable,
+                        );
+                    } else {
+                        spawn_out_slot(&mut *body, f, player, compact, portrait_mode);
+                    }
+                });
+            if alive {
+                spawn_opponent_conditions(panel, f, player, game.hex_target() == Some(pid), compact);
+            }
         }
+    });
+}
+
+fn spawn_out_slot(
+    p: &mut ChildSpawnerCommands,
+    f: &Fonts,
+    player: &Player,
+    compact: bool,
+    portrait_mode: bool,
+) {
+    p.spawn(Node {
+        flex_shrink: 0.0,
+        padding: UiRect::px(6.0, 6.0, 2.0, 2.0),
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        ..default()
+    })
+    .with_children(|slot| {
+        label(slot, "OUT", &f.heading_bold, if compact || portrait_mode { 11.5 } else { 13.0 }, Color::srgba_u8(190, 130, 118, 210));
+        if !compact && !portrait_mode {
+            if let Some(why) = &player.eliminated_reason {
+                label_w(
+                    slot,
+                    truncate_chars(why, 32),
+                    &f.sans,
+                    9.5,
+                    Color::srgba_u8(160, 140, 124, 200),
+                    130.0,
+                    Justify::Center,
+                );
+            }
+        }
+    });
+}
+
+fn spawn_opponent_conditions(
+    p: &mut ChildSpawnerCommands,
+    f: &Fonts,
+    player: &Player,
+    hexed: bool,
+    compact: bool,
+) {
+    let chips = status_chips(player, hexed);
+    if chips.is_empty() {
+        return;
+    }
+    let row_h = if compact { 19.0 } else { 22.0 };
+    p.spawn(Node {
+        width: Val::Percent(100.0),
+        height: Val::Px(row_h),
+        flex_shrink: 0.0,
+        flex_direction: FlexDirection::Row,
+        flex_wrap: FlexWrap::Wrap,
+        align_items: AlignItems::Center,
+        align_content: AlignContent::Center,
+        column_gap: Val::Px(3.0),
+        row_gap: Val::Px(2.0),
+        overflow: Overflow::clip(),
+        ..default()
+    })
+    .with_children(|row| {
+        for (name, bg, fg) in chips {
+            let short = if name == "HEXED · +1 DMG" {
+                "HEXED +1".to_string()
+            } else if name == "FIRE SHIELD" {
+                "SHIELD".to_string()
+            } else if let Some(rest) = name.strip_prefix("FIRE SHIELD ") {
+                format!("SHIELD {rest}")
+            } else {
+                name
+            };
+            row.spawn((
+                Node {
+                    height: Val::Px(row_h - 1.0),
+                    flex_shrink: 0.0,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    padding: UiRect::px(4.0, 4.0, 0.0, 0.0),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(5.0)),
+                    ..default()
+                },
+                BackgroundColor(bg),
+                BorderColor::all(Color::srgba_u8(255, 255, 255, 50)),
+            ))
+            .with_children(|c| {
+                label(c, &short, &f.sans_bold, if compact { 8.5 } else { 9.0 }, fg);
+            });
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_opponent_hand(
+    p: &mut ChildSpawnerCommands,
+    f: &Fonts,
+    art: &Art,
+    pid: usize,
+    known: &[Card],
+    hand_len: usize,
+    mini_w: f32,
+    mini_h: f32,
+    layout: &LayoutMetrics,
+    pile_clickable: bool,
+) {
+    let compact = layout.is_compact();
+    let portrait_mode = layout.is_portrait();
+    let seen_count = known.len().min(hand_len);
+    let unseen = hand_len.saturating_sub(seen_count);
+    let gap = 3.0;
+    let panel_inner_w =
+        (layout.opp_w - if compact || portrait_mode { 12.0 } else { 18.0 } - 4.0).max(120.0);
+    let hand_avail = if portrait_mode {
+        (panel_inner_w - 70.0).max(mini_w * 2.0)
+    } else {
+        let left_min = if compact { 44.0 + 6.0 + 72.0 } else { 58.0 + 9.0 + 88.0 };
+        (panel_inner_w - left_min - if compact { 6.0 } else { 9.0 }).max(mini_w * 2.0)
+    };
+    let max_slots = ((hand_avail + gap) / (mini_w + gap)).floor().max(1.0) as usize;
+    let collapse_backs = compact || portrait_mode || hand_len > 4 || layout.opp_w < 360.0;
+    let needs_more_tile = unseen > 0 || seen_count > 3;
+    let max_known = if collapse_backs && needs_more_tile {
+        max_slots.saturating_sub(1).min(3)
+    } else {
+        max_slots.min(3)
+    };
+    let shown_seen = seen_count.min(max_known);
+    let hidden_known = seen_count.saturating_sub(shown_seen);
+
+    p.spawn(Node {
+        flex_shrink: 0.0,
+        flex_direction: if portrait_mode { FlexDirection::Row } else { FlexDirection::Column },
+        align_items: if portrait_mode { AlignItems::Center } else { AlignItems::FlexEnd },
+        justify_content: JustifyContent::Center,
+        column_gap: Val::Px(5.0),
+        row_gap: Val::Px(2.0),
+        ..default()
+    })
+    .with_children(|col| {
+        col.spawn((
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(gap),
+                ..default()
+            },
+            ZIndex(1),
+        ))
+        .with_children(|row| {
+            for card in known.iter().take(shown_seen) {
+                row.spawn((
+                    Node {
+                        width: Val::Px(mini_w),
+                        height: Val::Px(mini_h),
+                        flex_shrink: 0.0,
+                        border: UiRect::all(Val::Px(2.0)),
+                        overflow: Overflow::clip(),
+                        border_radius: BorderRadius::all(Val::Px(5.0)),
+                        ..default()
+                    },
+                    BorderColor::all(CYAN),
+                    BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
+                    ImageNode {
+                        image: art.cards[card.id as usize].clone(),
+                        image_mode: NodeImageMode::Stretch,
+                        ..default()
+                    },
+                    Hovered::default(),
+                    HoverZoom {
+                        amount: 0.0,
+                        zoom: 3.0,
+                        lift: 0.0,
+                        hover_z: 50,
+                        rest_z: 1,
+                    },
+                    UiTransform::IDENTITY,
+                    ZIndex(1),
+                ));
+            }
+            if unseen > 0 {
+                if collapse_backs {
+                    spawn_hand_pile(
+                        row,
+                        f,
+                        art,
+                        pid,
+                        format!("×{unseen}"),
+                        mini_w,
+                        mini_h,
+                        false,
+                        pile_clickable,
+                    );
+                } else {
+                    for _ in 0..unseen {
+                        row.spawn((
+                            Node {
+                                width: Val::Px(mini_w),
+                                height: Val::Px(mini_h),
+                                flex_shrink: 0.0,
+                                border: UiRect::all(Val::Px(1.2)),
+                                overflow: Overflow::clip(),
+                                border_radius: BorderRadius::all(Val::Px(5.0)),
+                                ..default()
+                            },
+                            BorderColor::all(Color::srgba_u8(150, 116, 64, 170)),
+                            BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
+                            ImageNode {
+                                image: art.card_back.clone(),
+                                image_mode: NodeImageMode::Stretch,
+                                ..default()
+                            },
+                        ));
+                    }
+                }
+            } else if hidden_known > 0 {
+                spawn_hand_pile(
+                    row,
+                    f,
+                    art,
+                    pid,
+                    format!("+{hidden_known}"),
+                    mini_w,
+                    mini_h,
+                    true,
+                    pile_clickable,
+                );
+            }
+            if hand_len == 0 {
+                label(row, "—", &f.sans_bold, 13.0, MUTED_DIM);
+            }
+        });
+        let info = if hand_len == 0 {
+            "EMPTY".to_string()
+        } else if seen_count > 0 {
+            format!("{} · {} SEEN", hand_len, seen_count)
+        } else {
+            format!("{} CARDS", hand_len)
+        };
+        label(
+            col,
+            info,
+            &f.heading_bold,
+            8.8,
+            if seen_count > 0 { CYAN } else { MUTED },
+        );
+    });
+}
+
+fn spawn_hand_pile(
+    p: &mut ChildSpawnerCommands,
+    f: &Fonts,
+    art: &Art,
+    pid: usize,
+    badge: String,
+    mini_w: f32,
+    mini_h: f32,
+    known_more: bool,
+    clickable: bool,
+) {
+    let normal_border = if known_more {
+        CYAN_DIM
+    } else {
+        Color::srgba_u8(170, 134, 76, 210)
+    };
+    let look = ButtonLook {
+        bg: Color::srgba_u8(5, 8, 14, 255),
+        hover_bg: Color::srgba_u8(20, 34, 54, 255),
+        border: normal_border,
+        hover_border: GOLD_BRIGHT,
+        text: GOLD_BRIGHT,
+        radius: 5.0,
+        border_w: 1.5,
+    };
+    let mut e = p.spawn((
+        Node {
+            width: Val::Px(mini_w),
+            height: Val::Px(mini_h),
+            flex_shrink: 0.0,
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border: UiRect::all(Val::Px(look.border_w)),
+            overflow: Overflow::clip(),
+            border_radius: BorderRadius::all(Val::Px(look.radius)),
+            ..default()
+        },
+        BackgroundColor(look.bg),
+        BorderColor::all(look.border),
+        ImageNode {
+            image: art.card_back.clone(),
+            color: if known_more {
+                Color::srgba(0.36, 0.56, 0.72, 0.95)
+            } else {
+                Color::srgba(0.62, 0.64, 0.72, 1.0)
+            },
+            image_mode: NodeImageMode::Stretch,
+            ..default()
+        },
+    ));
+    if clickable {
+        e.insert((
+            Button,
+            Hovered::default(),
+            ActionButton(Action::OpenOpponentHand(pid)),
+            look.hover_style(),
+        ));
+    }
+    e.with_children(|stack| {
+        stack
+            .spawn((
+                Node {
+                    padding: UiRect::px(4.0, 4.0, 1.0, 1.0),
+                    border_radius: BorderRadius::all(Val::Px(5.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba_u8(8, 14, 24, 232)),
+                BorderColor::all(if known_more { CYAN } else { GOLD }),
+                Pickable::IGNORE,
+            ))
+            .with_children(|b| {
+                label(b, &badge, &f.sans_bold, 10.5, GOLD_BRIGHT);
+            });
     });
 }
 
@@ -4084,6 +4477,7 @@ fn spawn_hand(
         Some(Await::Bottom { count }) => count,
         _ => 0,
     };
+    let stoking = ui.stoking;
     let human_can_act = game.phase == Phase::HumanTurn
         && game.current == HUMAN
         && ui.overlay.is_none()
@@ -4156,6 +4550,8 @@ fn spawn_hand(
                 ("FOLLOW PROMPT".to_string(), Color::srgb_u8(122, 32, 28))
             } else if matches!(game.awaiting, Some(Await::Command { .. })) {
                 ("QUEEN'S COMMAND".to_string(), Color::srgb_u8(122, 32, 28))
+            } else if stoking {
+                ("STOKE · PICK A CARD".to_string(), Color::srgb_u8(64, 38, 106))
             } else if let Some(pair) = &ui.pair_mode {
                 let title = pair.spell.name().to_uppercase();
                 let col = match pair.spell.color() {
@@ -4229,6 +4625,10 @@ fn spawn_hand(
                     in_pair_mode && !pair_lead && !pair_partner_selected && !pair_eligible;
                 let available = if bottoming {
                     true
+                } else if stoking {
+                    human_can_act
+                        && !game.players[HUMAN].stoked_this_turn
+                        && !card.is_cursed_queen()
                 } else if in_pair_mode {
                     pair_lead || pair_partner_selected || pair_eligible
                 } else {
@@ -4336,6 +4736,7 @@ fn spawn_hand(
                         Button,
                         Hovered::default(),
                         ActionButton(Action::HandCard(idx)),
+                        CardTooltip { card },
                         BackgroundColor(look.bg),
                         BorderColor::all(look.border),
                         look.hover_style(),
@@ -4347,6 +4748,7 @@ fn spawn_hand(
                     fan.spawn((
                         node,
                         Hovered::default(),
+                        CardTooltip { card },
                         BackgroundColor(Color::srgba_u8(8, 10, 16, 190)),
                         BorderColor::all(border),
                         motion,
@@ -4488,17 +4890,19 @@ fn dark_secondary(radius: f32) -> ButtonLook {
     }
 }
 
-fn spawn_stoke_button(
+fn spawn_global_stoke_button(
     panel: &mut ChildSpawnerCommands,
     f: &Fonts,
     layout: &LayoutMetrics,
-    idx: usize,
-    stoked: bool,
+    game: &Game,
 ) {
     let compact = layout.is_compact();
-    let h = if compact { 29.0 } else { 32.0 };
-    let fs = if compact { 9.6 } else { 10.6 };
-    if stoked {
+    let player = &game.players[HUMAN];
+    let h = if compact { 29.0 } else { 34.0 };
+    let fs = if compact { 9.6 } else { 10.8 };
+    let can_stoke = !player.stoked_this_turn
+        && player.hand.iter().any(|c| !c.is_cursed_queen());
+    if player.stoked_this_turn {
         disabled_button(
             panel,
             Node {
@@ -4511,10 +4915,23 @@ fn spawn_stoke_button(
             &f.heading_bold,
             fs,
         );
+    } else if !can_stoke {
+        disabled_button(
+            panel,
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(h),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            "STOKE · NO CARD",
+            &f.heading_bold,
+            fs,
+        );
     } else {
         text_button(
             panel,
-            Action::PlayStoke(idx),
+            Action::BeginStoke,
             &dark_secondary(9.0),
             Node {
                 width: Val::Percent(100.0),
@@ -4522,11 +4939,7 @@ fn spawn_stoke_button(
                 flex_shrink: 0.0,
                 ..default()
             },
-            if compact {
-                "STOKE · FREE DRAW 1"
-            } else {
-                "STOKE · ONCE/TURN · DRAW 1 · KEEP TURN"
-            },
+            "STOKE · DISCARD 1, DRAW 1",
             &f.heading_bold,
             fs,
         );
@@ -4629,7 +5042,6 @@ fn spawn_low_magic_panel(
         .pair_infos_for(HUMAN, color)
         .iter()
         .any(|info| info.indices.contains(&idx));
-    let stoked = game.players[HUMAN].stoked_this_turn;
     if !compact {
         label_wrap(panel, card_tagline(card), &f.body_italic, 13.0, CYAN, Justify::Left);
     }
@@ -4637,7 +5049,7 @@ fn spawn_low_magic_panel(
         label_wrap(
             panel,
             format!(
-                "No legal {} partner in hand — pair with any same-colour non-face card (A–10) or a Joker.",
+                "Invoke pair magic with a same-colour {} non-face card (A–10) or a Joker.",
                 color_name(color)
             ),
             &f.body_semibold,
@@ -4649,12 +5061,11 @@ fn spawn_low_magic_panel(
             flex_grow: 1.0,
             ..default()
         });
-        spawn_stoke_button(panel, f, layout, idx, stoked);
         return;
     }
     label(
         panel,
-        "Pick a spell, then a partner in hand.",
+        "Invoke pair magic — pick a spell, then a partner in hand.",
         &f.sans_bold,
         if compact { 10.6 } else { 12.0 },
         Color::srgba_u8(220, 204, 174, 238),
@@ -4664,7 +5075,6 @@ fn spawn_low_magic_panel(
         flex_grow: 1.0,
         ..default()
     });
-    spawn_stoke_button(panel, f, layout, idx, stoked);
 }
 
 fn spawn_pair_mode_panel(
@@ -4861,8 +5271,7 @@ fn target_button_row(
 ) {
     let compact = layout.is_compact();
     let cands = game.valid_targets(HUMAN, kind);
-    let needs_partner =
-        card.rank == Rank::Two || card.court() == Some(CourtCard::KingOfHearts);
+    let needs_partner = card.rank == Rank::Two;
     if needs_partner && game.players[HUMAN].hand.len() < 2 {
         label_wrap(
             panel,
@@ -4997,7 +5406,7 @@ fn spawn_selected_card_panel(
             if !compact && !game.pair_colors_with_card(HUMAN, idx).is_empty() {
                 label_wrap(
                     panel,
-                    "To pair, select a 3–7 first and choose one of its spells.",
+                    "To invoke pair magic, select a 3–7 first and choose one of its spells.",
                     &f.sans,
                     10.8,
                     MUTED,
@@ -5112,7 +5521,7 @@ fn spawn_selected_card_panel(
                         flex_shrink: 0.0,
                         ..default()
                     },
-                    "RECLAIM · DRAW 2, BOTTOM 1",
+                    "RECLAIM · DRAW 3, BOTTOM 1",
                     &f.heading_black,
                     btn_fs,
                 );
@@ -5442,14 +5851,19 @@ fn spawn_action_panel(
                 header_row(panel, f, layout, "KING'S GIFT", CYAN, None);
                 let oname = game.players[opponent].name.clone();
                 let prompt = if human_is_caster {
-                    format!("Choose a card to give {}.", oname)
+                    format!("You drew a card. Choose one to give {}.", oname)
                 } else {
-                    format!("{} sealed a King's Gift. Give one card.", oname)
+                    format!("{} drew a card and sealed a King's Gift. Give one card.", oname)
                 };
                 label_wrap(panel, &prompt, &f.body_semibold, if compact { 13.4 } else { 15.5 }, BONE, Justify::Left);
+                let note = if human_is_caster {
+                    "Both gifts are swapped secretly. You receive theirs in return; your turn continues."
+                } else {
+                    "Both gifts are swapped secretly. You receive theirs in return."
+                };
                 label_wrap(
                     panel,
-                    "Both gifts are swapped secretly.",
+                    note,
                     &f.sans,
                     if compact { 10.8 } else { 12.2 },
                     Color::srgba_u8(200, 186, 160, 232),
@@ -5477,6 +5891,46 @@ fn spawn_action_panel(
 
     // 2. Human's turn.
     if game.phase == Phase::HumanTurn && game.current == HUMAN {
+        if ui.stoking {
+            panel_shell(p, layout, height, CYAN_DIM, |panel| {
+                header_row(
+                    panel,
+                    f,
+                    layout,
+                    "STOKE",
+                    CYAN,
+                    Some(Action::CancelSelection),
+                );
+                label_wrap(
+                    panel,
+                    "Choose a card in your hand to discard and draw a replacement. Your turn continues.",
+                    &f.body_semibold,
+                    if compact { 13.4 } else { 15.5 },
+                    BONE,
+                    Justify::Left,
+                );
+                label_wrap(
+                    panel,
+                    "Cursed Queen cannot be Stoked. Once per turn.",
+                    &f.sans,
+                    if compact { 10.8 } else { 12.2 },
+                    Color::srgba_u8(200, 186, 160, 232),
+                    Justify::Left,
+                );
+                panel.spawn(Node {
+                    flex_grow: 1.0,
+                    ..default()
+                });
+                label(
+                    panel,
+                    "DISCARD 1  ·  DRAW 1  ·  KEEP TURN",
+                    &f.heading_bold,
+                    if compact { 9.6 } else { 10.8 },
+                    GOLD_DIM,
+                );
+            });
+            return;
+        }
         if let Some(plan) = &ui.plan {
             panel_shell(p, layout, height, CYAN_DIM, |panel| {
                 let (title, subtitle, desc) = match &plan.source {
@@ -5592,11 +6046,11 @@ fn spawn_action_panel(
                     parts.push("Protection Magic");
                 }
                 format!(
-                    "Pair ready: {}. Select a 3–7, pick a spell, then tap a lit partner.",
+                    "Invoke pair magic ({}): select a 3–7, pick a spell, then tap a lit partner.",
                     parts.join(" + ")
                 )
             } else {
-                "Select a 3–7 to Stoke for free, or pair with same-colour A–10 / Joker.".to_string()
+                "Invoke pair magic with a 3–7 + same-colour A–10 / Joker, or Stoke once per turn.".to_string()
             };
             label_wrap(
                 panel,
@@ -5610,6 +6064,7 @@ fn spawn_action_panel(
                 flex_grow: 1.0,
                 ..default()
             });
+            spawn_global_stoke_button(panel, f, layout, game);
             if game.can_pass(HUMAN) {
                 text_button(
                     panel,
@@ -5874,25 +6329,27 @@ mod tests {
         assert_eq!(ui.game.players[3].hp, MAX_HP - 1);
         assert_eq!(ui.game.phase, Phase::AiTurn);
 
-        // Stoke cycles one low card and keeps the turn; the drawn A♠ can be
-        // played immediately to finish the same turn.
+        // Stoke is a global once-per-turn action: choose any card to discard,
+        // draw a replacement, and keep the turn.
         let mut ui = ui_for(table(
             [vec![c(41), c(42), c(29)], vec![c(25), c(19)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
         ));
+        dispatch_action(&mut ui, Action::BeginStoke);
+        assert!(ui.stoking);
         dispatch_action(&mut ui, Action::HandCard(0));
-        dispatch_action(&mut ui, Action::PlayStoke(0));
         assert_eq!(ui.game.players[HUMAN].hand.len(), 3, "discarded 1, drew 1");
         assert!(!ui.game.players[HUMAN].hand.contains(&c(41)));
         assert_eq!(ui.game.phase, Phase::HumanTurn, "Stoke does not end the turn");
         assert_eq!(ui.game.current, HUMAN);
         assert_eq!(ui.selected_card, None);
+        assert!(!ui.stoking);
         assert!(ui.game.players[HUMAN].stoked_this_turn);
         assert_eq!(ui.game.players[HUMAN].hand, vec![c(42), c(29), c(0)]);
         // With Stoke spent, 4♦ has no pair and is no longer selectable,
         // while 4♣ can still pair with the drawn A♠ and A♠ itself is playable.
         assert!(ui.game.card_action_available(HUMAN, 0), "4♣ + A♠ pair remains");
-        assert!(!ui.game.card_action_available(HUMAN, 1), "unmatched 4♦ cannot Stoke again");
+        assert!(!ui.game.card_action_available(HUMAN, 1), "unmatched 4♦ is not selectable");
         assert!(ui.game.card_action_available(HUMAN, 2));
         dispatch_action(&mut ui, Action::HandCard(0));
         assert_eq!(ui.selected_card, Some(0));
@@ -5903,24 +6360,24 @@ mod tests {
     }
 
     #[test]
-    fn drawn_joker_stoke_keeps_the_turn() {
-        // Joker, K♠, 4♦ | top of deck A♠ -> Joker as Stoke draws A♠, then Fireball.
+    fn global_stoke_works_on_any_card_but_not_cursed_queen() {
         let mut ui = ui_for(table(
-            [vec![c(JOKER_A), c(12), c(29)], vec![c(25), c(19)], vec![c(33), c(34)], vec![c(48), c(49)]],
+            [vec![c(12), c(11), c(29)], vec![c(25), c(19)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
         ));
+        dispatch_action(&mut ui, Action::BeginStoke);
+        assert!(ui.stoking);
+        // Cursed Queen cannot be selected for Stoke.
+        dispatch_action(&mut ui, Action::HandCard(1));
+        assert!(ui.stoking);
+        assert_eq!(ui.game.players[HUMAN].hand, vec![c(12), c(11), c(29)]);
+        // A non-magic King can be Stoked; A♠ is drawn and the turn continues.
         dispatch_action(&mut ui, Action::HandCard(0));
-        dispatch_action(&mut ui, Action::OpenJokerChooser(0));
-        dispatch_action(&mut ui, Action::ChooseJokerCopy(CopySpell::Stoke));
-        assert_eq!(ui.game.phase, Phase::HumanTurn, "borrowed Stoke is free");
+        assert!(!ui.stoking);
+        assert!(ui.game.players[HUMAN].stoked_this_turn);
+        assert_eq!(ui.game.players[HUMAN].hand, vec![c(11), c(29), c(0)]);
+        assert_eq!(ui.game.phase, Phase::HumanTurn);
         assert_eq!(ui.game.current, HUMAN);
-        assert!(ui.overlay.is_none());
-        assert_eq!(ui.selected_card, None);
-        assert_eq!(ui.game.players[HUMAN].hand, vec![c(12), c(29), c(0)]);
-        dispatch_action(&mut ui, Action::HandCard(2));
-        dispatch_action(&mut ui, Action::TargetPlayer(1));
-        assert_eq!(ui.game.players[1].hp, MAX_HP - 2);
-        assert_eq!(ui.game.phase, Phase::AiTurn);
     }
 
     #[test]
@@ -5936,7 +6393,7 @@ mod tests {
         assert_eq!(ui.selected_card, None);
         assert!(matches!(ui.game.awaiting, Some(Await::Bottom { count: 1 })));
         assert_eq!(ui.game.phase, Phase::Resolving);
-        assert_eq!(ui.game.players[HUMAN].hand.len(), 5, "3 kept + 2 drawn");
+        assert_eq!(ui.game.players[HUMAN].hand.len(), 6, "3 kept + 3 drawn");
 
         // Confirm with nothing chosen is ignored.
         dispatch_action(&mut ui, Action::ConfirmBottom);
@@ -5948,7 +6405,7 @@ mod tests {
         assert_eq!(ui.bottom_selected, vec![q_idx]);
         dispatch_action(&mut ui, Action::ConfirmBottom);
         assert!(ui.game.awaiting.is_none());
-        assert_eq!(ui.game.players[HUMAN].hand.len(), 4);
+        assert_eq!(ui.game.players[HUMAN].hand.len(), 5);
         assert_eq!(ui.game.deck.back(), Some(&c(11)));
         assert!(ui.game.players[HUMAN].alive, "returning Cursed Queen to the bottom is safe");
         assert_eq!(ui.game.phase, Phase::AiTurn);
@@ -6042,20 +6499,15 @@ mod tests {
         assert_eq!(ui.game.hex_target(), Some(1));
         assert_eq!(ui.game.phase, Phase::AiTurn);
 
-        // K♥ King's Gift needs a second card in hand; with one it is unselectable.
+        // K♥ King's Gift draws before swapping, so it can be played alone.
         let mut ui = ui_for(table(
             [vec![c(25)], vec![c(19), c(16)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
         ));
-        assert!(!ui.game.card_action_available(HUMAN, 0));
-        dispatch_action(&mut ui, Action::HandCard(0));
-        assert_eq!(ui.selected_card, None);
-        let mut tv = compute_target_view(&ui);
-        assert!(tv.candidates.is_empty());
-        ui.game.players[HUMAN].hand.push(c(29));
+        assert!(ui.game.card_action_available(HUMAN, 0));
         dispatch_action(&mut ui, Action::HandCard(0));
         assert_eq!(ui.selected_card, Some(0));
-        tv = compute_target_view(&ui);
+        let tv = compute_target_view(&ui);
         assert!(tv.candidates.contains(&1));
         dispatch_action(&mut ui, Action::TargetPlayer(1));
         assert!(matches!(ui.game.awaiting, Some(Await::KingGift { .. })));
@@ -6111,8 +6563,8 @@ mod tests {
         assert!(ui.game.log.iter().any(|l| l.text.contains("wagers")));
         assert_eq!(ui.game.phase, Phase::AiTurn);
 
-        // The Joker's menu offers only the six basic spells.
-        assert_eq!(CopySpell::ALL.len(), 6);
+        // The Joker's menu offers only the five basic spells.
+        assert_eq!(CopySpell::ALL.len(), 5);
         for copy in CopySpell::ALL {
             assert!(!copy.name().contains("Jack"));
             assert!(!copy.name().contains("Queen"));
@@ -6168,8 +6620,8 @@ mod tests {
         ));
         dispatch_action(&mut ui, Action::TargetPlayer(2));
         assert_eq!(ui.game.players[HUMAN].hp, MAX_HP - 1, "A♠ + 3♣ = 4 pips = 1 HP");
-        assert_eq!(ui.game.players[1].hp, MAX_HP - 2, "low-tier Cursed Fireball deals 2");
-        assert_eq!(ui.game.players[2].hp, MAX_HP - 2);
+        assert_eq!(ui.game.players[1].hp, MAX_HP - 1, "low-tier Cursed Fireball deals 1");
+        assert_eq!(ui.game.players[2].hp, MAX_HP - 1);
         assert!(ui.game.discard.contains(&c(0)) && ui.game.discard.contains(&c(41)));
         assert!(ui.game.players[HUMAN].hand.contains(&c(29)) && ui.game.players[HUMAN].hand.contains(&c(19)));
         assert!(ui.plan.is_none() && ui.selected_card.is_none() && ui.pair_mode.is_none());
@@ -6219,7 +6671,7 @@ mod tests {
         dispatch_action(&mut ui, Action::TargetPlayer(1));
         assert!(ui.plan.is_none() && ui.pair_mode.is_none());
         assert_eq!(ui.game.players[HUMAN].hp, MAX_HP - 1);
-        assert_eq!(ui.game.players[1].hp, MAX_HP - 2);
+        assert_eq!(ui.game.players[1].hp, MAX_HP - 1);
         assert_eq!(ui.game.phase, Phase::AiTurn);
         assert_eq!(ui.game.current, 1);
 
@@ -6235,7 +6687,7 @@ mod tests {
         dispatch_action(&mut ui, Action::TargetPlayer(1));
         assert!(ui.plan.is_none() && ui.pair_mode.is_none());
         assert_eq!(ui.game.players[HUMAN].hp, MAX_HP - 1);
-        assert_eq!(ui.game.players[1].hp, MAX_HP - 2);
+        assert_eq!(ui.game.players[1].hp, MAX_HP - 1);
         assert_eq!(ui.game.phase, Phase::AiTurn);
     }
 
@@ -6316,8 +6768,8 @@ mod tests {
         dispatch_action(&mut ui, Action::TargetPlayer(1));
         dispatch_action(&mut ui, Action::TargetPlayer(2));
         assert!(ui.plan.is_none());
-        assert_eq!(ui.game.players[1].hp, MAX_HP - 2);
-        assert_eq!(ui.game.players[2].hp, MAX_HP - 2);
+        assert_eq!(ui.game.players[1].hp, MAX_HP - 1);
+        assert_eq!(ui.game.players[2].hp, MAX_HP - 1);
         assert_eq!(ui.game.players[HUMAN].hp, MAX_HP - 1);
         assert_eq!(ui.game.phase, Phase::AiTurn);
     }
@@ -6381,7 +6833,7 @@ mod tests {
         assert!(ui.pair_mode.is_none());
         assert_eq!(ui.selected_card, Some(0));
 
-        // Re-enter, pick the low pair (3♣ + A♠ = 4 pips): low-tier blast 2.
+        // Re-enter, pick the low pair (3♣ + A♠ = 4 pips): low-tier blast 1.
         dispatch_action(
             &mut ui,
             Action::ChoosePairSpell(PairSpell::Black(BlackSpell::CursedFireball)),
@@ -6396,8 +6848,8 @@ mod tests {
         dispatch_action(&mut ui, Action::TargetPlayer(1));
         dispatch_action(&mut ui, Action::TargetPlayer(2));
         assert_eq!(ui.game.players[HUMAN].hp, MAX_HP - 1);
-        assert_eq!(ui.game.players[1].hp, MAX_HP - 2, "4 pips = low tier blast 2");
-        assert_eq!(ui.game.players[2].hp, MAX_HP - 2);
+        assert_eq!(ui.game.players[1].hp, MAX_HP - 1, "4 pips = low tier blast 1");
+        assert_eq!(ui.game.players[2].hp, MAX_HP - 1);
         assert!(ui.game.discard.contains(&c(41)) && ui.game.discard.contains(&c(0)));
         assert!(ui.game.players[HUMAN].hand.contains(&c(45)) && ui.game.players[HUMAN].hand.contains(&c(9)));
 
@@ -6504,7 +6956,15 @@ mod tests {
         assert!(ui.game.players[HUMAN].hand.contains(&c(41)), "Morvan's lowest card (3♣) arrives");
         assert!(ui.game.awaiting.is_none());
         assert!(ui.game.human_notes.get(&1).map(|v| v.contains(&c(11))).unwrap_or(false));
-        assert_eq!(ui.game.players[HUMAN].hand.len(), 3);
+        assert_eq!(ui.game.players[HUMAN].hand.len(), 4, "King played, 1 drawn, Queen given, 3♣ received");
+        assert!(matches!(ui.game.awaiting, None));
+        // King's Gift does not end the turn: the drawn A♠ can still be played.
+        assert_eq!(ui.game.phase, Phase::HumanTurn);
+        assert_eq!(ui.game.current, HUMAN);
+        assert_eq!(ui.game.players[HUMAN].hand, vec![c(29), c(4), c(0), c(41)]);
+        dispatch_action(&mut ui, Action::HandCard(2));
+        dispatch_action(&mut ui, Action::TargetPlayer(1));
+        assert_eq!(ui.game.players[1].hp, MAX_HP - 2, "drawn A♠ Fireball finishes the turn");
         assert_eq!(ui.game.phase, Phase::AiTurn);
         assert_eq!(ui.game.current, 1);
     }
@@ -6659,7 +7119,7 @@ mod tests {
 
         // With any playable card, passing is refused.
         let mut ui = ui_for(table(
-            [vec![c(11), c(29)], vec![c(25), c(19)], vec![c(33), c(34)], vec![c(48), c(49)]],
+            [vec![c(11), c(46)], vec![c(25), c(19)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
         ));
         assert!(!ui.game.can_pass(HUMAN));
@@ -6904,20 +7364,27 @@ mod tests {
     }
 
     #[test]
-    fn discard_pile_overlay_opens_lists_and_pages() {
+    fn discard_pile_overlay_opens_and_closes() {
         let mut ui = ui_for(table(
             [vec![c(23), c(24), c(25), c(26)], vec![c(27)], vec![c(28)], vec![c(29)]],
             (0u8..23).map(c).collect(),
         ));
         assert_eq!(ui.view().discard.len(), 23);
         dispatch_action(&mut ui, Action::OpenDiscard);
-        assert!(matches!(ui.overlay, Some(Overlay::DiscardPile { page: 0 })));
-        dispatch_action(&mut ui, Action::DiscardOlder);
-        assert!(matches!(ui.overlay, Some(Overlay::DiscardPile { page: 1 })));
-        dispatch_action(&mut ui, Action::DiscardOlder);
-        assert!(matches!(ui.overlay, Some(Overlay::DiscardPile { page: 1 })), "clamped at last page");
-        dispatch_action(&mut ui, Action::DiscardNewer);
-        assert!(matches!(ui.overlay, Some(Overlay::DiscardPile { page: 0 })));
+        assert!(matches!(ui.overlay, Some(Overlay::DiscardPile)));
+        dispatch_action(&mut ui, Action::CloseOverlay);
+        assert!(ui.overlay.is_none());
+    }
+
+    #[test]
+    fn opponent_hand_overlay_opens_from_pile() {
+        let mut ui = ui_for(table(
+            [vec![c(23), c(24)], vec![c(25), c(26), c(27), c(28), c(29)], vec![c(30)], vec![c(31)]],
+            vec![],
+        ));
+        ui.game.human_notes.insert(1, vec![c(25), c(26)]);
+        dispatch_action(&mut ui, Action::OpenOpponentHand(1));
+        assert!(matches!(ui.overlay, Some(Overlay::OpponentHand { pid: 1 })));
         dispatch_action(&mut ui, Action::CloseOverlay);
         assert!(ui.overlay.is_none());
     }
@@ -6945,7 +7412,7 @@ mod tests {
         dispatch_action(&mut ui, Action::Resume);
         assert!(ui.overlay.is_none());
         dispatch_action(&mut ui, Action::OpenLog);
-        assert!(matches!(ui.overlay, Some(Overlay::Log { page: 0 })));
+        assert!(matches!(ui.overlay, Some(Overlay::Log)));
         dispatch_action(&mut ui, Action::CloseOverlay);
         assert!(ui.overlay.is_none());
         dispatch_action(&mut ui, Action::MainMenu);
@@ -7037,14 +7504,15 @@ mod tests {
                 let copy = if !ui.game.valid_targets(HUMAN, TargetKind::Fireball).is_empty() {
                     CopySpell::Ace
                 } else {
-                    CopySpell::Stoke
+                    CopySpell::Eight
                 };
                 dispatch_action(ui, Action::ChooseJokerCopy(copy));
             }
             Some(Overlay::Rules { .. }) => dispatch_action(ui, Action::CloseRules),
             Some(Overlay::GameMenu) => dispatch_action(ui, Action::Resume),
-            Some(Overlay::Log { .. }) => dispatch_action(ui, Action::CloseOverlay),
-            Some(Overlay::DiscardPile { .. }) => dispatch_action(ui, Action::CloseOverlay),
+            Some(Overlay::Log) => dispatch_action(ui, Action::CloseOverlay),
+            Some(Overlay::DiscardPile) => dispatch_action(ui, Action::CloseOverlay),
+            Some(Overlay::OpponentHand { .. }) => dispatch_action(ui, Action::CloseOverlay),
             None => {}
         }
     }
@@ -7118,8 +7586,6 @@ mod tests {
                 };
                 if let Some(spell) = spell {
                     dispatch_action(ui, Action::ChoosePairSpell(spell));
-                } else if !ui.game.players[HUMAN].stoked_this_turn {
-                    dispatch_action(ui, Action::PlayStoke(idx));
                 } else {
                     dispatch_action(ui, Action::CancelSelection);
                 }
@@ -7127,11 +7593,6 @@ mod tests {
             }
             if let Some(court) = card.court() {
                 if let Some(kind) = court.target_kind() {
-                    let needs_partner = court.needs_own_partner();
-                    if needs_partner && ui.game.players[HUMAN].hand.len() < 2 {
-                        dispatch_action(ui, Action::CancelSelection);
-                        return;
-                    }
                     let cands = ui.game.valid_targets(HUMAN, kind);
                     if let Some(&t) = cands.first() {
                         dispatch_action(ui, Action::TargetPlayer(t));

@@ -19,7 +19,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Your Turn",
-                "Draw 1 card. Once per turn, you may Stoke a 3–7 for free: discard it and draw a replacement without ending your turn. Then play 1 card — or spend a chosen 3–7 plus any same-colour non-face card (A through 10) or a Joker as a pair. Prompts handle targets and answers.",
+                "Draw 1 card. Once per turn, you may Stoke: discard a card from your hand (not Cursed Queen) and draw a replacement without ending your turn. King's Gift also keeps your turn. Then play 1 card — or invoke pair magic with a chosen 3–7 plus any same-colour non-face card (A through 10) or a Joker. Prompts handle targets and answers.",
             ),
             (
                 "Reading a Card",
@@ -27,7 +27,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "What's in the Deck",
-                "Non-face cards (A through 10) are simple spells. Choose a 3–7 plus any same-colour non-face card or a Joker to cast Black or Protection Magic; the pair's pip sum sets its power. Every Jack, Queen and King is a unique court card. Jokers copy basic spells. Cursed Queen cannot be played.",
+                "Non-face cards (A through 10) are simple spells. Invoke pair magic with a 3–7 plus any same-colour non-face card (A through 10) or a Joker to cast Black or Protection Magic; the pair's pip sum sets its power. Every Jack, Queen and King is a unique court card. Jokers copy basic spells. Cursed Queen cannot be played.",
             ),
             (
                 "Stay Alive",
@@ -52,8 +52,8 @@ pub const RULES: &[RulePage] = &[
                 "Challenge a rival: both secretly wager a card. Higher strength wins; the loser discards their wager and takes 2 fire damage. Ties do nothing, and the winner keeps their wager.",
             ),
             (
-                "3–7 · Stoke or Pair",
-                "Stoke once per turn: discard it and draw a replacement without ending your turn. Or choose it with any non-face card of the same colour (A through 10) or a Joker to cast Black or Protection Magic. You pick both cards; face cards cannot join.",
+                "3–7 · Invoke Pair Magic",
+                "Invoke pair magic: choose a 3–7 with any non-face card of the same colour (A through 10) or a Joker to cast Black or Protection Magic. You pick both cards; face cards cannot join.",
             ),
             (
                 "8 · Octet Ward",
@@ -65,7 +65,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "10 · Reclaim",
-                "Draw 2 cards, then put 1 card from your hand on the bottom of the deck.",
+                "Draw 3 cards, then put 1 card from your hand on the bottom of the deck.",
             ),
         ],
     },
@@ -79,7 +79,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Hearts: Mercy & Gifts",
-                "Jack's Vow: restore 2 HP and gain 2 Ward. Queen's Mercy: restore 5 HP; every living rival restores 1 HP. King's Gift: both secretly give one card, then swap.",
+                "Jack's Vow: restore 2 HP and gain 2 Ward. Queen's Mercy: restore 5 HP; every living rival restores 1 HP. King's Gift: draw 1 card, then both secretly give one card and swap. Does not end your turn.",
             ),
             (
                 "Diamonds: Fortune & Sight",
@@ -91,7 +91,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Joker · Master Veleho",
-                "Play as Stoke (once per turn, keeps your turn), 2, 8, 9, 10 or Fireball — never a court card — or stand in as a 3-pip partner for any 3–7. Strength 14 in duels.",
+                "Play as 2, 8, 9, 10 or Fireball — never a court card — or stand in as a 3-pip partner for any 3–7. Strength 14 in duels.",
             ),
             (
                 "Targets & Information",
@@ -105,11 +105,11 @@ pub const RULES: &[RulePage] = &[
         sections: &[
             (
                 "Pairs at a Glance",
-                "Select a 3–7 magic card, choose one of its three spells, then click a highlighted partner in hand — ineligible cards dim. One 3–7 plus any same-colour non-face card (A through 10) or Joker (3 pips). Spades/Clubs = Black Magic; Hearts/Diamonds = Protection Magic. Face cards cannot partner. Pips add both cards: 4–8 low, 9–12 mid, 13–17 high. Finalize in the panel or click a rival target.",
+                "Invoke pair magic: select a 3–7, choose one of its three spells, then click a highlighted partner in hand — ineligible cards dim. One 3–7 plus any same-colour non-face card (A through 10) or Joker (3 pips). Spades/Clubs = Black Magic; Hearts/Diamonds = Protection Magic. Face cards cannot partner. Pips add both cards: 4–8 low, 9–12 mid, 13–17 high. Finalize in the panel or click a rival target.",
             ),
             (
                 "Black Magic · Spades & Clubs",
-                "Cursed Fireball: take 1 damage; deal 2 / 3 / 4 fire damage by tier to two rivals — or to the sole remaining rival if only one is left. Lesser Evil: take 1 / 2 / 3 damage by tier; one rival discards their highest card and takes 2 damage. High pips power Fireball; low pips cut self-cost.",
+                "Cursed Fireball: take 1 damage; deal 1 / 2 / 3 fire damage by tier to two rivals — or to the sole remaining rival if only one is left. Lesser Evil: take 1 / 2 / 3 damage by tier; one rival discards their highest card and takes 2 damage. High pips power Fireball; low pips cut self-cost.",
             ),
             (
                 "Rogue's Heist · Pip-Cost Theft",
@@ -117,11 +117,11 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Protection Magic · Hearts & Diamonds",
-                "Fire Shield: prevent the next rival card damage and reflect it +0 / +1 / +2 by tier. Mending Bubble: restore 3 / 4 / 5 HP. Court Ward: untargetable until your next turn, plus 0 / 1 / 2 Ward. Higher pips strengthen all three.",
+                "Fire Shield: prevent the next rival card damage and reflect it +0 / +1 / +2 by tier. Mending Bubble: restore 3 / 4 / 5 HP; excess healing becomes Ward. Court Ward: untargetable until your next turn, plus 0 / 1 / 2 Ward. Higher pips strengthen all three.",
             ),
             (
                 "Ward, Self-Damage & Timing",
-                "Stoke (also via Joker) is free once per turn: discard 1, draw 1, keep your turn. Every other play ends your turn. Black-pair self-damage is 1 HP for 4–8 pips, 2 for 9–12, 3 for 13–17; Ward absorbs any damage, 1 for 1, including self-costs. Fire Shield reflects rival card damage, never self-costs; costs are paid first and the spell still resolves if the caster falls.",
+                "Stoke is free once per turn: discard any card except Cursed Queen, draw 1, keep your turn. King's Gift also keeps your turn; every other play ends it. Black-pair self-damage is 1 HP for 4–8 pips, 2 for 9–12, 3 for 13–17; Ward absorbs any damage, 1 for 1, including self-costs. Fire Shield reflects rival card damage, never self-costs; costs are paid first and the spell still resolves if the caster falls.",
             ),
             (
                 "Hex, Command & Cursed Queen",

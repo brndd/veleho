@@ -28,11 +28,12 @@ pub const VOW_WARD: i32 = 2;
 pub const MERCY_HEAL: i32 = 5;
 pub const MERCY_RIVAL_HEAL: i32 = 1;
 pub const WINDFALL_DRAW: usize = 2;
+pub const RECLAIM_DRAW: usize = 3;
 pub const STANDARD_DAMAGE: i32 = 1;
 pub const STANDARD_WARD: i32 = 1;
 pub const WAVE_DAMAGE: i32 = 1;
 pub const WAVE_LAST_DAMAGE: i32 = 2;
-pub const CURSED_FIREBALL_MIN_DAMAGE: i32 = 2;
+pub const CURSED_FIREBALL_MIN_DAMAGE: i32 = 1;
 pub const CURSED_FIREBALL_SELF_DAMAGE: i32 = 1;
 pub const LESSER_EVIL_DAMAGE: i32 = 2;
 pub const WARD_GAIN: i32 = 3;
@@ -69,7 +70,7 @@ pub fn pip_sum_damage(pip_sum: i32) -> i32 {
     pip_tier(pip_sum)
 }
 
-/// Cursed Fireball's damage to each target (up to two): 2 / 3 / 4 by tier.
+/// Cursed Fireball's damage to each target (up to two): 1 / 2 / 3 by tier.
 pub fn cursed_fireball_damage(pip_sum: i32) -> i32 {
     CURSED_FIREBALL_MIN_DAMAGE + pip_tier(pip_sum) - 1
 }
@@ -510,7 +511,7 @@ impl CourtCard {
             CourtCard::KingOfSpades => "Damage curse",
             CourtCard::JackOfHearts => "Heal 2 + 2 Ward",
             CourtCard::QueenOfHearts => "Heal 5 + 1 each",
-            CourtCard::KingOfHearts => "Secret swap",
+            CourtCard::KingOfHearts => "Free draw + secret swap",
             CourtCard::JackOfDiamonds => "Draw 2 cards",
             CourtCard::QueenOfDiamonds => "Full hand peek",
             CourtCard::KingOfDiamonds => "Steal + replacement",
@@ -539,7 +540,7 @@ impl CourtCard {
                 "Restore 5 HP to yourself. Every living rival also restores 1 HP."
             }
             CourtCard::KingOfHearts => {
-                "You and the target each secretly give one card, then swap."
+                "Draw 1 card. Then you and the target each secretly give one card and swap. Does not end your turn."
             }
             CourtCard::JackOfDiamonds => {
                 "Draw 2 cards from the deck. Drawing through an empty deck reshuffles the discard pile and raises the stakes."
@@ -581,10 +582,6 @@ impl CourtCard {
         }
     }
 
-    /// Cards that also need another card in the caster's own hand.
-    pub fn needs_own_partner(self) -> bool {
-        matches!(self, CourtCard::KingOfHearts)
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -674,7 +671,7 @@ impl RedSpell {
                 fire_shield_reflect_bonus(pip_sum)
             ),
             RedSpell::MendingBubble => format!(
-                "Restore {} HP (up to 10).",
+                "Restore {} HP (up to 10). Excess healing becomes Ward.",
                 mending_bubble_heal(pip_sum)
             ),
             RedSpell::CourtWard => format!(
@@ -687,7 +684,6 @@ impl RedSpell {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CopySpell {
-    Stoke,
     Two,
     Eight,
     Nine,
@@ -698,17 +694,15 @@ pub enum CopySpell {
 impl CopySpell {
     /// The Joker copies only the basic (non-court) spells. Court cards are
     /// unique and cannot be borrowed.
-    pub const ALL: [CopySpell; 6] = [
+    pub const ALL: [CopySpell; 5] = [
         CopySpell::Ace,
         CopySpell::Two,
         CopySpell::Eight,
         CopySpell::Nine,
         CopySpell::Ten,
-        CopySpell::Stoke,
     ];
     pub fn name(self) -> &'static str {
         match self {
-            CopySpell::Stoke => "3–7 · Stoke",
             CopySpell::Two => "2 · Duel",
             CopySpell::Eight => "8 · Octet Ward",
             CopySpell::Nine => "9 · Ninth Wave",
@@ -720,7 +714,7 @@ impl CopySpell {
         match self {
             CopySpell::Ace => Some(TargetKind::Fireball),
             CopySpell::Two => Some(TargetKind::Duel),
-            CopySpell::Eight | CopySpell::Nine | CopySpell::Ten | CopySpell::Stoke => None,
+            CopySpell::Eight | CopySpell::Nine | CopySpell::Ten => None,
         }
     }
 }
@@ -1171,6 +1165,9 @@ pub struct Game {
     pub human_notes: HashMap<usize, Vec<Card>>,
     /// Incremented whenever a new turn begins. Used by the UI to restart the AI timer.
     pub turn_serial: u32,
+    /// Set when the current action is free and should return to the same
+    /// wizard's turn instead of advancing to the next wizard.
+    keep_turn: bool,
     pub seed: u64,
     /// Optional presentation capture: when enabled, every log entry also stores
     /// a full snapshot of the game immediately after that entry.
@@ -1233,6 +1230,7 @@ impl Game {
             ai_memory: vec![AiMemory::default(); 4],
             human_notes: HashMap::new(),
             turn_serial: 0,
+            keep_turn: false,
             seed,
             log_snapshots: None,
         };
@@ -1325,9 +1323,6 @@ impl Game {
             return true;
         }
         if let Some(court) = card.court() {
-            if court.needs_own_partner() && p.hand.len() < 2 {
-                return false;
-            }
             return match court.target_kind() {
                 Some(kind) => !self.valid_targets(pid, kind).is_empty(),
                 None => true,
@@ -1340,16 +1335,10 @@ impl Game {
             | Rank::Four
             | Rank::Five
             | Rank::Six
-            | Rank::Seven => {
-                // Before the free Stoke is used, any 3–7 is playable. After
-                // it, the card is only useful if it can join an executable
-                // pair ritual.
-                !p.stoked_this_turn
-                    || self
-                        .pair_colors_with_card(pid, idx)
-                        .iter()
-                        .any(|&color| self.pair_color_has_spell(pid, color))
-            }
+            | Rank::Seven => self
+                .pair_colors_with_card(pid, idx)
+                .iter()
+                .any(|&color| self.pair_color_has_spell(pid, color)),
             Rank::Eight | Rank::Nine | Rank::Ten => true,
             _ => false,
         }
@@ -1984,6 +1973,7 @@ impl Game {
         self.turn_serial += 1;
         self.queue.clear();
         self.awaiting = None;
+        self.keep_turn = false;
         if self.phase == Phase::GameOver {
             return;
         }
@@ -2147,6 +2137,15 @@ impl Game {
                 return;
             }
             let Some(step) = self.queue.pop_front() else {
+                if self.keep_turn {
+                    self.keep_turn = false;
+                    self.phase = if self.current == HUMAN {
+                        Phase::HumanTurn
+                    } else {
+                        Phase::AiTurn
+                    };
+                    return;
+                }
                 self.finish_action();
                 return;
             };
@@ -2206,7 +2205,7 @@ impl Game {
                     return;
                 }
                 let mut drawn = 0;
-                for _ in 0..2 {
+                for _ in 0..RECLAIM_DRAW {
                     if self.draw_silent(caster).is_some() {
                         drawn += 1;
                     }
@@ -2501,7 +2500,12 @@ impl Game {
         if !self.players[caster].alive || !self.players[target].alive {
             return;
         }
-        if self.players[caster].hand.is_empty() || self.players[target].hand.is_empty() {
+        if self.players[target].hand.is_empty() {
+            return;
+        }
+        // Draw before the swap so the caster may choose the new card as a gift.
+        self.draw_and_log(caster);
+        if self.players[caster].hand.is_empty() {
             return;
         }
         if caster == HUMAN || target == HUMAN {
@@ -3009,9 +3013,9 @@ impl Game {
         Some(card)
     }
 
-    /// Play a literal 3–7 alone: discard it and draw a replacement. Stoking
-    /// is a free action usable once per turn — the turn does not pass, so
-    /// the wizard may take their normal play afterwards.
+    /// Stoke: once per turn, discard any card except Cursed Queen and draw a
+    /// replacement. Stoking is a free action — the turn does not pass, so the
+    /// wizard may take their normal play afterwards.
     pub fn play_stoke(&mut self, pid: usize, idx: usize) {
         if !self.can_act() || !self.players[pid].alive || self.players[pid].stoked_this_turn {
             return;
@@ -3019,7 +3023,7 @@ impl Game {
         let Some(&card) = self.players[pid].hand.get(idx) else {
             return;
         };
-        if !card.is_low_magic() {
+        if card.is_cursed_queen() {
             return;
         }
         self.take_hand_card(pid, idx);
@@ -3120,7 +3124,7 @@ impl Game {
         let name = self.name_of(pid);
         self.log(
             format!(
-                "{} {} {} and {} the Reclaim — draw 2, return 1 to the bottom.",
+                "{} {} {} and {} the Reclaim — draw 3, return 1 to the bottom.",
                 name,
                 verb(pid, "plays", "play"),
                 card.name(),
@@ -3200,9 +3204,6 @@ impl Game {
         } else {
             None
         };
-        if court.needs_own_partner() && self.players[pid].hand.len() < 2 {
-            return;
-        }
         if court == CourtCard::JackOfSpades && guess.is_none() {
             return;
         }
@@ -3331,6 +3332,7 @@ impl Game {
                     ),
                     LogKind::Spell,
                 );
+                self.keep_turn = true;
                 self.queue.push_back(Step::KingGift { caster: pid, target: t });
             }
             CourtCard::JackOfDiamonds => {
@@ -3502,7 +3504,7 @@ impl Game {
         self.drive();
     }
 
-    /// Play a Joker as any basic (non-court) spell: Stoke, Duel, Octet Ward,
+    /// Play a Joker as any basic (non-court) spell: Duel, Octet Ward,
     /// Ninth Wave, Reclaim or Fireball. The Joker is spent; court cards are
     /// unique and cannot be copied.
     pub fn play_joker_copy(
@@ -3523,11 +3525,6 @@ impl Game {
         }
         // Validate the whole play before spending the Joker.
         match copy {
-            CopySpell::Stoke => {
-                if self.players[pid].stoked_this_turn {
-                    return;
-                }
-            }
             CopySpell::Eight | CopySpell::Nine | CopySpell::Ten => {}
             CopySpell::Two => {
                 let Some(t) = target else { return };
@@ -3557,23 +3554,6 @@ impl Game {
         );
         let tname = target.map(|t| self.name_of(t)).unwrap_or_default();
         match copy {
-            CopySpell::Stoke => {
-                self.players[pid].stoked_this_turn = true;
-                self.draw_silent(pid);
-                let n = self.deck.len();
-                self.log_fx(
-                    format!(
-                        "{} {} a card from the borrowed Stoke. ({} left in the deck.)",
-                        name,
-                        verb(pid, "draws", "draw"),
-                        n
-                    ),
-                    LogKind::Info,
-                    vec![CardProjectile::self_cast(pid, ProjectileKind::Draw)],
-                );
-                // Borrowed Stoke is the same free cycle: keep the turn.
-                return;
-            }
             CopySpell::Eight => {
                 self.players[pid].ward += WARD_GAIN;
                 let ward = self.players[pid].ward;
@@ -3815,15 +3795,23 @@ impl Game {
                 let heal = mending_bubble_heal(info.pip_sum);
                 let p = &mut self.players[pid];
                 let healed = heal.min(p.max_hp - p.hp).max(0);
+                let excess = heal - healed;
                 p.hp += healed;
-                let (hp, max_hp) = (p.hp, p.max_hp);
+                p.ward += excess;
+                let (hp, max_hp, ward) = (p.hp, p.max_hp, p.ward);
                 if healed > 0 {
+                    let ward_part = if excess > 0 {
+                        format!(", +{} Ward", excess)
+                    } else {
+                        String::new()
+                    };
                     self.log_fx(
                         format!(
-                            "{} {} restored by Mending Bubble (+{} HP). ({}/{} HP)",
+                            "{} {} restored by Mending Bubble (+{} HP{}). ({}/{} HP)",
                             name,
                             verb(pid, "is", "are"),
                             healed,
+                            ward_part,
                             hp,
                             max_hp
                         ),
@@ -3833,14 +3821,14 @@ impl Game {
                 } else {
                     self.log_fx(
                         format!(
-                            "{} {} Mending Bubble, but is already at full health. ({}/{} HP)",
+                            "{} {} a Mending Bubble; excess healing becomes {} Ward. ({} Ward)",
                             name,
                             verb(pid, "raises", "raise"),
-                            hp,
-                            max_hp
+                            excess,
+                            ward
                         ),
-                        LogKind::Spell,
-                        vec![CardProjectile::self_cast(pid, ProjectileKind::Heal)],
+                        LogKind::Good,
+                        vec![CardProjectile::self_cast(pid, ProjectileKind::Ward)],
                     );
                 }
             }
@@ -4299,9 +4287,9 @@ mod tests {
         assert_eq!(pip_sum_damage(12), 2);
         assert_eq!(pip_sum_damage(13), 3);
         assert_eq!(pip_sum_damage(17), 3);
-        assert_eq!(cursed_fireball_damage(4), 2);
-        assert_eq!(cursed_fireball_damage(9), 3);
-        assert_eq!(cursed_fireball_damage(13), 4);
+        assert_eq!(cursed_fireball_damage(4), 1);
+        assert_eq!(cursed_fireball_damage(9), 2);
+        assert_eq!(cursed_fireball_damage(13), 3);
         assert_eq!(fire_shield_reflect_bonus(4), 0);
         assert_eq!(fire_shield_reflect_bonus(9), 1);
         assert_eq!(fire_shield_reflect_bonus(13), 2);
@@ -4355,7 +4343,7 @@ mod tests {
         // One valid target resolves the blast once on the last rival.
         g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1], [0, 1]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "Fireball self-cost remains 1");
-        assert_eq!(g.players[1].hp, MAX_HP - 2, "low-tier blast hits the last rival once");
+        assert_eq!(g.players[1].hp, MAX_HP - 1, "low-tier blast hits the last rival for 1");
         assert!(g.discard.contains(&c("3C")) && g.discard.contains(&c("AS")));
         assert_eq!(g.alive_count(), 2);
         assert_eq!(g.current, 1);
@@ -4380,7 +4368,7 @@ mod tests {
     #[test]
     fn non_face_partners_invoke_pair_magic() {
         // 3♣ + A♠ invokes Black Magic: pip sum 4 = low tier, so Cursed
-        // Fireball deals 2 to each target and costs 1 self-damage.
+        // Fireball deals 1 to each target and costs 1 self-damage.
         let mut g = table();
         deal(
             &mut g,
@@ -4390,8 +4378,8 @@ mod tests {
         assert_eq!(info.pip_sum, 4);
         g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2], [0, 1]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "pip 4 costs 1 HP");
-        assert_eq!(g.players[1].hp, MAX_HP - 2, "low-tier Cursed Fireball deals 2");
-        assert_eq!(g.players[2].hp, MAX_HP - 2);
+        assert_eq!(g.players[1].hp, MAX_HP - 1, "low-tier Cursed Fireball deals 1");
+        assert_eq!(g.players[2].hp, MAX_HP - 1);
         assert!(g.discard.contains(&c("3C")) && g.discard.contains(&c("AS")));
         assert!(g.players[HUMAN].hand.contains(&c("6H")) && g.players[HUMAN].hand.contains(&c("9D")));
 
@@ -4421,11 +4409,11 @@ mod tests {
 
     #[test]
     fn chosen_pair_pips_scale_every_spell_and_reward_opposite_choices() {
-        // Cursed Fireball: low 2 / mid 3 / high 4 per target, fixed 1 self-damage.
+        // Cursed Fireball: low 1 / mid 2 / high 3 per target, fixed 1 self-damage.
         for (hand, pair, expected) in [
-            (vec![c("3C"), c("AS"), c("4C"), c("6C")], [0, 1], 2),
-            (vec![c("3C"), c("7C"), c("4C"), c("6C")], [0, 1], 3),
-            (vec![c("7C"), c("10S"), c("4C"), c("6C")], [0, 1], 4),
+            (vec![c("3C"), c("AS"), c("4C"), c("6C")], [0, 1], 1),
+            (vec![c("3C"), c("7C"), c("4C"), c("6C")], [0, 1], 2),
+            (vec![c("7C"), c("10S"), c("4C"), c("6C")], [0, 1], 3),
         ] {
             let mut g = table();
             deal(
@@ -4797,23 +4785,24 @@ mod tests {
     }
 
     #[test]
-    fn reclaim_draws_two_bottoms_one_and_buries_cursed_queen_safely() {
+    fn reclaim_draws_three_bottoms_one_and_buries_cursed_queen_safely() {
         let mut g = table();
         deal(
             &mut g,
             [vec![c("10H"), c("QS"), c("6S"), c("4D")], vec![c("3C"), c("5C"), c("7C")], vec![c("8C"), c("9C")], vec![c("JC"), c("QC")]],
         );
         let deck_len = g.deck.len();
-        let top_two: Vec<Card> = g.deck.iter().take(2).copied().collect();
+        let top_three: Vec<Card> = g.deck.iter().take(3).copied().collect();
         g.play_ten(HUMAN, 0);
         assert!(matches!(g.awaiting, Some(Await::Bottom { count: 1 })));
-        assert_eq!(g.players[HUMAN].hand.len(), 5, "3 kept + 2 drawn");
-        assert!(g.players[HUMAN].hand.contains(&top_two[0]));
-        assert!(g.players[HUMAN].hand.contains(&top_two[1]));
-        assert_eq!(g.deck.len(), deck_len - 2);
+        assert_eq!(g.players[HUMAN].hand.len(), 6, "3 kept + 3 drawn");
+        for card in &top_three {
+            assert!(g.players[HUMAN].hand.contains(card));
+        }
+        assert_eq!(g.deck.len(), deck_len - 3);
         let q_idx = g.players[HUMAN].hand.iter().position(|x| *x == c("QS")).unwrap();
         g.submit_bottom(&[q_idx]);
-        assert_eq!(g.players[HUMAN].hand.len(), 4);
+        assert_eq!(g.players[HUMAN].hand.len(), 5);
         assert_eq!(g.deck.back(), Some(&c("QS")), "Cursed Queen goes to the bottom of the deck");
         assert!(!g.discard.contains(&c("QS")));
         assert!(g.players[HUMAN].alive, "bottoming Cursed Queen is safe");
@@ -4847,6 +4836,31 @@ mod tests {
         assert!(!log.contains("4 of Hearts") && !log.contains("3 of Diamonds"), "gift cards stay secret: {log}");
         assert!(!g.human_notes.contains_key(&2), "observer loses track after a secret exchange");
         assert!(!g.ai_memory[3].known.contains_key(&2), "third-party AI also loses track");
+    }
+
+    #[test]
+    fn king_gift_draws_before_swap_and_can_gift_the_drawn_card() {
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("KH"), c("8C")], vec![c("3C"), c("4D")], vec![c("8D")], vec![c("9D")]],
+        );
+        g.deck.clear();
+        g.deck.push_back(c("AS"));
+        g.play_court(HUMAN, 0, Some(1), None);
+        assert!(matches!(g.awaiting, Some(Await::KingGift { opponent: 1, human_is_caster: true, .. })));
+        assert_eq!(g.players[HUMAN].hand, vec![c("8C"), c("AS")], "King spent, card drawn before choosing");
+        assert!(log_text(&g).contains("You draw a card."));
+        g.submit_king_gift(1);
+        assert_eq!(g.players[HUMAN].hand, vec![c("8C"), c("3C")], "drawn Ace swapped for Morvan's gift");
+        assert!(g.players[1].hand.contains(&c("AS")));
+        // King's Gift is free: the caster keeps their turn for a normal play.
+        assert_eq!(g.phase, Phase::HumanTurn);
+        assert_eq!(g.current, HUMAN);
+        g.play_eight(HUMAN, 0);
+        assert_eq!(g.players[HUMAN].ward, 3);
+        assert_eq!(g.phase, Phase::AiTurn);
+        assert_eq!(g.current, 1);
     }
 
     #[test]
@@ -4988,8 +5002,8 @@ mod tests {
         g.heat = 1;
         g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2], [0, 1]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "Cursed Fireball costs 1 self-damage");
-        assert_eq!(g.players[1].hp, MAX_HP - 3, "low-tier blast 2 + heat 1");
-        assert_eq!(g.players[2].hp, MAX_HP - 3);
+        assert_eq!(g.players[1].hp, MAX_HP - 2, "low-tier blast 1 + heat 1");
+        assert_eq!(g.players[2].hp, MAX_HP - 2);
 
         // Caster at 1 HP falls to the self-damage, but both blasts still land.
         let mut g = table();
@@ -5000,8 +5014,8 @@ mod tests {
         g.players[HUMAN].hp = 1;
         g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2], [0, 1]);
         assert!(!g.players[HUMAN].alive);
-        assert_eq!(g.players[1].hp, MAX_HP - 2);
-        assert_eq!(g.players[2].hp, MAX_HP - 2);
+        assert_eq!(g.players[1].hp, MAX_HP - 1);
+        assert_eq!(g.players[2].hp, MAX_HP - 1);
         assert_eq!(g.phase, Phase::AiTurn);
         assert_eq!(g.current, 1);
 
@@ -5013,10 +5027,10 @@ mod tests {
         );
         g.players[1].fire_shield = true;
         g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2], [0, 1]);
-        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1 - 2, "1 self-damage + reflected 2");
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1 - 1, "1 self-damage + reflected 1");
         assert_eq!(g.players[1].hp, MAX_HP);
         assert!(!g.players[1].fire_shield, "Fire Shield is consumed");
-        assert_eq!(g.players[2].hp, MAX_HP - 2);
+        assert_eq!(g.players[2].hp, MAX_HP - 1);
     }
 
     #[test]
@@ -5056,6 +5070,17 @@ mod tests {
         g.players[HUMAN].hp = 8;
         g.play_red_pair(HUMAN, RedSpell::MendingBubble, [0, 1]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP);
+        assert_eq!(g.players[HUMAN].ward, 1, "excess healing becomes Ward");
+
+        // At full health, the whole heal becomes Ward.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("7H"), c("10H"), c("5D"), c("6D")], vec![c("2H"), c("2C")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
+        );
+        g.play_red_pair(HUMAN, RedSpell::MendingBubble, [0, 1]);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP);
+        assert_eq!(g.players[HUMAN].ward, 5, "full-health high-pip Mending gives 5 Ward");
 
         // Court Ward blocks all targeting until the human's next turn.
         let mut g = table();
@@ -5236,25 +5261,7 @@ mod tests {
         );
         g.play_joker_copy(HUMAN, 0, CopySpell::Ten, None);
         assert!(matches!(g.awaiting, Some(Await::Bottom { count: 1 })));
-        assert_eq!(g.players[HUMAN].hand.len(), 4);
-
-        // Copy Stoke
-        let mut g = table();
-        deal(
-            &mut g,
-            [vec![joker(0), c("4D"), c("5C")], vec![c("7H"), c("5D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
-        );
-        let before = g.players[HUMAN].hand.len();
-        g.play_joker_copy(HUMAN, 0, CopySpell::Stoke, None);
-        assert_eq!(g.players[HUMAN].hand.len(), before, "Joker discarded, one card drawn");
-        assert!(g.discard.contains(&joker(0)));
-        assert_eq!(g.phase, Phase::HumanTurn, "borrowed Stoke is a free action");
-        assert_eq!(g.current, HUMAN);
-        // The drawn Ace (top of the undealt deck) can still be played this turn.
-        let ace_idx = g.players[HUMAN].hand.iter().position(|x| *x == c("AS")).unwrap();
-        g.play_ace(HUMAN, ace_idx, 1);
-        assert_eq!(g.players[1].hp, MAX_HP - 2);
-        assert_eq!(g.phase, Phase::AiTurn);
+        assert_eq!(g.players[HUMAN].hand.len(), 5, "Joker spent, 3 drawn");
 
         // Pair Joker with a single black low: pip = low + 3 for that colour.
         let mut g = table();
@@ -5271,8 +5278,8 @@ mod tests {
         assert!(red.iter().any(|p| p.indices == [2, 3] && p.pip_sum == 14));
         g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2], [0, 1]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "pip 6 costs 1 HP");
-        assert_eq!(g.players[1].hp, MAX_HP - 2, "low-tier Cursed Fireball deals 2");
-        assert_eq!(g.players[2].hp, MAX_HP - 2);
+        assert_eq!(g.players[1].hp, MAX_HP - 1, "low-tier Cursed Fireball deals 1");
+        assert_eq!(g.players[2].hp, MAX_HP - 1);
         assert!(g.discard.contains(&joker(0)) && g.discard.contains(&c("3C")));
         assert!(g.players[HUMAN].hand.contains(&c("5H")) && g.players[HUMAN].hand.contains(&c("9D")));
     }
@@ -5298,8 +5305,8 @@ mod tests {
         g.players[HUMAN].fire_shield = true;
         g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2], [0, 1]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "self-cost is not reflected");
-        assert_eq!(g.players[1].hp, MAX_HP - 2, "Fire Shield did not add reflection damage");
-        assert_eq!(g.players[2].hp, MAX_HP - 2);
+        assert_eq!(g.players[1].hp, MAX_HP - 1, "Fire Shield did not add reflection damage");
+        assert_eq!(g.players[2].hp, MAX_HP - 1);
         assert!(g.players[HUMAN].fire_shield, "Fire Shield still waits for a rival's card");
     }
 
@@ -5335,19 +5342,13 @@ mod tests {
             g.awaiting = None;
             g.players[HUMAN].hand = vec![card];
             let avail = g.card_action_available(HUMAN, 0);
-            if card.court() == Some(CourtCard::KingOfHearts) {
-                assert!(!avail, "King's Gift needs a partner in hand");
-                g.players[HUMAN].hand = vec![card, c("4D")];
-                assert!(g.card_action_available(HUMAN, 0));
-            } else {
-                assert!(avail, "{} should be selectable", card.name());
-            }
+            assert!(avail, "{} should be selectable", card.name());
         }
         g.players[HUMAN].hand = vec![c("QS")];
         g.players[HUMAN].alive = true;
         assert!(!g.card_action_available(HUMAN, 0));
-        // Joker only copies the six basic spells.
-        assert_eq!(CopySpell::ALL.len(), 6);
+        // Joker only copies the five basic spells.
+        assert_eq!(CopySpell::ALL.len(), 5);
         assert!(CopySpell::ALL.iter().all(|s| s.name().contains("·")));
         // Guess still names ranks, with Cursed Queen and Joker as their own guesses.
         assert!(Guess::CursedQueen.matches(c("QS")));
@@ -5634,8 +5635,8 @@ mod tests {
         g2.phase = Phase::AiTurn;
         g2.play_black_pair(1, BlackSpell::CursedFireball, &[HUMAN, 2], [0, 1]);
         assert_eq!(g2.players[1].hp, MAX_HP - 2, "1 self-cost + 1 Hex");
-        assert_eq!(g2.players[HUMAN].hp, MAX_HP - 2, "low-tier Cursed Fireball 2");
-        assert_eq!(g2.players[2].hp, MAX_HP - 2);
+        assert_eq!(g2.players[HUMAN].hp, MAX_HP - 1, "low-tier Cursed Fireball 1");
+        assert_eq!(g2.players[2].hp, MAX_HP - 1);
 
         // Fire Shield prevents the hit before Hex applies: the hexed target
         // takes nothing, and the caster suffers the normal 2 reflection.
@@ -5855,8 +5856,7 @@ mod tests {
         assert_eq!(g.current, HUMAN);
         assert_eq!(g.turn_number, turn, "no new turn begins");
         assert_eq!(g.queue.len(), 0);
-        // A second Stoke in the same turn is rejected — even though the
-        // replacement is another 3–7.
+        // A second Stoke in the same turn is rejected.
         g.play_stoke(HUMAN, 1);
         assert_eq!(g.players[HUMAN].hand, vec![c("AS"), c("4C")]);
         assert_eq!(g.players[HUMAN].hand.len(), 2);
@@ -5880,30 +5880,28 @@ mod tests {
     }
 
     #[test]
-    fn joker_as_stoke_is_free_and_shares_the_once_per_turn_limit() {
+    fn stoke_can_discard_any_card_except_cursed_queen() {
         let mut g = table();
         deal(
             &mut g,
-            [vec![joker(0), joker(1), c("KS")], vec![c("2H")], vec![c("5D")], vec![c("6D")]],
+            [vec![c("KS"), c("QS"), c("4C")], vec![c("2H")], vec![c("5D")], vec![c("6D")]],
         );
         g.deck.clear();
-        g.deck.extend([c("4C"), c("8C"), c("9C")]);
+        g.deck.extend([c("5C"), c("8C"), c("9C")]);
         g.discard.clear();
-        g.play_joker_copy(HUMAN, 0, CopySpell::Stoke, None);
+
+        // Cursed Queen cannot be Stoked.
+        g.play_stoke(HUMAN, 1);
+        assert!(!g.players[HUMAN].stoked_this_turn);
+        assert!(g.players[HUMAN].hand.contains(&c("QS")));
+
+        // A King can be Stoked; the turn continues.
+        g.play_stoke(HUMAN, 0);
         assert!(g.players[HUMAN].stoked_this_turn);
-        assert_eq!(g.phase, Phase::HumanTurn, "borrowed Stoke keeps the turn");
-        assert_eq!(g.players[HUMAN].hand, vec![joker(1), c("KS"), c("4C")]);
-        assert!(g.discard.contains(&joker(0)));
-        // A second Joker cannot Stoke again this turn; it is not spent.
-        g.play_joker_copy(HUMAN, 0, CopySpell::Stoke, None);
-        assert_eq!(g.players[HUMAN].hand, vec![joker(1), c("KS"), c("4C")]);
-        assert!(!g.discard.contains(&joker(1)));
+        assert_eq!(g.players[HUMAN].hand, vec![c("QS"), c("4C"), c("5C")]);
+        assert!(g.discard.contains(&c("KS")));
         assert_eq!(g.phase, Phase::HumanTurn);
-        // The Joker can still copy a different spell and end the turn.
-        g.play_joker_copy(HUMAN, 0, CopySpell::Eight, None);
-        assert_eq!(g.players[HUMAN].ward, 3);
-        assert_eq!(g.phase, Phase::AiTurn);
-        assert_eq!(g.current, 1);
+        assert_eq!(g.current, HUMAN);
     }
 
     #[test]
@@ -5927,7 +5925,7 @@ mod tests {
         g.play_eight(1, 0);
         assert_eq!(shots_since(&g, at), vec![(1, 1, Ward)]);
 
-        // Reclaim: draw 2 / bottom 1 lands on the caster.
+        // Reclaim: draw 3 / bottom 1 lands on the caster.
         let mut g = table();
         turn_of(&mut g, 1);
         g.players[1].hand = vec![c("10C"), c("4H"), c("5H")];
@@ -6179,12 +6177,6 @@ mod tests {
             g.players[2].hand = target;
             g
         };
-
-        let mut g = setup(vec![joker(0), c("4C")], vec![]);
-        g.deck.push_back(c("AS"));
-        let at = g.log.len();
-        g.play_joker_copy(1, 0, CopySpell::Stoke, None);
-        assert_eq!(shots_since(&g, at), vec![(1, 1, Draw)]);
 
         let mut g = setup(vec![joker(0), c("KS")], vec![c("3D")]);
         let at = g.log.len();

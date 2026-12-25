@@ -2,16 +2,15 @@
 //! guess prompts, peeks, Cursed Queen confirmation and the end-of-game summary.
 
 use bevy::picking::hover::Hovered;
+use bevy::picking::Pickable;
 use bevy::prelude::*;
-use bevy::ui::widget::NodeImageMode;
+use bevy::ui::{widget::NodeImageMode, ScrollPosition};
+use bevy::ui_widgets::{Button, ScrollArea};
 
 use crate::game::*;
 use crate::layout::LayoutMetrics;
 use crate::rules::{RULES, RULES_PAGE_COUNT};
 use crate::ui::*;
-
-pub const LOG_PER_PAGE: usize = 8;
-pub const DISCARD_PER_PAGE: usize = 15;
 
 pub fn spawn_overlays(
     board: &mut ChildSpawnerCommands,
@@ -73,8 +72,9 @@ pub fn spawn_overlays(
         match overlay {
             Overlay::Rules { page, from } => spawn_rules(board, f, ui, layout, *page, *from),
             Overlay::GameMenu => spawn_game_menu(board, f, ui, layout),
-            Overlay::Log { page } => spawn_log(board, f, ui, layout, *page),
-            Overlay::DiscardPile { page } => spawn_discard_pile(board, f, art, ui, layout, *page),
+            Overlay::Log => spawn_log(board, f, ui, layout),
+            Overlay::DiscardPile => spawn_discard_pile(board, f, art, ui, layout),
+            Overlay::OpponentHand { pid } => spawn_opponent_hand(board, f, art, ui, layout, *pid),
             Overlay::JokerSpells { idx } => spawn_joker_spells(board, f, ui, layout, *idx),
             Overlay::Guess { source, target } => {
                 spawn_guess_modal(board, f, art, ui, layout, source, *target)
@@ -141,6 +141,7 @@ fn spawn_backdrop(board: &mut ChildSpawnerCommands, alpha: u8, build: impl FnOnc
     board
         .spawn((
             backdrop_node(),
+            GlobalZIndex(500),
             BackgroundColor(Color::srgba_u8(2, 5, 11, alpha)),
         ))
         .with_children(build);
@@ -509,15 +510,10 @@ fn spawn_log(
     f: &Fonts,
     ui: &UiState,
     layout: &LayoutMetrics,
-    page: usize,
 ) {
     let compact = layout.is_compact();
     let log = &ui.view().log;
     let total = log.len();
-    let max_page = total.saturating_sub(1) / LOG_PER_PAGE;
-    let page = page.min(max_page);
-    let end = total.saturating_sub(page * LOG_PER_PAGE);
-    let start = end.saturating_sub(LOG_PER_PAGE);
 
     spawn_backdrop(board, 195, |b| {
         b.spawn(modal_node(layout, 1000.0, 760.0)).with_children(|m| {
@@ -541,7 +537,11 @@ fn spawn_log(
                 });
                 label(
                     head,
-                    format!("PAGE {} / {}", page + 1, max_page.max(0) + 1),
+                    if total == 0 {
+                        "EMPTY".to_string()
+                    } else {
+                        format!("{} ENTRIES · NEWEST FIRST", total)
+                    },
                     &f.heading_bold,
                     if compact { 10.6 } else { 12.5 },
                     MUTED,
@@ -556,18 +556,35 @@ fn spawn_log(
                 },
                 BackgroundColor(Color::srgba_u8(202, 160, 82, 110)),
             ));
-            m.spawn(Node {
-                width: Val::Percent(100.0),
-                flex_grow: 1.0,
-                min_height: Val::Px(0.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(if compact { 3.0 } else { 5.0 }),
-                overflow: Overflow::clip(),
-                padding: UiRect::px(0.0, 0.0, 2.0, 2.0),
-                ..default()
-            })
+            m.spawn((
+                ScrollArea,
+                ScrollPosition(Vec2::ZERO),
+                Node {
+                    width: Val::Percent(100.0),
+                    flex_grow: 1.0,
+                    min_height: Val::Px(0.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(if compact { 3.0 } else { 5.0 }),
+                    overflow: Overflow::scroll_y(),
+                    padding: UiRect::px(0.0, 8.0, 2.0, 2.0),
+                    ..default()
+                },
+            ))
             .with_children(|list| {
-                for entry in log[start..end].iter().rev() {
+                if log.is_empty() {
+                    list.spawn(Node {
+                        width: Val::Percent(100.0),
+                        flex_grow: 1.0,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    })
+                    .with_children(|empty| {
+                        label(empty, "The chronicle is empty.", &f.body_italic, 17.0, MUTED);
+                    });
+                    return;
+                }
+                for entry in log.iter().rev() {
                     list.spawn((
                         Node {
                             width: Val::Percent(100.0),
@@ -621,61 +638,23 @@ fn spawn_log(
                 ..default()
             })
             .with_children(|foot| {
-                if page == 0 {
-                    disabled_button(
-                        foot,
-                        Node {
-                            width: Val::Px(if compact { 96.0 } else { 124.0 }),
-                            height: Val::Px(foot_h),
-                            ..default()
-                        },
-                        "NEWER",
-                        &f.heading_bold,
-                        if compact { 11.4 } else { 13.5 },
-                    );
-                } else {
-                    small_close_button(foot, f, Action::LogNewer, "NEWER", if compact { 96.0 } else { 124.0 });
-                }
-                label(foot, "Newest first.", &f.body_italic, if compact { 11.6 } else { 14.0 }, MUTED);
-                foot.spawn(Node {
-                    flex_direction: FlexDirection::Row,
-                    column_gap: Val::Px(8.0),
-                    align_items: AlignItems::Center,
-                    ..default()
-                })
-                .with_children(|r| {
-                    if page + 1 <= max_page && total > 0 {
-                        small_close_button(r, f, Action::LogOlder, "OLDER", if compact { 92.0 } else { 118.0 });
-                    } else {
-                        disabled_button(
-                            r,
-                            Node {
-                                width: Val::Px(if compact { 92.0 } else { 118.0 }),
-                                height: Val::Px(foot_h),
-                                ..default()
-                            },
-                            "OLDER",
-                            &f.heading_bold,
-                            if compact { 11.4 } else { 13.5 },
-                        );
-                    }
-                    text_button(
-                        r,
-                        Action::CloseOverlay,
-                        &ButtonLook {
-                            radius: 9.0,
-                            ..ButtonLook::primary()
-                        },
-                        Node {
-                            width: Val::Px(if compact { 100.0 } else { 130.0 }),
-                            height: Val::Px(foot_h),
-                            ..default()
-                        },
-                        "CLOSE",
-                        &f.heading_black,
-                        if compact { 12.0 } else { 14.5 },
-                    );
-                });
+                label(foot, "Newest first · scroll to browse.", &f.body_italic, if compact { 11.6 } else { 14.0 }, MUTED);
+                text_button(
+                    foot,
+                    Action::CloseOverlay,
+                    &ButtonLook {
+                        radius: 9.0,
+                        ..ButtonLook::primary()
+                    },
+                    Node {
+                        width: Val::Px(if compact { 100.0 } else { 130.0 }),
+                        height: Val::Px(foot_h),
+                        ..default()
+                    },
+                    "CLOSE",
+                    &f.heading_black,
+                    if compact { 12.0 } else { 14.5 },
+                );
             });
         });
     });
@@ -690,13 +669,13 @@ fn spawn_discard_pile(
     art: &Art,
     ui: &UiState,
     layout: &LayoutMetrics,
-    page: usize,
 ) {
     let compact = layout.is_compact();
     let portrait = layout.is_portrait();
     let (modal_w, _modal_h) = layout.modal_size(1220.0, 760.0);
-    let pad_x = if compact { 16.0 } else { 24.0 };
-    let inner_w = (modal_w - pad_x * 2.0 - 4.0).max(240.0);
+    let pad_x = modal_pad_x(compact);
+    let scroll_gutter = 8.0;
+    let inner_w = (modal_w - pad_x * 2.0 - MODAL_BORDER_W * 2.0 - scroll_gutter).max(240.0);
     let cols = if portrait { 3 } else { 5 };
     let gap_x = if compact { 6.0 } else { 10.0 };
     let item_w = ((inner_w - gap_x * (cols - 1) as f32) / cols as f32).floor().max(110.0);
@@ -706,17 +685,11 @@ fn spawn_discard_pile(
 
     let game = ui.view();
     let total = game.discard.len();
-    let max_page = total.saturating_sub(1) / DISCARD_PER_PAGE;
-    let page = page.min(max_page);
-    let start = page * DISCARD_PER_PAGE;
-    let end = (start + DISCARD_PER_PAGE).min(total);
     let entries: Vec<(usize, crate::game::Card)> = game
         .discard
         .iter()
         .enumerate()
         .rev()
-        .skip(start)
-        .take(end.saturating_sub(start))
         .map(|(i, c)| (i + 1, *c))
         .collect();
 
@@ -762,34 +735,47 @@ fn spawn_discard_pile(
                 BackgroundColor(Color::srgba_u8(202, 160, 82, 110)),
             ));
 
-            m.spawn(Node {
-                width: Val::Percent(100.0),
-                flex_grow: 1.0,
-                min_height: Val::Px(0.0),
-                flex_direction: FlexDirection::Row,
-                flex_wrap: FlexWrap::Wrap,
-                align_content: AlignContent::FlexStart,
-                justify_content: JustifyContent::FlexStart,
-                column_gap: Val::Px(gap_x),
-                row_gap: Val::Px(if compact { 6.0 } else { 8.0 }),
-                padding: UiRect::px(0.0, 0.0, 4.0, 2.0),
-                overflow: Overflow::clip(),
-                ..default()
-            })
-            .with_children(|grid| {
+            m.spawn((
+                ScrollArea,
+                ScrollPosition(Vec2::ZERO),
+                Node {
+                    width: Val::Percent(100.0),
+                    flex_grow: 1.0,
+                    min_height: Val::Px(0.0),
+                    flex_direction: FlexDirection::Column,
+                    padding: UiRect::px(0.0, scroll_gutter, 4.0, 2.0),
+                    overflow: Overflow::scroll_y(),
+                    ..default()
+                },
+            ))
+            .with_children(|scroll| {
                 if entries.is_empty() {
-                    grid.spawn(Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Percent(100.0),
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::Center,
-                        ..default()
-                    })
-                    .with_children(|empty| {
-                        label(empty, "The discard pile is empty.", &f.body_italic, 17.0, MUTED);
-                    });
+                    scroll
+                        .spawn(Node {
+                            width: Val::Percent(100.0),
+                            flex_grow: 1.0,
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        })
+                        .with_children(|empty| {
+                            label(empty, "The discard pile is empty.", &f.body_italic, 17.0, MUTED);
+                        });
                     return;
                 }
+                scroll
+                    .spawn(Node {
+                        width: Val::Percent(100.0),
+                        flex_shrink: 0.0,
+                        flex_direction: FlexDirection::Row,
+                        flex_wrap: FlexWrap::Wrap,
+                        align_content: AlignContent::FlexStart,
+                        justify_content: JustifyContent::FlexStart,
+                        column_gap: Val::Px(gap_x),
+                        row_gap: Val::Px(if compact { 6.0 } else { 8.0 }),
+                        ..default()
+                    })
+                    .with_children(|grid| {
                 for (order, card) in entries {
                     let newest = order == total;
                     let oldest = order == 1;
@@ -846,6 +832,8 @@ fn spawn_discard_pile(
                                 image_mode: NodeImageMode::Stretch,
                                 ..default()
                             },
+                            Hovered::default(),
+                            CardTooltip { card },
                         ));
                         item.spawn(Node {
                             flex_grow: 1.0,
@@ -875,6 +863,7 @@ fn spawn_discard_pile(
                         });
                     });
                 }
+                    });
             });
 
             let foot_h = if compact { 34.0 } else { 40.0 };
@@ -888,67 +877,302 @@ fn spawn_discard_pile(
                 ..default()
             })
             .with_children(|foot| {
-                if page == 0 {
-                    disabled_button(
-                        foot,
-                        Node {
-                            width: Val::Px(if compact { 96.0 } else { 124.0 }),
-                            height: Val::Px(foot_h),
-                            ..default()
-                        },
-                        "NEWER",
-                        &f.heading_bold,
-                        if compact { 11.4 } else { 13.0 },
-                    );
-                } else {
-                    small_close_button(foot, f, Action::DiscardNewer, "NEWER", if compact { 96.0 } else { 124.0 });
-                }
                 label(
                     foot,
-                    format!("PAGE {} / {}", page + 1, max_page.max(0) + 1),
-                    &f.heading_bold,
-                    if compact { 10.2 } else { 11.8 },
+                    "Newest first · scroll to browse.",
+                    &f.body_italic,
+                    if compact { 11.6 } else { 14.0 },
                     MUTED,
                 );
-                foot.spawn(Node {
-                    flex_direction: FlexDirection::Row,
-                    column_gap: Val::Px(8.0),
-                    align_items: AlignItems::Center,
+                text_button(
+                    foot,
+                    Action::CloseOverlay,
+                    &ButtonLook {
+                        radius: 9.0,
+                        ..ButtonLook::primary()
+                    },
+                    Node {
+                        width: Val::Px(if compact { 100.0 } else { 130.0 }),
+                        height: Val::Px(foot_h),
+                        ..default()
+                    },
+                    "CLOSE",
+                    &f.heading_black,
+                    if compact { 12.0 } else { 14.0 },
+                );
+            });
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// OPPONENT HAND
+// ---------------------------------------------------------------------------
+fn spawn_opponent_hand(
+    board: &mut ChildSpawnerCommands,
+    f: &Fonts,
+    art: &Art,
+    ui: &UiState,
+    layout: &LayoutMetrics,
+    pid: usize,
+) {
+    let compact = layout.is_compact();
+    let portrait = layout.is_portrait();
+    let game = ui.view();
+    let player = &game.players[pid];
+    let known = game.human_notes.get(&pid).cloned().unwrap_or_default();
+    let hand_len = player.hand.len();
+    let seen_count = known.len().min(hand_len);
+    let unseen = hand_len.saturating_sub(seen_count);
+    let name = player.name.clone();
+
+    let (modal_w, _) = layout.modal_size(1080.0, 700.0);
+    let pad_x = modal_pad_x(compact);
+    let scroll_gutter = 8.0;
+    let inner_w =
+        (modal_w - pad_x * 2.0 - MODAL_BORDER_W * 2.0 - scroll_gutter).max(200.0);
+    let cols = if portrait {
+        3
+    } else if compact {
+        4
+    } else {
+        5
+    };
+    let gap = if compact { 7.0 } else { 9.0 };
+    let card_w = ((inner_w - gap * (cols - 1) as f32) / cols as f32)
+        .floor()
+        .clamp(72.0, 142.0);
+    let card_h = (card_w * 1.4).round();
+
+    spawn_backdrop(board, 205, |b| {
+        b.spawn(modal_node(layout, 1080.0, 700.0)).with_children(|m| {
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(2.0),
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(|h| {
+                label(
+                    h,
+                    "OPPONENT HAND · ONLY YOU SEE THIS",
+                    &f.heading_bold,
+                    if compact { 9.8 } else { 12.0 },
+                    GOLD,
+                );
+                label(
+                    h,
+                    &format!("{}'S HAND", name.to_uppercase()),
+                    &f.title,
+                    if compact || portrait { 24.0 } else { 34.0 },
+                    GOLD_BRIGHT,
+                );
+                let subtitle = if hand_len == 0 {
+                    "Their hand is empty.".to_string()
+                } else if unseen == 0 {
+                    format!(
+                        "All {} card{} are known to you.",
+                        hand_len,
+                        if hand_len == 1 { "" } else { "s" }
+                    )
+                } else {
+                    format!(
+                        "{} of {} cards seen · {} hidden",
+                        seen_count, hand_len, unseen
+                    )
+                };
+                label_wrap(
+                    h,
+                    &subtitle,
+                    &f.body,
+                    if compact { 12.6 } else { 16.5 },
+                    Color::srgba_u8(228, 214, 188, 242),
+                    Justify::Center,
+                );
+            });
+            m.spawn((
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(1.0),
+                    flex_shrink: 0.0,
                     ..default()
-                })
-                .with_children(|r| {
-                    if page < max_page && total > 0 {
-                        small_close_button(r, f, Action::DiscardOlder, "OLDER", if compact { 92.0 } else { 118.0 });
-                    } else {
-                        disabled_button(
-                            r,
-                            Node {
-                                width: Val::Px(if compact { 92.0 } else { 118.0 }),
-                                height: Val::Px(foot_h),
-                                ..default()
-                            },
-                            "OLDER",
-                            &f.heading_bold,
-                            if compact { 11.4 } else { 13.0 },
-                        );
-                    }
-                    text_button(
-                        r,
-                        Action::CloseOverlay,
-                        &ButtonLook {
-                            radius: 9.0,
-                            ..ButtonLook::primary()
-                        },
-                        Node {
-                            width: Val::Px(if compact { 100.0 } else { 130.0 }),
-                            height: Val::Px(foot_h),
+                },
+                BackgroundColor(Color::srgba_u8(202, 160, 82, 110)),
+            ));
+            m.spawn((
+                ScrollArea,
+                ScrollPosition(Vec2::ZERO),
+                Node {
+                    width: Val::Percent(100.0),
+                    flex_grow: 1.0,
+                    min_height: Val::Px(0.0),
+                    flex_direction: FlexDirection::Column,
+                    overflow: Overflow::scroll_y(),
+                    padding: UiRect::px(0.0, scroll_gutter, 4.0, 2.0),
+                    ..default()
+                },
+            ))
+            .with_children(|scroll| {
+                if hand_len == 0 {
+                    scroll
+                        .spawn(Node {
+                            width: Val::Percent(100.0),
+                            flex_grow: 1.0,
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::Center,
                             ..default()
-                        },
-                        "CLOSE",
-                        &f.heading_black,
-                        if compact { 12.0 } else { 14.0 },
-                    );
-                });
+                        })
+                        .with_children(|empty| {
+                            label(empty, "Their hand is empty.", &f.body_italic, 17.0, MUTED);
+                        });
+                    return;
+                }
+                scroll
+                    .spawn(Node {
+                        width: Val::Percent(100.0),
+                        flex_shrink: 0.0,
+                        flex_direction: FlexDirection::Row,
+                        flex_wrap: FlexWrap::Wrap,
+                        align_content: AlignContent::FlexStart,
+                        justify_content: JustifyContent::Center,
+                        column_gap: Val::Px(gap),
+                        row_gap: Val::Px(gap),
+                        ..default()
+                    })
+                    .with_children(|grid| {
+                        for card in known.iter().take(seen_count) {
+                            grid.spawn(Node {
+                                width: Val::Px(card_w),
+                                flex_direction: FlexDirection::Column,
+                                align_items: AlignItems::Center,
+                                row_gap: Val::Px(4.0),
+                                ..default()
+                            })
+                            .with_children(|tile| {
+                                tile.spawn((
+                                    Node {
+                                        width: Val::Px(card_w),
+                                        height: Val::Px(card_h),
+                                        flex_shrink: 0.0,
+                                        border: UiRect::all(Val::Px(2.0)),
+                                        overflow: Overflow::clip(),
+                                        border_radius: BorderRadius::all(Val::Px(9.0)),
+                                        ..default()
+                                    },
+                                    BorderColor::all(CYAN),
+                                    BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
+                                    ImageNode {
+                                        image: art.cards[card.id as usize].clone(),
+                                        image_mode: NodeImageMode::Stretch,
+                                        ..default()
+                                    },
+                                    Hovered::default(),
+                                    CardTooltip { card: *card },
+                                ));
+                                label_wrap(
+                                    tile,
+                                    card.name(),
+                                    &f.sans_bold,
+                                    if compact { 9.2 } else { 10.6 },
+                                    BONE,
+                                    Justify::Center,
+                                );
+                            });
+                        }
+                        if unseen > 0 {
+                            grid.spawn(Node {
+                                width: Val::Px(card_w),
+                                flex_direction: FlexDirection::Column,
+                                align_items: AlignItems::Center,
+                                row_gap: Val::Px(4.0),
+                                ..default()
+                            })
+                            .with_children(|tile| {
+                                tile.spawn((
+                                    Node {
+                                        width: Val::Px(card_w),
+                                        height: Val::Px(card_h),
+                                        flex_shrink: 0.0,
+                                        align_items: AlignItems::Center,
+                                        justify_content: JustifyContent::Center,
+                                        border: UiRect::all(Val::Px(1.5)),
+                                        overflow: Overflow::clip(),
+                                        border_radius: BorderRadius::all(Val::Px(9.0)),
+                                        ..default()
+                                    },
+                                    BorderColor::all(Color::srgba_u8(170, 134, 76, 210)),
+                                    BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
+                                    ImageNode {
+                                        image: art.card_back.clone(),
+                                        color: Color::srgba(0.62, 0.64, 0.72, 1.0),
+                                        image_mode: NodeImageMode::Stretch,
+                                        ..default()
+                                    },
+                                ))
+                                .with_children(|stack| {
+                                    stack
+                                        .spawn((
+                                            Node {
+                                                padding: UiRect::px(6.0, 6.0, 2.0, 2.0),
+                                                border_radius: BorderRadius::all(Val::Px(6.0)),
+                                                border: UiRect::all(Val::Px(1.0)),
+                                                ..default()
+                                            },
+                                            BackgroundColor(Color::srgba_u8(8, 14, 24, 232)),
+                                            BorderColor::all(GOLD),
+                                        ))
+                                        .with_children(|b| {
+                                            label(b, format!("×{unseen}"), &f.sans_bold, 11.5, GOLD_BRIGHT);
+                                        });
+                                });
+                                label_wrap(
+                                    tile,
+                                    &format!("HIDDEN ×{}", unseen),
+                                    &f.sans_bold,
+                                    if compact { 9.2 } else { 10.6 },
+                                    MUTED,
+                                    Justify::Center,
+                                );
+                            });
+                        }
+                    });
+            });
+            let foot_h = if compact { 34.0 } else { 40.0 };
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(foot_h + 2.0),
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(|foot| {
+                label(
+                    foot,
+                    "Only you can see these cards.",
+                    &f.body_italic,
+                    if compact { 11.6 } else { 14.0 },
+                    MUTED,
+                );
+                text_button(
+                    foot,
+                    Action::CloseOverlay,
+                    &ButtonLook {
+                        radius: 9.0,
+                        ..ButtonLook::primary()
+                    },
+                    Node {
+                        width: Val::Px(if compact { 100.0 } else { 130.0 }),
+                        height: Val::Px(foot_h),
+                        ..default()
+                    },
+                    "CLOSE",
+                    &f.heading_black,
+                    if compact { 12.0 } else { 14.0 },
+                );
             });
         });
     });
@@ -1004,7 +1228,7 @@ fn spawn_joker_spells(
                 label(h, "WEAVE ANY BASIC SPELL", &f.title, if compact || portrait { 24.0 } else { 34.0 }, GOLD_BRIGHT);
                 label_wrap(
                     h,
-                    "Play the Joker as any basic spell below. Stoke is free once per turn.",
+                    "Play the Joker as any basic spell below.",
                     &f.body_italic,
                     if compact { 12.2 } else { 14.8 },
                     Color::srgba_u8(212, 196, 168, 238),
@@ -1029,7 +1253,6 @@ fn spawn_joker_spells(
             .with_children(|grid| {
                 for copy in CopySpell::ALL {
                     let available = match copy {
-                        CopySpell::Stoke => !game.players[HUMAN].stoked_this_turn,
                         CopySpell::Eight | CopySpell::Nine | CopySpell::Ten => true,
                         CopySpell::Two => {
                             hand.len() >= 2
@@ -1098,16 +1321,9 @@ fn spawn_joker_spells(
                         ))
                         .with_children(|c| {
                             label(c, name, &f.heading_black, if compact { 13.5 } else { 16.2 }, Color::srgba_u8(150, 138, 120, 155));
-                            let why = if matches!(copy, CopySpell::Stoke)
-                                && game.players[HUMAN].stoked_this_turn
-                            {
-                                "Already stoked this turn."
-                            } else {
-                                "No legal target right now."
-                            };
                             label_wrap(
                                 c,
-                                why,
+                                "No legal target right now.",
                                 &f.sans,
                                 if compact { 9.5 } else { 10.8 },
                                 Color::srgba_u8(136, 124, 108, 150),
@@ -1184,10 +1400,14 @@ fn spawn_pick_card(
         radius: 12.0,
         border_w: 2.0,
     };
-    spawn_button(
-        row,
-        action,
-        &look,
+    row.spawn((
+        Button,
+        Hovered::default(),
+        ActionButton(action),
+        CardTooltip { card },
+        BackgroundColor(look.bg),
+        BorderColor::all(look.border),
+        look.hover_style(),
         Node {
             width: Val::Px(w),
             height: Val::Px(h),
@@ -1196,45 +1416,48 @@ fn spawn_pick_card(
             justify_content: JustifyContent::Center,
             row_gap: Val::Px(4.0),
             padding: UiRect::px(7.0, 7.0, 6.0, 5.0),
+            border: UiRect::all(Val::Px(look.border_w)),
+            border_radius: BorderRadius::all(Val::Px(look.radius)),
             flex_shrink: 0.0,
             overflow: Overflow::clip(),
             ..default()
         },
-        |b| {
-            b.spawn((
-                Node {
-                    width: Val::Px(w - 16.0),
-                    height: Val::Px(image_h),
-                    flex_shrink: 0.0,
-                    border: UiRect::all(Val::Px(1.6)),
-                    border_radius: BorderRadius::all(Val::Px(7.0)),
-                    overflow: Overflow::clip(),
-                    ..default()
-                },
-                BorderColor::all(if card.is_cursed_queen() {
-                    Color::srgb_u8(255, 150, 180)
-                } else {
-                    Color::srgba_u8(200, 166, 96, 200)
-                }),
-                ImageNode {
-                    image: art.cards[card.id as usize].clone(),
-                    image_mode: NodeImageMode::Stretch,
-                    ..default()
-                },
-            ));
-            label(
-                b,
-                caption,
-                &f.heading_bold,
-                if w >= 120.0 { 10.6 } else { 9.2 },
-                if card.is_cursed_queen() {
-                    Color::srgb_u8(255, 170, 190)
-                } else {
-                    GOLD_BRIGHT
-                },
-            );
-        },
-    );
+    ))
+    .with_children(|b| {
+        b.spawn((
+            Node {
+                width: Val::Px(w - 16.0),
+                height: Val::Px(image_h),
+                flex_shrink: 0.0,
+                border: UiRect::all(Val::Px(1.6)),
+                border_radius: BorderRadius::all(Val::Px(7.0)),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            BorderColor::all(if card.is_cursed_queen() {
+                Color::srgb_u8(255, 150, 180)
+            } else {
+                Color::srgba_u8(200, 166, 96, 200)
+            }),
+            ImageNode {
+                image: art.cards[card.id as usize].clone(),
+                image_mode: NodeImageMode::Stretch,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ));
+        label(
+            b,
+            caption,
+            &f.heading_bold,
+            if w >= 120.0 { 10.6 } else { 9.2 },
+            if card.is_cursed_queen() {
+                Color::srgb_u8(255, 170, 190)
+            } else {
+                GOLD_BRIGHT
+            },
+        );
+    });
 }
 
 fn wager_caption(card: Card) -> String {
@@ -1484,6 +1707,8 @@ fn spawn_command_modal(
                             image_mode: NodeImageMode::Stretch,
                             ..default()
                         },
+                        Hovered::default(),
+                        CardTooltip { card: highest },
                     ));
                     label(col, "HIGHEST CARD", &f.heading_bold, if compact { 9.5 } else { 11.4 }, CYAN);
                     label(
@@ -1591,9 +1816,15 @@ fn spawn_king_gift_modal(
     let (modal_w, modal_h) = layout.modal_size(1160.0, 680.0);
     let w = picker_card_width(n, modal_w, modal_h);
     let sub = if human_is_caster {
-        format!("Choose one card to give {}. You receive theirs in return.", oname)
+        format!(
+            "You drew a card. Choose one card to give {}. You receive theirs in return, and your turn continues.",
+            oname
+        )
     } else {
-        format!("{} sealed a King's Gift. Choose a card to give in return.", oname)
+        format!(
+            "{} drew a card and sealed a King's Gift. Choose a card to give in return.",
+            oname
+        )
     };
     spawn_backdrop(board, 212, |b| {
         b.spawn(modal_node(layout, modal_w, modal_h)).with_children(|m| {
@@ -1733,6 +1964,7 @@ fn spawn_guess_modal(
                                     BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
                                     ImageNode { image: art.cards[card.id as usize].clone(), image_mode: NodeImageMode::Stretch, ..default() },
                                     Hovered::default(),
+                                    CardTooltip { card: *card },
                                     HoverZoom { amount: 0.0, zoom: 2.2, lift: 2.0, hover_z: 50, rest_z: 1 },
                                     UiTransform::IDENTITY,
                                     ZIndex(1),
@@ -1889,6 +2121,8 @@ fn spawn_reveal(
                                 BorderColor::all(if card.is_cursed_queen() { Color::srgb_u8(255, 150, 180) } else { CYAN }),
                                 BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
                                 ImageNode { image: art.cards[card.id as usize].clone(), image_mode: NodeImageMode::Stretch, ..default() },
+                                Hovered::default(),
+                                CardTooltip { card: *card },
                             ));
                             let caption = if let Some(court) = card.court() {
                                 court.name().to_string()
