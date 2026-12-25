@@ -85,16 +85,116 @@ pub enum PlaySource {
     BlackPair(BlackSpell, [usize; 2]),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairSpell {
+    Black(BlackSpell),
+    Red(RedSpell),
+}
+
+impl PairSpell {
+    pub fn name(self) -> &'static str {
+        match self {
+            PairSpell::Black(spell) => spell.name(),
+            PairSpell::Red(spell) => spell.name(),
+        }
+    }
+
+    pub fn color(self) -> PairColor {
+        match self {
+            PairSpell::Black(_) => PairColor::Black,
+            PairSpell::Red(_) => PairColor::Red,
+        }
+    }
+
+    pub fn is_hostile(self) -> bool {
+        matches!(self, PairSpell::Black(_))
+    }
+
+    pub fn target_count(self) -> usize {
+        match self {
+            PairSpell::Black(spell) => spell.target_count(),
+            PairSpell::Red(_) => 0,
+        }
+    }
+
+    pub fn description_for(self, pip_sum: i32) -> String {
+        match self {
+            PairSpell::Black(spell) => spell.description_for(pip_sum),
+            PairSpell::Red(spell) => spell.description_for(pip_sum),
+        }
+    }
+
+    /// Compact one-line pip-independent caption for the three-spell list.
+    pub fn short_hint(self) -> &'static str {
+        match self {
+            PairSpell::Black(BlackSpell::CursedFireball) => "2–4 DMG · 1 SELF",
+            PairSpell::Black(BlackSpell::LesserEvil) => "SELF 1–3 · STRIP + 2",
+            PairSpell::Black(BlackSpell::RoguesHeist) => "SELF 1–3 · STEAL",
+            PairSpell::Red(RedSpell::FireShield) => "REFLECT +0–2",
+            PairSpell::Red(RedSpell::MendingBubble) => "HEAL 3–5",
+            PairSpell::Red(RedSpell::CourtWard) => "WARD 0–2 · SHIELD",
+        }
+    }
+
+    /// Whether the spell has legal targets / an available state right now
+    /// (the pair's pips do not affect availability).
+    pub fn state_available(self, game: &Game) -> bool {
+        match self {
+            PairSpell::Black(spell) => {
+                game.black_spell_targets(HUMAN, spell).len() >= spell.target_count()
+            }
+            PairSpell::Red(spell) => game.red_spell_available(HUMAN, spell),
+        }
+    }
+
+    pub fn available_for_pair(self, game: &Game, pair: [usize; 2]) -> bool {
+        match self {
+            PairSpell::Black(spell) => game.black_spell_available_for_pair(HUMAN, spell, pair),
+            PairSpell::Red(spell) => game.red_spell_available_for_pair(HUMAN, spell, pair),
+        }
+    }
+}
+
+/// Inline pair-selection mode: the chosen 3–7 spell card plus the spell the
+/// player is assembling. The partner is picked by clicking a legal card in
+/// the hand (ineligible cards are dimmed).
+#[derive(Clone, Debug)]
+pub struct PairMode {
+    pub magic_idx: usize,
+    pub spell: PairSpell,
+    pub partner: Option<usize>,
+}
+
+impl PairMode {
+    pub fn color(&self) -> PairColor {
+        self.spell.color()
+    }
+
+    /// Sorted pair indices once the partner is chosen.
+    pub fn pair_indices(&self) -> Option<[usize; 2]> {
+        self.partner.map(|p| {
+            if self.magic_idx < p {
+                [self.magic_idx, p]
+            } else {
+                [p, self.magic_idx]
+            }
+        })
+    }
+
+    pub fn partner_eligible(&self, game: &Game, idx: usize) -> bool {
+        idx != self.magic_idx
+            && game
+                .pair_info_for_indices(HUMAN, self.color(), [self.magic_idx, idx])
+                .is_some()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Overlay {
     Rules { page: usize, from: RulesFrom },
     GameMenu,
     Log { page: usize },
     DiscardPile { page: usize },
-    /// Pick which two cards to spend for a colour's pair magic.
-    PairSelect { color: PairColor },
-    BlackSpells { pair: [usize; 2] },
-    RedSpells { pair: [usize; 2] },
     JokerSpells { idx: usize },
     Guess { source: PlaySource, target: usize },
 }
@@ -128,14 +228,12 @@ pub enum Action {
     PlayTen(usize),
     /// Play a self-cast or global court card (Vow, Windfall, Mercy, Standard).
     PlayCourt(usize),
-    OpenBlackSpells,
-    OpenRedSpells,
-    ChoosePair { color: PairColor, indices: [usize; 2] },
-    ChangePair(PairColor),
+    ChoosePairSpell(PairSpell),
+    FinalizePairSpell,
+    ChangePairSpell,
+    ClearPairPartner,
     OpenJokerChooser(usize),
     TargetPlayer(usize),
-    ChooseBlackSpell(BlackSpell),
-    ChooseRedSpell(RedSpell),
     ChooseJokerCopy(CopySpell),
     Guess(Guess),
     CancelGuess,
@@ -220,6 +318,8 @@ pub struct UiState {
     pub match_state: MatchState,
     pub overlay: Option<Overlay>,
     pub selected_card: Option<usize>,
+    /// Inline pair-spell selection (chosen 3–7 + spell + optional partner).
+    pub pair_mode: Option<PairMode>,
     pub plan: Option<TargetPlan>,
     pub bottom_selected: Vec<usize>,
     pub dirty: bool,
@@ -258,6 +358,7 @@ impl Default for UiState {
             match_state: MatchState::default(),
             overlay: None,
             selected_card: None,
+            pair_mode: None,
             plan: None,
             bottom_selected: Vec::new(),
             dirty: true,
@@ -358,6 +459,7 @@ impl UiState {
 
     pub fn clear_selection(&mut self) {
         self.selected_card = None;
+        self.pair_mode = None;
         self.plan = None;
     }
 
@@ -461,6 +563,10 @@ pub struct HandCardMotion {
     pub base_z: i32,
     pub index: usize,
     pub selected: bool,
+    /// Vertical lift at rest (selected / pair-mode cards sit higher).
+    pub base_lift: f32,
+    /// Extra scale at rest (pair lead card is slightly enlarged).
+    pub scale_boost: f32,
 }
 
 #[derive(Component)]
@@ -1116,15 +1222,14 @@ pub fn animate_hand_cards(
             motion.spread = spread_target;
         }
         let h = motion.hover;
-        // Selected cards peek up just into the header edge; hovered cards lift
-        // well clear of the fan and enlarge so the full face is easy to read.
-        let sel_lift = if motion.selected { 4.0 } else { 0.0 };
-        let sel_scale = if motion.selected { 0.015 } else { 0.0 };
+        // Selected cards peek above the fan; the chosen pair spell card lifts
+        // further and grows slightly so the pair lead is unmistakable. Hovered
+        // cards still lift and enlarge further so the full face is readable.
         tr.translation = Val2::px(
             HAND_FAN_SPREAD * motion.spread,
-            -(sel_lift + HAND_HOVER_LIFT * h),
+            -(motion.base_lift + HAND_HOVER_LIFT * h),
         );
-        tr.scale = Vec2::splat(1.0 + sel_scale + HAND_HOVER_SCALE * h);
+        tr.scale = Vec2::splat(1.0 + motion.scale_boost + HAND_HOVER_SCALE * h);
         z.0 = if hovered.get() || h > 0.04 {
             90 + motion.base_z
         } else if motion.selected {
@@ -1210,6 +1315,16 @@ pub fn compute_target_view(ui: &UiState) -> TargetView {
             need: plan.need,
         };
     }
+    if let Some(pair) = &ui.pair_mode {
+        if let (Some(_), PairSpell::Black(spell)) = (pair.pair_indices(), pair.spell) {
+            return TargetView {
+                candidates: game.black_spell_targets(HUMAN, spell),
+                chosen: Vec::new(),
+                need: spell.target_count(),
+            };
+        }
+        return TargetView::default();
+    }
     if let Some(idx) = ui.selected_card {
         if let Some(card) = game.players[HUMAN].hand.get(idx).copied() {
             if let Some(kind) = target_kind_for_card(card) {
@@ -1226,6 +1341,7 @@ pub fn compute_target_view(ui: &UiState) -> TargetView {
 
 fn after_engine(ui: &mut UiState) {
     ui.selected_card = None;
+    ui.pair_mode = None;
     ui.plan = None;
     ui.bottom_selected.clear();
     ui.overlay = None;
@@ -1258,6 +1374,7 @@ fn execute_plan(ui: &mut UiState, plan: TargetPlan) {
 
 fn selected_ready(ui: &UiState, idx: usize) -> bool {
     ui.selected_card == Some(idx)
+        && ui.pair_mode.is_none()
         && ui.game.phase == Phase::HumanTurn
         && ui.game.current == HUMAN
         && ui.game.awaiting.is_none()
@@ -1363,7 +1480,7 @@ pub(crate) fn dispatch_action(ui: &mut UiState, action: Action) {
             | Action::DiscardOlder => SfxCue::Page,
             Action::Guess(_) => SfxCue::Guess,
             Action::ChooseJokerCopy(_) | Action::OpenJokerChooser(_) => SfxCue::Joker,
-            Action::ChooseBlackSpell(_) | Action::ChooseRedSpell(_) => SfxCue::Spell,
+            Action::ChoosePairSpell(_) | Action::FinalizePairSpell => SfxCue::Spell,
             _ => SfxCue::Click,
         };
         ui.pending_sounds.push((cue, 0.0));
@@ -1496,6 +1613,26 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
             {
                 return;
             }
+            if let Some(pair) = ui.pair_mode.clone() {
+                if pair.magic_idx == idx {
+                    // Clicking the lifted pair card again cancels the pair
+                    // selection and deselects it.
+                    ui.clear_selection();
+                    ui.dirty = true;
+                } else if pair.partner == Some(idx) {
+                    // Clicking the chosen partner again deselects only it.
+                    if let Some(mode) = ui.pair_mode.as_mut() {
+                        mode.partner = None;
+                    }
+                    ui.dirty = true;
+                } else if pair.partner_eligible(&ui.game, idx) {
+                    if let Some(mode) = ui.pair_mode.as_mut() {
+                        mode.partner = Some(idx);
+                    }
+                    ui.dirty = true;
+                }
+                return;
+            }
             if ui.selected_card == Some(idx) {
                 ui.selected_card = None;
                 ui.dirty = true;
@@ -1576,57 +1713,78 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
                 }
             }
         }
-        Action::OpenBlackSpells => {
-            if ui.game.phase == Phase::HumanTurn && ui.overlay.is_none() {
-                let pairs = ui.game.pair_infos_for(HUMAN, PairColor::Black);
-                if let Some(first) = pairs.first() {
-                    ui.overlay = if pairs.len() == 1 {
-                        Some(Overlay::BlackSpells { pair: first.indices })
-                    } else {
-                        Some(Overlay::PairSelect { color: PairColor::Black })
-                    };
-                    ui.dirty = true;
+        Action::ChoosePairSpell(spell) => {
+            if ui.game.phase == Phase::HumanTurn
+                && ui.game.current == HUMAN
+                && ui.overlay.is_none()
+                && ui.game.awaiting.is_none()
+                && ui.plan.is_none()
+                && ui.pair_mode.is_none()
+            {
+                if let Some(idx) = ui.selected_card {
+                    if let Some(card) = ui.game.players[HUMAN].hand.get(idx).copied() {
+                        let has_partner = ui
+                            .game
+                            .pair_infos_for(HUMAN, spell.color())
+                            .iter()
+                            .any(|info| info.indices.contains(&idx));
+                        if card.magic_color() == Some(spell.color())
+                            && has_partner
+                            && spell.state_available(&ui.game)
+                        {
+                            ui.pair_mode = Some(PairMode {
+                                magic_idx: idx,
+                                spell,
+                                partner: None,
+                            });
+                            ui.dirty = true;
+                        }
+                    }
                 }
             }
         }
-        Action::OpenRedSpells => {
-            if ui.game.phase == Phase::HumanTurn && ui.overlay.is_none() {
-                let pairs = ui.game.pair_infos_for(HUMAN, PairColor::Red);
-                if let Some(first) = pairs.first() {
-                    ui.overlay = if pairs.len() == 1 {
-                        Some(Overlay::RedSpells { pair: first.indices })
-                    } else {
-                        Some(Overlay::PairSelect { color: PairColor::Red })
-                    };
-                    ui.dirty = true;
-                }
-            }
-        }
-        Action::ChoosePair { color, indices } => {
-            if let Some(Overlay::PairSelect { color: open_color }) = ui.overlay {
-                if open_color == color
-                    && ui
+        Action::FinalizePairSpell => {
+            if let Some(pair) = ui.pair_mode.clone() {
+                if let Some(cards) = pair.pair_indices() {
+                    let valid = ui
                         .game
-                        .pair_info_for_indices(HUMAN, color, indices)
+                        .pair_info_for_indices(HUMAN, pair.color(), cards)
                         .is_some()
-                {
-                    ui.overlay = Some(match color {
-                        PairColor::Black => Overlay::BlackSpells { pair: indices },
-                        PairColor::Red => Overlay::RedSpells { pair: indices },
-                    });
-                    ui.dirty = true;
+                        && pair.spell.available_for_pair(&ui.game, cards);
+                    if valid {
+                        match pair.spell {
+                            PairSpell::Black(spell) => {
+                                ui.pair_mode = None;
+                                ui.selected_card = None;
+                                ui.plan = Some(TargetPlan {
+                                    source: PlaySource::BlackPair(spell, cards),
+                                    kind: TargetKind::BlackMagic,
+                                    need: pair.spell.target_count(),
+                                    chosen: Vec::new(),
+                                });
+                                ui.dirty = true;
+                            }
+                            PairSpell::Red(spell) => {
+                                ui.game.play_red_pair(HUMAN, spell, cards);
+                                after_engine(ui);
+                            }
+                        }
+                    }
                 }
             }
         }
-        Action::ChangePair(color) => {
-            let in_spells = matches!(
-                (&ui.overlay, color),
-                (Some(Overlay::BlackSpells { .. }), PairColor::Black)
-                    | (Some(Overlay::RedSpells { .. }), PairColor::Red)
-            );
-            if in_spells {
-                ui.overlay = Some(Overlay::PairSelect { color });
+        Action::ChangePairSpell => {
+            if let Some(pair) = ui.pair_mode.take() {
+                ui.selected_card = Some(pair.magic_idx);
+                ui.plan = None;
                 ui.dirty = true;
+            }
+        }
+        Action::ClearPairPartner => {
+            if let Some(mode) = ui.pair_mode.as_mut() {
+                if mode.partner.take().is_some() {
+                    ui.dirty = true;
+                }
             }
         }
         Action::OpenJokerChooser(idx) => {
@@ -1648,6 +1806,37 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
                 || ui.game.phase != Phase::HumanTurn
                 || ui.game.current != HUMAN
             {
+                return;
+            }
+            if let Some(pair) = ui.pair_mode.clone() {
+                if let (Some(cards), PairSpell::Black(spell)) = (pair.pair_indices(), pair.spell) {
+                    let allowed = ui
+                        .game
+                        .pair_info_for_indices(HUMAN, pair.color(), cards)
+                        .is_some()
+                        && ui.game.black_spell_targets(HUMAN, spell).contains(&pid)
+                        && ui.game.black_spell_available_for_pair(HUMAN, spell, cards);
+                    if allowed {
+                        let need = pair.spell.target_count();
+                        let plan = TargetPlan {
+                            source: PlaySource::BlackPair(spell, cards),
+                            kind: TargetKind::BlackMagic,
+                            need,
+                            chosen: vec![pid],
+                        };
+                        ui.pair_mode = None;
+                        ui.selected_card = None;
+                        if need <= 1 {
+                            ui.plan = None;
+                            execute_plan(ui, plan);
+                        } else {
+                            // Clicking the first target of a two-target spell
+                            // starts target selection with that target chosen.
+                            ui.plan = Some(plan);
+                            ui.dirty = true;
+                        }
+                    }
+                }
                 return;
             }
             if let Some(mut plan) = ui.plan.clone() {
@@ -1718,30 +1907,6 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
                         }
                         _ => {}
                     }
-                }
-            }
-        }
-        Action::ChooseBlackSpell(spell) => {
-            if let Some(Overlay::BlackSpells { pair }) = ui.overlay {
-                if ui.game.black_spell_available_for_pair(HUMAN, spell, pair) {
-                    ui.overlay = None;
-                    ui.selected_card = None;
-                    ui.plan = Some(TargetPlan {
-                        source: PlaySource::BlackPair(spell, pair),
-                        kind: TargetKind::BlackMagic,
-                        need: spell.target_count(),
-                        chosen: Vec::new(),
-                    });
-                    ui.dirty = true;
-                }
-            }
-        }
-        Action::ChooseRedSpell(spell) => {
-            if let Some(Overlay::RedSpells { pair }) = ui.overlay {
-                if ui.game.red_spell_available_for_pair(HUMAN, spell, pair) {
-                    ui.overlay = None;
-                    ui.game.play_red_pair(HUMAN, spell, pair);
-                    after_engine(ui);
                 }
             }
         }
@@ -1907,16 +2072,12 @@ pub fn handle_escape(keys: Res<ButtonInput<KeyCode>>, mut ui: ResMut<UiState>) {
             ui.pending_sounds.push((SfxCue::Page, 0.0));
             ui.dirty = true;
         }
-        Some(Overlay::PairSelect { .. })
-        | Some(Overlay::BlackSpells { .. })
-        | Some(Overlay::RedSpells { .. })
-        | Some(Overlay::JokerSpells { .. })
-        | Some(Overlay::Guess { .. }) => {
+        Some(Overlay::JokerSpells { .. }) | Some(Overlay::Guess { .. }) => {
             ui.overlay = None;
             ui.dirty = true;
         }
         None => {
-            if ui.plan.is_some() || ui.selected_card.is_some() {
+            if ui.plan.is_some() || ui.selected_card.is_some() || ui.pair_mode.is_some() {
                 ui.clear_selection();
                 ui.dirty = true;
             } else if (ui.game.awaiting.is_none() || ui.is_presenting())
@@ -1981,6 +2142,7 @@ pub(crate) fn take_ai_turn_and_present(ui: &mut UiState) {
     ui.fast_forward_if_player_eliminated();
     ui.record_round_if_needed();
     ui.selected_card = None;
+    ui.pair_mode = None;
     ui.plan = None;
     ui.bottom_selected.clear();
     presentation::begin_ai_presentation(ui, before, &logs, &snaps);
@@ -3353,6 +3515,101 @@ fn spawn_human_panel(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &Ui
     });
 }
 
+fn pair_accent(spell: PairSpell) -> Color {
+    match spell {
+        PairSpell::Black(_) => Color::srgb_u8(188, 168, 255),
+        PairSpell::Red(_) => Color::srgb_u8(255, 178, 126),
+    }
+}
+
+fn pair_title_color(spell: PairSpell) -> Color {
+    match spell {
+        PairSpell::Black(_) => Color::srgb_u8(214, 196, 255),
+        PairSpell::Red(_) => Color::srgb_u8(255, 202, 152),
+    }
+}
+
+fn pair_badge_colors(spell: PairSpell) -> (Color, Color) {
+    match spell {
+        PairSpell::Black(_) => (
+            Color::srgba_u8(54, 38, 96, 246),
+            Color::srgb_u8(238, 228, 255),
+        ),
+        PairSpell::Red(_) => (
+            Color::srgba_u8(124, 36, 30, 246),
+            Color::srgb_u8(255, 238, 216),
+        ),
+    }
+}
+
+fn pair_spell_look(spell: PairSpell, primary: bool) -> ButtonLook {
+    match (spell, primary) {
+        (PairSpell::Black(_), true) => ButtonLook {
+            bg: Color::srgb_u8(66, 52, 116),
+            hover_bg: Color::srgb_u8(100, 78, 164),
+            border: Color::srgb_u8(206, 188, 255),
+            hover_border: Color::srgb_u8(248, 242, 255),
+            text: Color::srgb_u8(250, 245, 255),
+            radius: 9.0,
+            border_w: 1.8,
+        },
+        (PairSpell::Black(_), false) => ButtonLook {
+            bg: Color::srgba_u8(28, 24, 50, 246),
+            hover_bg: Color::srgba_u8(50, 42, 88, 250),
+            border: Color::srgb_u8(112, 98, 168),
+            hover_border: Color::srgb_u8(208, 192, 255),
+            text: Color::srgb_u8(235, 226, 255),
+            radius: 8.0,
+            border_w: 1.5,
+        },
+        (PairSpell::Red(_), true) => ButtonLook {
+            bg: Color::srgb_u8(132, 38, 34),
+            hover_bg: Color::srgb_u8(178, 58, 48),
+            border: Color::srgb_u8(244, 178, 112),
+            hover_border: Color::srgb_u8(255, 232, 190),
+            text: Color::srgb_u8(255, 244, 228),
+            radius: 9.0,
+            border_w: 1.8,
+        },
+        (PairSpell::Red(_), false) => ButtonLook {
+            bg: Color::srgba_u8(48, 22, 20, 246),
+            hover_bg: Color::srgba_u8(84, 34, 28, 250),
+            border: Color::srgb_u8(160, 104, 70),
+            hover_border: Color::srgb_u8(255, 196, 142),
+            text: Color::srgb_u8(255, 234, 212),
+            radius: 8.0,
+            border_w: 1.5,
+        },
+    }
+}
+
+fn pip_tier_color_ui(pip_sum: i32) -> Color {
+    match pip_tier(pip_sum) {
+        1 => CYAN,
+        2 => GOLD_BRIGHT,
+        _ => Color::srgb_u8(255, 160, 98),
+    }
+}
+
+fn color_name(color: PairColor) -> &'static str {
+    match color {
+        PairColor::Black => "Black",
+        PairColor::Red => "Protection",
+    }
+}
+
+fn pair_card_label(card: Card) -> String {
+    if card.is_joker() {
+        "Joker".to_string()
+    } else {
+        format!(
+            "{} of {}",
+            card.rank.label(),
+            card.suit.map(|s| s.name()).unwrap_or("")
+        )
+    }
+}
+
 /// Full-height hand fan geometry. Cards use the entire height of the hand
 /// zone's card area (204 px) at the art's 5:7 aspect, and overlap horizontally
 /// whenever there are too many to sit side by side in the 484 px inner width.
@@ -3440,6 +3697,20 @@ fn spawn_hand(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState, 
                 ("FOLLOW THE PROMPT".to_string(), Color::srgb_u8(122, 32, 28))
             } else if matches!(game.awaiting, Some(Await::Command { .. })) {
                 ("QUEEN'S COMMAND · ANSWER THE EDICT".to_string(), Color::srgb_u8(122, 32, 28))
+            } else if let Some(pair) = &ui.pair_mode {
+                let title = pair.spell.name().to_uppercase();
+                let col = match pair.spell.color() {
+                    PairColor::Black => Color::srgb_u8(64, 38, 106),
+                    PairColor::Red => Color::srgb_u8(122, 32, 28),
+                };
+                let status = pair
+                    .pair_indices()
+                    .and_then(|cards| {
+                        game.pair_info_for_indices(HUMAN, pair.color(), cards)
+                    })
+                    .map(|info| format!("{} PIPS · READY", info.pip_sum))
+                    .unwrap_or_else(|| "PICK A PARTNER".to_string());
+                (format!("{title} · {status}"), col)
             } else if let Some(idx) = ui.selected_card {
                 if let Some(c) = hand.get(idx) {
                     (format!("SELECTED · {}", card_title(*c)), INK)
@@ -3483,18 +3754,33 @@ fn spawn_hand(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState, 
                 return;
             }
             let offsets = hand_fan_offsets(hand.len(), HAND_FAN_W, HAND_CARD_W);
+            let pair_mode = ui.pair_mode.as_ref();
             for (idx, card) in hand.iter().copied().enumerate() {
                 let selected = ui.selected_card == Some(idx);
                 let going_bottom = ui.bottom_selected.contains(&idx);
-                let available = bottoming
-                    || (human_can_act
+                let pair_lead = pair_mode.is_some_and(|m| m.magic_idx == idx);
+                let pair_partner_selected = pair_mode.and_then(|m| m.partner) == Some(idx);
+                let pair_eligible = pair_mode.is_some_and(|m| m.partner_eligible(game, idx));
+                let in_pair_mode = pair_mode.is_some();
+                let pair_dimmed =
+                    in_pair_mode && !pair_lead && !pair_partner_selected && !pair_eligible;
+                let available = if bottoming {
+                    true
+                } else if in_pair_mode {
+                    pair_lead || pair_partner_selected || pair_eligible
+                } else {
+                    human_can_act
                         && ui.plan.is_none()
-                        && game.card_action_available(HUMAN, idx));
+                        && game.card_action_available(HUMAN, idx)
+                };
                 let can_click = available;
-                let raised = selected || going_bottom;
+                let raised = selected || going_bottom || pair_lead || pair_partner_selected;
                 let base_z = 10 + idx as i32;
+                let pair_border = pair_mode.map(|m| pair_accent(m.spell));
                 let border = if going_bottom {
                     Color::srgb_u8(232, 86, 66)
+                } else if pair_lead || pair_partner_selected {
+                    pair_border.unwrap_or(CYAN)
                 } else if selected {
                     CYAN
                 } else if can_click {
@@ -3502,7 +3788,7 @@ fn spawn_hand(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState, 
                 } else {
                     Color::srgba_u8(96, 78, 58, 160)
                 };
-                let img_col = if can_click {
+                let img_col = if can_click && !pair_dimmed {
                     Color::WHITE
                 } else if card.is_cursed_queen() {
                     Color::srgba(0.82, 0.72, 0.82, 0.95)
@@ -3521,12 +3807,28 @@ fn spawn_hand(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState, 
                     border_radius: BorderRadius::all(Val::Px(14.0)),
                     ..default()
                 };
+                let (base_lift, scale_boost) = if pair_lead {
+                    (26.0, 0.025)
+                } else if pair_partner_selected {
+                    (12.0, 0.015)
+                } else if raised {
+                    (4.0, 0.015)
+                } else {
+                    (0.0, 0.0)
+                };
+                // Outside pair mode a selected card pops above the fan. In
+                // pair mode the cards keep their fan order (only the hovered
+                // card jumps to the front) so the lifted spell card never
+                // hides the neighbouring partner cards.
+                let priority_z = raised && !in_pair_mode;
                 let motion = HandCardMotion {
                     hover: 0.0,
                     spread: 0.0,
                     base_z,
                     index: idx,
-                    selected: raised,
+                    selected: priority_z,
+                    base_lift,
+                    scale_boost,
                 };
                 let look = ButtonLook {
                     bg: Color::srgba_u8(8, 10, 16, 190),
@@ -3534,7 +3836,7 @@ fn spawn_hand(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState, 
                     border,
                     hover_border: if going_bottom {
                         Color::srgb_u8(255, 176, 150)
-                    } else if selected {
+                    } else if pair_lead || pair_partner_selected || selected {
                         Color::srgb_u8(215, 248, 255)
                     } else {
                         GOLD_BRIGHT
@@ -3550,6 +3852,12 @@ fn spawn_hand(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui: &UiState, 
                         Color::srgba_u8(166, 42, 34, 245),
                         Color::srgb_u8(255, 238, 224),
                     ))
+                } else if pair_lead {
+                    let (bg, fg) = pair_badge_colors(pair_mode.expect("pair mode").spell);
+                    Some(("SPELL", bg, fg))
+                } else if pair_partner_selected {
+                    let (bg, fg) = pair_badge_colors(pair_mode.expect("pair mode").spell);
+                    Some(("PAIR", bg, fg))
                 } else if selected {
                     Some(("SELECTED", Color::srgba_u8(18, 60, 80, 246), CYAN))
                 } else if card.is_cursed_queen() {
@@ -3705,82 +4013,356 @@ fn dark_secondary(radius: f32) -> ButtonLook {
     }
 }
 
-fn spawn_pair_buttons(
+fn spawn_stoke_button(panel: &mut ChildSpawnerCommands, f: &Fonts, idx: usize, stoked: bool) {
+    if stoked {
+        disabled_button(
+            panel,
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(30.0),
+                ..default()
+            },
+            "STOKED THIS TURN",
+            &f.heading_bold,
+            10.8,
+        );
+    } else {
+        text_button(
+            panel,
+            Action::PlayStoke(idx),
+            &dark_secondary(9.0),
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(30.0),
+                ..default()
+            },
+            "STOKE · ONCE/TURN · DRAW 1 · KEEP TURN",
+            &f.heading_bold,
+            10.6,
+        );
+    }
+}
+
+/// The three pair spells for a selected 3–7 magic card. Each button enters
+/// pair-selection mode with that spell; unavailable spells stay visible but
+/// disabled.
+fn spawn_pair_choice_list(
     panel: &mut ChildSpawnerCommands,
     f: &Fonts,
     ui: &UiState,
-    colors: &[PairColor],
+    color: PairColor,
 ) {
     let game = ui.view();
-    let has_black = colors.contains(&PairColor::Black)
-        && game.pair_info_for(HUMAN, PairColor::Black).is_some();
-    let has_red = colors.contains(&PairColor::Red)
-        && game.pair_info_for(HUMAN, PairColor::Red).is_some();
-    if !has_black && !has_red {
-        return;
-    }
-    // Pair buttons replace the single-card action row; offer only colours
-    // in which the selected card can actually be spent.
+    let spells: [PairSpell; 3] = match color {
+        PairColor::Black => BlackSpell::ALL.map(PairSpell::Black),
+        PairColor::Red => RedSpell::ALL.map(PairSpell::Red),
+    };
     panel
         .spawn(Node {
             width: Val::Percent(100.0),
-            height: Val::Px(36.0),
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(6.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(3.0),
             ..default()
         })
-        .with_children(|row| {
-            let both = has_black && has_red;
-            if has_black {
-                let look = ButtonLook {
-                    radius: 9.0,
-                    bg: Color::srgb_u8(63, 52, 104),
-                    hover_bg: Color::srgb_u8(92, 74, 150),
-                    border: Color::srgb_u8(174, 152, 236),
-                    hover_border: Color::srgb_u8(226, 214, 255),
-                    text: Color::srgb_u8(242, 234, 255),
-                    border_w: 1.8,
-                };
-                text_button(
-                    row,
-                    Action::OpenBlackSpells,
-                    &look,
-                    Node {
-                        flex_grow: 1.0,
-                        height: Val::Px(34.0),
-                        ..default()
-                    },
-                    if both { "BLACK MAGIC" } else { "BLACK MAGIC · PICK PAIR" },
-                    &f.heading_black,
-                    10.8,
+        .with_children(|list| {
+            for spell in spells {
+                let text = format!(
+                    "{} · {}",
+                    spell.name().to_uppercase(),
+                    spell.short_hint()
                 );
-            }
-            if has_red {
-                let look = ButtonLook {
-                    radius: 9.0,
-                    bg: Color::srgb_u8(132, 36, 34),
-                    hover_bg: Color::srgb_u8(172, 52, 46),
-                    border: Color::srgb_u8(240, 170, 110),
-                    hover_border: Color::srgb_u8(255, 224, 180),
-                    text: Color::srgb_u8(255, 240, 220),
-                    border_w: 1.8,
-                };
-                text_button(
-                    row,
-                    Action::OpenRedSpells,
-                    &look,
-                    Node {
-                        flex_grow: 1.0,
-                        height: Val::Px(34.0),
-                        ..default()
-                    },
-                    if both { "PROTECTION" } else { "PROTECTION · PICK PAIR" },
-                    &f.heading_black,
-                    10.8,
-                );
+                if spell.state_available(game) {
+                    let look = pair_spell_look(spell, false);
+                    let color_text = look.text;
+                    let text_for_btn = text;
+                    spawn_button(
+                        list,
+                        Action::ChoosePairSpell(spell),
+                        &look,
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Px(30.0),
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::FlexStart,
+                            padding: UiRect::px(12.0, 12.0, 0.0, 0.0),
+                            ..default()
+                        },
+                        move |b| {
+                            label(b, &text_for_btn, &f.heading_bold, 10.8, color_text);
+                        },
+                    );
+                } else {
+                    list.spawn((
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Px(30.0),
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::FlexStart,
+                            padding: UiRect::px(12.0, 12.0, 0.0, 0.0),
+                            border: UiRect::all(Val::Px(1.5)),
+                            border_radius: BorderRadius::all(Val::Px(8.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba_u8(10, 14, 22, 160)),
+                        BorderColor::all(Color::srgba_u8(90, 80, 68, 140)),
+                    ))
+                    .with_children(|b| {
+                        label(
+                            b,
+                            format!("{text} · N/A"),
+                            &f.heading_bold,
+                            10.4,
+                            Color::srgba_u8(150, 138, 120, 150),
+                        );
+                    });
+                }
             }
         });
+}
+
+fn spawn_low_magic_panel(
+    panel: &mut ChildSpawnerCommands,
+    f: &Fonts,
+    ui: &UiState,
+    idx: usize,
+    card: Card,
+) {
+    let game = ui.view();
+    let color = card.magic_color().unwrap_or(PairColor::Black);
+    let has_partner = game
+        .pair_infos_for(HUMAN, color)
+        .iter()
+        .any(|info| info.indices.contains(&idx));
+    let stoked = game.players[HUMAN].stoked_this_turn;
+    label_w(
+        panel,
+        card_tagline(card),
+        &f.body_italic,
+        13.4,
+        CYAN,
+        386.0,
+        Justify::Left,
+    );
+    if !has_partner {
+        label_w(
+            panel,
+            format!(
+                "No legal {} partner in hand — pair with any same-colour non-face card (A through 10) or a Joker.",
+                color_name(color)
+            ),
+            &f.body_semibold,
+            14.2,
+            BONE,
+            386.0,
+            Justify::Left,
+        );
+        panel.spawn(Node {
+            flex_grow: 1.0,
+            ..default()
+        });
+        spawn_stoke_button(panel, f, idx, stoked);
+        return;
+    }
+    label(
+        panel,
+        "Pick a spell, then a partner in hand.",
+        &f.sans_bold,
+        12.4,
+        Color::srgba_u8(220, 204, 174, 238),
+    );
+    spawn_pair_choice_list(panel, f, ui, color);
+    panel.spawn(Node {
+        flex_grow: 1.0,
+        ..default()
+    });
+    spawn_stoke_button(panel, f, idx, stoked);
+}
+
+fn spawn_pair_mode_panel(
+    p: &mut ChildSpawnerCommands,
+    f: &Fonts,
+    ui: &UiState,
+    pair: &PairMode,
+) {
+    let game = ui.view();
+    let hand = &game.players[HUMAN].hand;
+    let accent = pair_accent(pair.spell);
+    let title_col = pair_title_color(pair.spell);
+    let lead_name = hand
+        .get(pair.magic_idx)
+        .map(|c| c.name())
+        .unwrap_or_else(|| "spell card".to_string());
+    panel_shell(p, accent, |panel| {
+        header_row(
+            panel,
+            f,
+            &pair.spell.name().to_uppercase(),
+            title_col,
+            Some(Action::CancelSelection),
+        );
+        if let Some(info) = pair
+            .pair_indices()
+            .and_then(|cards| game.pair_info_for_indices(HUMAN, pair.color(), cards))
+        {
+            let partner_idx = pair.partner.unwrap_or(pair.magic_idx);
+            let lead_short = hand
+                .get(pair.magic_idx)
+                .map(|c| pair_card_label(*c))
+                .unwrap_or_default();
+            let partner_short = hand
+                .get(partner_idx)
+                .map(|c| pair_card_label(*c))
+                .unwrap_or_default();
+            label(
+                panel,
+                format!(
+                    "{} + {} · {} PIPS · {}",
+                    lead_short,
+                    partner_short,
+                    info.pip_sum,
+                    pip_tier_label(info.pip_sum).to_uppercase()
+                ),
+                &f.heading_bold,
+                10.8,
+                pip_tier_color_ui(info.pip_sum),
+            );
+            label_w(
+                panel,
+                pair.spell.description_for(info.pip_sum),
+                &f.body_semibold,
+                13.8,
+                BONE,
+                386.0,
+                Justify::Left,
+            );
+            panel.spawn(Node {
+                flex_grow: 1.0,
+                ..default()
+            });
+            let hint = if pair.spell.is_hostile() {
+                "Click a glowing rival to target, or CAST to pick targets. Click your partner again to deselect."
+            } else {
+                "Click your partner again to deselect it, or cast the spell from here."
+            };
+            label_w(
+                panel,
+                hint,
+                &f.sans,
+                10.6,
+                Color::srgba_u8(186, 170, 142, 230),
+                386.0,
+                Justify::Left,
+            );
+            panel
+                .spawn(Node {
+                    width: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(6.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    let look = ButtonLook {
+                        radius: 9.0,
+                        border_w: 1.5,
+                        ..ButtonLook::ghost()
+                    };
+                    text_button(
+                        row,
+                        Action::ClearPairPartner,
+                        &look,
+                        Node {
+                            width: Val::Px(126.0),
+                            height: Val::Px(36.0),
+                            ..default()
+                        },
+                        "CHANGE PAIR",
+                        &f.heading_bold,
+                        11.2,
+                    );
+                    let cast = pair_spell_look(pair.spell, true);
+                    text_button(
+                        row,
+                        Action::FinalizePairSpell,
+                        &cast,
+                        Node {
+                            flex_grow: 1.0,
+                            height: Val::Px(36.0),
+                            ..default()
+                        },
+                        format!("CAST {}", pair.spell.name().to_uppercase()),
+                        &f.heading_black,
+                        12.4,
+                    );
+                });
+            return;
+        }
+
+        label_w(
+            panel,
+            format!("Choose a partner for {}.", lead_name),
+            &f.body_semibold,
+            15.2,
+            BONE,
+            386.0,
+            Justify::Left,
+        );
+        let rule = match pair.color() {
+            PairColor::Black => {
+                "Click a highlighted black non-face card (A through 10) or a Joker in your hand. Dimmed cards cannot pair."
+            }
+            PairColor::Red => {
+                "Click a highlighted red non-face card (A through 10) or a Joker in your hand. Dimmed cards cannot pair."
+            }
+        };
+        label_w(
+            panel,
+            rule,
+            &f.sans_bold,
+            12.0,
+            Color::srgba_u8(220, 204, 174, 238),
+            386.0,
+            Justify::Left,
+        );
+        label_w(
+            panel,
+            "Pips add both cards: 4–8 low · 9–12 mid · 13–17 high.",
+            &f.sans,
+            11.2,
+            MUTED,
+            386.0,
+            Justify::Left,
+        );
+        panel.spawn(Node {
+            flex_grow: 1.0,
+            ..default()
+        });
+        label(
+            panel,
+            "Click the lifted spell card again to cancel.",
+            &f.sans,
+            10.8,
+            Color::srgba_u8(170, 156, 134, 205),
+        );
+        let look = ButtonLook {
+            radius: 9.0,
+            border_w: 1.6,
+            ..ButtonLook::secondary()
+        };
+        text_button(
+            panel,
+            Action::ChangePairSpell,
+            &look,
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(34.0),
+                ..default()
+            },
+            "CHANGE SPELL",
+            &f.heading_bold,
+            11.4,
+        );
+    });
 }
 
 fn target_button_row(
@@ -3880,7 +4462,13 @@ fn spawn_selected_card_panel(
     let game = ui.view();
     let human_border = GOLD_BRIGHT;
     let title = card_title(card);
-    let title_col = if card.is_cursed_queen() {
+    let title_col = if card.is_low_magic() {
+        match card.magic_color() {
+            Some(PairColor::Black) => Color::srgb_u8(214, 196, 255),
+            Some(PairColor::Red) => Color::srgb_u8(255, 202, 152),
+            None => GOLD_BRIGHT,
+        }
+    } else if card.is_cursed_queen() {
         Color::srgb_u8(255, 122, 108)
     } else if card.court().map(|c| c.suit().is_black()).unwrap_or(false) {
         Color::srgb_u8(214, 192, 255)
@@ -3889,6 +4477,12 @@ fn spawn_selected_card_panel(
     };
     panel_shell(p, human_border, |panel| {
         header_row(panel, f, &title, title_col, Some(Action::CancelSelection));
+
+        if card.is_low_magic() {
+            spawn_low_magic_panel(panel, f, ui, idx, card);
+            return;
+        }
+
         label_w(
             panel,
             card_tagline(card),
@@ -3908,20 +4502,21 @@ fn spawn_selected_card_panel(
             Justify::Left,
         );
 
-        let pair_colors = game.pair_colors_with_card(HUMAN, idx);
-
         if card.is_joker() {
-            if !pair_colors.is_empty() {
-                panel.spawn(Node {
-                    flex_grow: 1.0,
-                    ..default()
-                });
-                spawn_pair_buttons(panel, f, ui, &pair_colors);
-            } else {
-                panel.spawn(Node {
-                    height: Val::Px(6.0),
-                    ..default()
-                });
+            panel.spawn(Node {
+                flex_grow: 1.0,
+                ..default()
+            });
+            if !game.pair_colors_with_card(HUMAN, idx).is_empty() {
+                label_w(
+                    panel,
+                    "To pair, select a 3–7 first and choose one of its spells.",
+                    &f.sans,
+                    11.0,
+                    MUTED,
+                    386.0,
+                    Justify::Left,
+                );
             }
             text_button(
                 panel,
@@ -3936,91 +4531,6 @@ fn spawn_selected_card_panel(
                 &f.heading_black,
                 13.0,
             );
-            return;
-        }
-
-        if card.is_low_magic() {
-            let stoked = game.players[HUMAN].stoked_this_turn;
-            if !pair_colors.is_empty() {
-                panel.spawn(Node {
-                    flex_grow: 1.0,
-                    ..default()
-                });
-                spawn_pair_buttons(panel, f, ui, &pair_colors);
-                if stoked {
-                    disabled_button(
-                        panel,
-                        Node {
-                            width: Val::Percent(100.0),
-                            height: Val::Px(34.0),
-                            ..default()
-                        },
-                        "STOKED THIS TURN",
-                        &f.heading_bold,
-                        11.8,
-                    );
-                } else {
-                    text_button(
-                        panel,
-                        Action::PlayStoke(idx),
-                        &dark_secondary(9.0),
-                        Node {
-                            width: Val::Percent(100.0),
-                            height: Val::Px(34.0),
-                            ..default()
-                        },
-                        "STOKE · ONCE/TURN · DRAW 1",
-                        &f.heading_bold,
-                        11.8,
-                    );
-                }
-            } else {
-                panel.spawn(Node {
-                    flex_grow: 1.0,
-                    ..default()
-                });
-                if stoked {
-                    disabled_button(
-                        panel,
-                        Node {
-                            width: Val::Percent(100.0),
-                            height: Val::Px(44.0),
-                            ..default()
-                        },
-                        "STOKED THIS TURN",
-                        &f.heading_black,
-                        13.5,
-                    );
-                    label(
-                        panel,
-                        "Stoke is once per turn.",
-                        &f.sans,
-                        11.0,
-                        MUTED,
-                    );
-                } else {
-                    text_button(
-                        panel,
-                        Action::PlayStoke(idx),
-                        &dark_primary(9.0),
-                        Node {
-                            width: Val::Percent(100.0),
-                            height: Val::Px(44.0),
-                            ..default()
-                        },
-                        "STOKE · ONCE/TURN · DRAW 1",
-                        &f.heading_black,
-                        13.5,
-                    );
-                    label(
-                        panel,
-                        "Stoke once per turn: discard it, draw 1, keep your turn. Pair any same-colour non-face card (A through 10) or Joker.",
-                        &f.sans,
-                        11.0,
-                        MUTED,
-                    );
-                }
-            }
             return;
         }
 
@@ -4059,18 +4569,12 @@ fn spawn_selected_card_panel(
             return;
         }
 
-        // Any non-face card that can join a ready pair (including a Joker)
-        // also offers the pair shortcut, so either card can start choosing
-        // the two cards to spend.
         match card.rank {
             Rank::Eight => {
                 panel.spawn(Node {
                     flex_grow: 1.0,
                     ..default()
                 });
-                if !pair_colors.is_empty() {
-                    spawn_pair_buttons(panel, f, ui, &pair_colors);
-                }
                 text_button(
                     panel,
                     Action::PlayEight(idx),
@@ -4090,9 +4594,6 @@ fn spawn_selected_card_panel(
                     flex_grow: 1.0,
                     ..default()
                 });
-                if !pair_colors.is_empty() {
-                    spawn_pair_buttons(panel, f, ui, &pair_colors);
-                }
                 text_button(
                     panel,
                     Action::PlayNine(idx),
@@ -4119,9 +4620,6 @@ fn spawn_selected_card_panel(
                     flex_grow: 1.0,
                     ..default()
                 });
-                if !pair_colors.is_empty() {
-                    spawn_pair_buttons(panel, f, ui, &pair_colors);
-                }
                 text_button(
                     panel,
                     Action::PlayTen(idx),
@@ -4148,9 +4646,6 @@ fn spawn_selected_card_panel(
                     flex_grow: 1.0,
                     ..default()
                 });
-                if !pair_colors.is_empty() {
-                    spawn_pair_buttons(panel, f, ui, &pair_colors);
-                }
                 target_button_row(panel, f, game, card, TargetKind::Duel, "CHALLENGE");
             }
             Rank::Ace => {
@@ -4158,9 +4653,6 @@ fn spawn_selected_card_panel(
                     flex_grow: 1.0,
                     ..default()
                 });
-                if !pair_colors.is_empty() {
-                    spawn_pair_buttons(panel, f, ui, &pair_colors);
-                }
                 target_button_row(panel, f, game, card, TargetKind::Fireball, "FIREBALL AT");
             }
             _ => {}
@@ -4671,6 +5163,11 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
             return;
         }
 
+        if let Some(pair) = &ui.pair_mode {
+            spawn_pair_mode_panel(p, f, ui, pair);
+            return;
+        }
+
         if let Some(idx) = ui.selected_card {
             if let Some(card) = game.players[HUMAN].hand.get(idx).copied() {
                 spawn_selected_card_panel(p, f, ui, idx, card);
@@ -4699,9 +5196,12 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
                 if pairs.contains(&PairColor::Red) {
                     parts.push("Protection Magic");
                 }
-                format!("Pair ready: {}. Select a 3–7, partner or Joker to choose your two cards.", parts.join(" + "))
+                format!(
+                    "Pair ready: {}. Select a 3–7, choose its spell, then pick a highlighted partner card in hand.",
+                    parts.join(" + ")
+                )
             } else {
-                "Stoke 3–7s for free replacements (your turn continues), or pair a 3–7 with any same-colour non-face card (A through 10) or Joker. Cursed Queen cannot be played.".to_string()
+                "Select a 3–7 to Stoke it for a free replacement, or pair it with any same-colour non-face card (A through 10) or Joker. Cursed Queen cannot be played.".to_string()
             };
             label_w(
                 panel,
@@ -4907,6 +5407,7 @@ mod tests {
         ui.game = game;
         ui.overlay = None;
         ui.selected_card = None;
+        ui.pair_mode = None;
         ui.plan = None;
         ui.bottom_selected.clear();
         ui.dirty = false;
@@ -5241,45 +5742,84 @@ mod tests {
 
     #[test]
     fn non_face_partner_invokes_black_magic_through_ui() {
-        // A♠ is the partner; 3♣ supplies Black Magic. Selecting either should
-        // make the pair available, and Cursed Fireball spends both for 1 HP.
+        // Select the 3♣ pair magic card, choose Cursed Fireball, then pick
+        // the A♠ partner. Directly clicking rivals finishes the two targets.
         let mut ui = ui_for(table(
-            [vec![c(0), c(41), c(29), c(19)], vec![c(25), c(14)], vec![c(33), c(34)], vec![c(48), c(49)]],
+            [vec![c(41), c(0), c(29), c(19)], vec![c(25), c(14)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
         ));
         assert_eq!(ui.game.pair_info_for(HUMAN, PairColor::Black).unwrap().indices, [0, 1]);
-        dispatch_action(&mut ui, Action::HandCard(0)); // select A♠
+        dispatch_action(&mut ui, Action::HandCard(0)); // select 3♣
         assert_eq!(ui.selected_card, Some(0));
-        dispatch_action(&mut ui, Action::OpenBlackSpells);
-        assert!(matches!(ui.overlay, Some(Overlay::BlackSpells { pair: [0, 1] })));
-        dispatch_action(&mut ui, Action::ChooseBlackSpell(BlackSpell::CursedFireball));
-        assert!(matches!(ui.plan, Some(TargetPlan { need: 2, .. })));
+        assert!(ui.overlay.is_none(), "pair magic no longer opens a modal pair picker");
+        dispatch_action(
+            &mut ui,
+            Action::ChoosePairSpell(PairSpell::Black(BlackSpell::CursedFireball)),
+        );
+        let mode = ui.pair_mode.clone().expect("pair selection mode");
+        assert_eq!(mode.magic_idx, 0);
+        assert_eq!(mode.spell, PairSpell::Black(BlackSpell::CursedFireball));
+        assert!(mode.partner.is_none());
+        assert!(ui.overlay.is_none());
+        assert_eq!(ui.selected_card, Some(0), "the chosen spell card stays selected");
+        assert!(compute_target_view(&ui).candidates.is_empty(), "no targets before a partner is chosen");
+
+        // Ineligible partner (red 4♦) is ignored during pair selection.
+        dispatch_action(&mut ui, Action::HandCard(2));
+        assert!(ui.pair_mode.as_ref().unwrap().partner.is_none());
+
+        // Eligible partner A♠ selects and deselects by clicking it again.
+        dispatch_action(&mut ui, Action::HandCard(1));
+        assert_eq!(ui.pair_mode.as_ref().unwrap().partner, Some(1));
+        assert_eq!(compute_target_view(&ui).candidates, vec![1, 2, 3]);
+        dispatch_action(&mut ui, Action::HandCard(1));
+        assert!(ui.pair_mode.as_ref().unwrap().partner.is_none(), "clicking the partner again deselects it");
+        assert_eq!(ui.pair_mode.as_ref().unwrap().magic_idx, 0, "the spell card stays chosen");
+        dispatch_action(&mut ui, Action::HandCard(1));
+
+        // Clicking a hostile target starts the two-target plan directly.
         dispatch_action(&mut ui, Action::TargetPlayer(1));
+        assert!(ui.pair_mode.is_none());
+        assert!(ui.selected_card.is_none());
+        assert!(matches!(
+            ui.plan,
+            Some(TargetPlan { source: PlaySource::BlackPair(BlackSpell::CursedFireball, [0, 1]), need: 2, .. })
+        ));
         dispatch_action(&mut ui, Action::TargetPlayer(2));
         assert_eq!(ui.game.players[HUMAN].hp, MAX_HP - 1, "A♠ + 3♣ = 4 pips = 1 HP");
         assert_eq!(ui.game.players[1].hp, MAX_HP - 2, "low-tier Cursed Fireball deals 2");
         assert_eq!(ui.game.players[2].hp, MAX_HP - 2);
         assert!(ui.game.discard.contains(&c(0)) && ui.game.discard.contains(&c(41)));
         assert!(ui.game.players[HUMAN].hand.contains(&c(29)) && ui.game.players[HUMAN].hand.contains(&c(19)));
-        assert!(ui.plan.is_none() && ui.selected_card.is_none());
+        assert!(ui.plan.is_none() && ui.selected_card.is_none() && ui.pair_mode.is_none());
         assert_eq!(ui.game.phase, Phase::AiTurn);
     }
 
     #[test]
     fn black_and_red_pair_flows() {
-        // Black pair: 3♣, 4♣, 6♠, 7♥, 8♣ -> pip 7, cost 1.
+        // Black pair: select 3♣, choose Lesser Evil, pick 4♣, finalize -> plan.
         let mut ui = ui_for(table(
             [vec![c(41), c(42), c(44), c(19), c(46)], vec![c(25), c(14)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
         ));
         dispatch_action(&mut ui, Action::HandCard(0));
-        dispatch_action(&mut ui, Action::OpenBlackSpells);
-        assert!(matches!(ui.overlay, Some(Overlay::PairSelect { color: PairColor::Black })));
-        dispatch_action(&mut ui, Action::ChoosePair { color: PairColor::Black, indices: [0, 1] });
-        assert!(matches!(ui.overlay, Some(Overlay::BlackSpells { pair: [0, 1] })));
-        dispatch_action(&mut ui, Action::ChooseBlackSpell(BlackSpell::LesserEvil));
-        assert!(ui.overlay.is_none());
-        assert!(matches!(ui.plan, Some(TargetPlan { need: 1, .. })));
+        dispatch_action(
+            &mut ui,
+            Action::ChoosePairSpell(PairSpell::Black(BlackSpell::LesserEvil)),
+        );
+        assert!(ui.pair_mode.is_some());
+        dispatch_action(&mut ui, Action::HandCard(1));
+        assert_eq!(ui.pair_mode.as_ref().unwrap().partner, Some(1));
+        dispatch_action(&mut ui, Action::FinalizePairSpell);
+        assert!(ui.pair_mode.is_none());
+        assert!(matches!(
+            ui.plan,
+            Some(TargetPlan {
+                source: PlaySource::BlackPair(BlackSpell::LesserEvil, [0, 1]),
+                need: 1,
+                ..
+            })
+        ));
         dispatch_action(&mut ui, Action::TargetPlayer(1));
         assert_eq!(ui.game.players[HUMAN].hp, MAX_HP - 1, "pip 7 = 1 self-damage");
         assert_eq!(ui.game.players[1].hp, MAX_HP - 2);
@@ -5288,34 +5828,40 @@ mod tests {
         assert_eq!(ui.game.players[HUMAN].hand.len(), 3, "pair spent, 3 cards remain");
         assert_eq!(ui.game.phase, Phase::AiTurn);
 
-        // Red pair: 3♥, 4♥, ... -> Mending Bubble heals.
+        // Red pair: select 4♥, choose Mending Bubble, pick 3♥, finalize heals.
         let mut ui = ui_for(table(
             [vec![c(15), c(16), c(29), c(19)], vec![c(25), c(14)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
         ));
         ui.game.players[HUMAN].hp = 5;
         dispatch_action(&mut ui, Action::HandCard(1));
-        dispatch_action(&mut ui, Action::OpenRedSpells);
-        assert!(matches!(ui.overlay, Some(Overlay::PairSelect { color: PairColor::Red })));
-        dispatch_action(&mut ui, Action::ChoosePair { color: PairColor::Red, indices: [0, 1] });
-        assert!(matches!(ui.overlay, Some(Overlay::RedSpells { pair: [0, 1] })));
-        dispatch_action(&mut ui, Action::ChooseRedSpell(RedSpell::MendingBubble));
-        assert!(ui.overlay.is_none());
+        dispatch_action(
+            &mut ui,
+            Action::ChoosePairSpell(PairSpell::Red(RedSpell::MendingBubble)),
+        );
+        dispatch_action(&mut ui, Action::HandCard(0));
+        assert_eq!(ui.pair_mode.as_ref().unwrap().partner, Some(0));
+        dispatch_action(&mut ui, Action::FinalizePairSpell);
+        assert!(ui.pair_mode.is_none());
         assert!(ui.plan.is_none());
+        assert!(ui.overlay.is_none());
         assert_eq!(ui.game.players[HUMAN].hp, 8, "pip 7 heals 3");
         assert_eq!(ui.game.players[HUMAN].hand.len(), 2);
         assert_eq!(ui.game.phase, Phase::AiTurn);
 
-        // Cursed Fireball plan needs two distinct targets, collect them one at a time.
+        // Cursed Fireball: selecting the pair then CAST enters a two-target plan,
+        // collecting distinct targets one at a time.
         let mut ui = ui_for(table(
             [vec![c(41), c(42), c(29), c(19), c(46)], vec![c(25), c(14)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
         ));
         dispatch_action(&mut ui, Action::HandCard(0));
-        dispatch_action(&mut ui, Action::OpenBlackSpells);
-        assert!(matches!(ui.overlay, Some(Overlay::PairSelect { color: PairColor::Black })));
-        dispatch_action(&mut ui, Action::ChoosePair { color: PairColor::Black, indices: [0, 1] });
-        dispatch_action(&mut ui, Action::ChooseBlackSpell(BlackSpell::CursedFireball));
+        dispatch_action(
+            &mut ui,
+            Action::ChoosePairSpell(PairSpell::Black(BlackSpell::CursedFireball)),
+        );
+        dispatch_action(&mut ui, Action::HandCard(1));
+        dispatch_action(&mut ui, Action::FinalizePairSpell);
         assert!(matches!(ui.plan, Some(TargetPlan { need: 2, .. })));
         dispatch_action(&mut ui, Action::TargetPlayer(1));
         assert!(ui.plan.is_some(), "still waiting for a second target");
@@ -5333,28 +5879,72 @@ mod tests {
     }
 
     #[test]
-    fn pair_picker_lets_player_choose_pips_and_change_pair() {
-        // Hand: 3♣, A♠, 7♣, 10♠ -> five black pairs, lowest 4 pips, highest 17.
+    fn pair_mode_lets_player_choose_pips_and_deselect_partner() {
+        // Hand: 3♣, A♠, 7♣, 10♠, K♠. Only pairs containing the chosen 3♣
+        // are offered; the face card K♠ stays ineligible and dimmed.
         let mut ui = ui_for(table(
-            [vec![c(41), c(0), c(45), c(9)], vec![c(25), c(14)], vec![c(33), c(34)], vec![c(48), c(49)]],
+            [
+                vec![c(41), c(0), c(45), c(9), c(12)],
+                vec![c(25), c(14)],
+                vec![c(33), c(34)],
+                vec![c(48), c(49)],
+            ],
             vec![],
         ));
-        dispatch_action(&mut ui, Action::HandCard(0));
-        dispatch_action(&mut ui, Action::OpenBlackSpells);
-        assert!(matches!(ui.overlay, Some(Overlay::PairSelect { color: PairColor::Black })));
-        // Faces and non-magic cards cannot be submitted as a pair.
-        dispatch_action(&mut ui, Action::ChoosePair { color: PairColor::Black, indices: [1, 3] });
-        assert!(matches!(ui.overlay, Some(Overlay::PairSelect { color: PairColor::Black })));
-        // Pick the 17-pip pair (7♣ + 10♠): Cursed Fireball preview hits 4.
-        dispatch_action(&mut ui, Action::ChoosePair { color: PairColor::Black, indices: [2, 3] });
-        assert!(matches!(ui.overlay, Some(Overlay::BlackSpells { pair: [2, 3] })));
-        assert_eq!(ui.game.pair_info_for_indices(HUMAN, PairColor::Black, [2, 3]).unwrap().pip_sum, 17);
-        dispatch_action(&mut ui, Action::ChangePair(PairColor::Black));
-        assert!(matches!(ui.overlay, Some(Overlay::PairSelect { color: PairColor::Black })));
-        // Switch to the low pair (3♣ + A♠ = 4 pips): choose low pips deliberately.
-        dispatch_action(&mut ui, Action::ChoosePair { color: PairColor::Black, indices: [0, 1] });
-        assert!(matches!(ui.overlay, Some(Overlay::BlackSpells { pair: [0, 1] })));
-        dispatch_action(&mut ui, Action::ChooseBlackSpell(BlackSpell::CursedFireball));
+        dispatch_action(&mut ui, Action::HandCard(0)); // select 3♣
+        dispatch_action(
+            &mut ui,
+            Action::ChoosePairSpell(PairSpell::Black(BlackSpell::CursedFireball)),
+        );
+        let mode = ui.pair_mode.clone().unwrap();
+        assert_eq!(mode.magic_idx, 0);
+        assert!(mode.partner_eligible(&ui.game, 1), "A♠ is a legal partner");
+        assert!(mode.partner_eligible(&ui.game, 2), "7♣ is a legal partner");
+        assert!(mode.partner_eligible(&ui.game, 3), "10♠ is a legal partner");
+        assert!(!mode.partner_eligible(&ui.game, 4), "K♠ is a face card and cannot pair");
+        assert!(!mode.partner_eligible(&ui.game, 0));
+
+        // Clicking the face card is ignored while in pair selection mode.
+        dispatch_action(&mut ui, Action::HandCard(4));
+        assert!(ui.pair_mode.as_ref().unwrap().partner.is_none());
+
+        // 3♣ + 7♣ = 10 pips (mid); clicking another eligible card switches partner.
+        dispatch_action(&mut ui, Action::HandCard(2));
+        assert_eq!(ui.pair_mode.as_ref().unwrap().partner, Some(2));
+        assert_eq!(
+            ui.game.pair_info_for_indices(HUMAN, PairColor::Black, [0, 2]).unwrap().pip_sum,
+            10
+        );
+        dispatch_action(&mut ui, Action::HandCard(3));
+        assert_eq!(ui.pair_mode.as_ref().unwrap().partner, Some(3));
+        assert_eq!(
+            ui.game.pair_info_for_indices(HUMAN, PairColor::Black, [0, 3]).unwrap().pip_sum,
+            13
+        );
+
+        // The CHANGE PAIR action also clears the partner.
+        dispatch_action(&mut ui, Action::ClearPairPartner);
+        assert!(ui.pair_mode.as_ref().unwrap().partner.is_none());
+        dispatch_action(&mut ui, Action::HandCard(3));
+
+        // Clicking the chosen partner again deselects it; the spell card stays.
+        dispatch_action(&mut ui, Action::HandCard(3));
+        assert!(ui.pair_mode.as_ref().unwrap().partner.is_none());
+        assert_eq!(ui.selected_card, Some(0));
+
+        // Change spell returns to the three-spell list for the same 3♣.
+        dispatch_action(&mut ui, Action::ChangePairSpell);
+        assert!(ui.pair_mode.is_none());
+        assert_eq!(ui.selected_card, Some(0));
+
+        // Re-enter, pick the low pair (3♣ + A♠ = 4 pips): low-tier blast 2.
+        dispatch_action(
+            &mut ui,
+            Action::ChoosePairSpell(PairSpell::Black(BlackSpell::CursedFireball)),
+        );
+        dispatch_action(&mut ui, Action::HandCard(1));
+        assert_eq!(ui.pair_mode.as_ref().unwrap().partner, Some(1));
+        dispatch_action(&mut ui, Action::FinalizePairSpell);
         assert!(matches!(
             ui.plan,
             Some(TargetPlan { source: PlaySource::BlackPair(BlackSpell::CursedFireball, [0, 1]), .. })
@@ -5373,15 +5963,32 @@ mod tests {
             vec![],
         ));
         ui.game.players[HUMAN].hp = 4;
+        dispatch_action(&mut ui, Action::HandCard(2)); // select 7♥
+        dispatch_action(
+            &mut ui,
+            Action::ChoosePairSpell(PairSpell::Red(RedSpell::MendingBubble)),
+        );
+        dispatch_action(&mut ui, Action::HandCard(3)); // 10♥ -> 17 pips
+        assert_eq!(ui.pair_mode.as_ref().unwrap().partner, Some(3));
+        assert_eq!(
+            ui.game.pair_info_for_indices(HUMAN, PairColor::Red, [2, 3]).unwrap().pip_sum,
+            17
+        );
+        // Clicking the paired partner deselects it; the magic card remains lifted.
+        dispatch_action(&mut ui, Action::HandCard(3));
+        assert!(ui.pair_mode.as_ref().unwrap().partner.is_none());
+        // Clicking the lifted magic card again cancels the whole pair selection.
         dispatch_action(&mut ui, Action::HandCard(2));
-        dispatch_action(&mut ui, Action::OpenRedSpells);
-        assert!(matches!(ui.overlay, Some(Overlay::PairSelect { color: PairColor::Red })));
-        dispatch_action(&mut ui, Action::ChoosePair { color: PairColor::Red, indices: [2, 3] });
-        assert!(matches!(ui.overlay, Some(Overlay::RedSpells { pair: [2, 3] })));
-        dispatch_action(&mut ui, Action::ChangePair(PairColor::Red));
-        assert!(matches!(ui.overlay, Some(Overlay::PairSelect { color: PairColor::Red })));
-        dispatch_action(&mut ui, Action::ChoosePair { color: PairColor::Red, indices: [2, 3] });
-        dispatch_action(&mut ui, Action::ChooseRedSpell(RedSpell::MendingBubble));
+        assert!(ui.pair_mode.is_none() && ui.selected_card.is_none());
+
+        // Redo and finalize the 17-pip Mending Bubble.
+        dispatch_action(&mut ui, Action::HandCard(2));
+        dispatch_action(
+            &mut ui,
+            Action::ChoosePairSpell(PairSpell::Red(RedSpell::MendingBubble)),
+        );
+        dispatch_action(&mut ui, Action::HandCard(3));
+        dispatch_action(&mut ui, Action::FinalizePairSpell);
         assert_eq!(ui.game.players[HUMAN].hp, 9, "17 pips = high tier heal 5");
         assert!(ui.game.discard.contains(&c(19)) && ui.game.discard.contains(&c(22)));
         assert_eq!(ui.game.players[HUMAN].hand.len(), 2);
@@ -5490,10 +6097,12 @@ mod tests {
             vec![],
         ));
         dispatch_action(&mut ui, Action::HandCard(0));
-        dispatch_action(&mut ui, Action::OpenBlackSpells);
-        assert!(matches!(ui.overlay, Some(Overlay::PairSelect { color: PairColor::Black })));
-        dispatch_action(&mut ui, Action::ChoosePair { color: PairColor::Black, indices: [0, 1] });
-        dispatch_action(&mut ui, Action::ChooseBlackSpell(BlackSpell::RoguesHeist));
+        dispatch_action(
+            &mut ui,
+            Action::ChoosePairSpell(PairSpell::Black(BlackSpell::RoguesHeist)),
+        );
+        dispatch_action(&mut ui, Action::HandCard(1));
+        dispatch_action(&mut ui, Action::FinalizePairSpell);
         assert!(matches!(ui.plan, Some(TargetPlan { need: 1, .. })));
         dispatch_action(&mut ui, Action::TargetPlayer(1));
         let cards = match ui.game.awaiting.clone() {
@@ -5980,38 +6589,6 @@ mod tests {
                 let g = ui.game.ai_choose_guess(HUMAN, target).unwrap_or(Guess::Seven);
                 dispatch_action(ui, Action::Guess(g));
             }
-            Some(Overlay::PairSelect { color }) => {
-                if let Some(info) = ui.game.pair_infos_for(HUMAN, color).first().copied() {
-                    dispatch_action(ui, Action::ChoosePair { color, indices: info.indices });
-                } else {
-                    dispatch_action(ui, Action::CloseOverlay);
-                    dispatch_action(ui, Action::CancelSelection);
-                }
-            }
-            Some(Overlay::BlackSpells { pair }) => {
-                if let Some(pick) = BlackSpell::ALL
-                    .iter()
-                    .copied()
-                    .find(|&s| ui.game.black_spell_available_for_pair(HUMAN, s, pair))
-                {
-                    dispatch_action(ui, Action::ChooseBlackSpell(pick));
-                } else {
-                    dispatch_action(ui, Action::CloseOverlay);
-                    dispatch_action(ui, Action::CancelSelection);
-                }
-            }
-            Some(Overlay::RedSpells { pair }) => {
-                if let Some(pick) = RedSpell::ALL
-                    .iter()
-                    .copied()
-                    .find(|&s| ui.game.red_spell_available_for_pair(HUMAN, s, pair))
-                {
-                    dispatch_action(ui, Action::ChooseRedSpell(pick));
-                } else {
-                    dispatch_action(ui, Action::CloseOverlay);
-                    dispatch_action(ui, Action::CancelSelection);
-                }
-            }
             Some(Overlay::JokerSpells { .. }) => {
                 let copy = if !ui.game.valid_targets(HUMAN, TargetKind::Fireball).is_empty() {
                     CopySpell::Ace
@@ -6040,6 +6617,26 @@ mod tests {
             }
             return;
         }
+        if let Some(pair) = ui.pair_mode.clone() {
+            if pair.partner.is_some() {
+                dispatch_action(ui, Action::FinalizePairSpell);
+            } else if let Some(info) = ui
+                .game
+                .pair_infos_for(HUMAN, pair.color())
+                .into_iter()
+                .find(|info| info.indices.contains(&pair.magic_idx))
+            {
+                let other = if info.indices[0] == pair.magic_idx {
+                    info.indices[1]
+                } else {
+                    info.indices[0]
+                };
+                dispatch_action(ui, Action::HandCard(other));
+            } else {
+                dispatch_action(ui, Action::CancelSelection);
+            }
+            return;
+        }
         if let Some(idx) = ui.selected_card {
             let Some(card) = ui.game.players[HUMAN].hand.get(idx).copied() else {
                 dispatch_action(ui, Action::CancelSelection);
@@ -6050,20 +6647,36 @@ mod tests {
                 return;
             }
             if card.is_low_magic() {
-                let black_ok = ui.game.pair_info_for(HUMAN, PairColor::Black).is_some()
-                    && BlackSpell::ALL
-                        .iter()
-                        .any(|&s| ui.game.black_spell_available(HUMAN, s));
-                let red_ok = ui.game.pair_info_for(HUMAN, PairColor::Red).is_some()
-                    && RedSpell::ALL
-                        .iter()
-                        .any(|&s| ui.game.red_spell_available(HUMAN, s));
-                if black_ok {
-                    dispatch_action(ui, Action::OpenBlackSpells);
-                } else if red_ok {
-                    dispatch_action(ui, Action::OpenRedSpells);
+                let color = card.magic_color().unwrap_or(PairColor::Black);
+                let has_partner = ui
+                    .game
+                    .pair_infos_for(HUMAN, color)
+                    .iter()
+                    .any(|info| info.indices.contains(&idx));
+                let spell = if has_partner {
+                    match color {
+                        PairColor::Black => BlackSpell::ALL
+                            .iter()
+                            .copied()
+                            .find(|&s| {
+                                ui.game.black_spell_targets(HUMAN, s).len() >= s.target_count()
+                            })
+                            .map(PairSpell::Black),
+                        PairColor::Red => RedSpell::ALL
+                            .iter()
+                            .copied()
+                            .find(|&s| ui.game.red_spell_available(HUMAN, s))
+                            .map(PairSpell::Red),
+                    }
                 } else {
+                    None
+                };
+                if let Some(spell) = spell {
+                    dispatch_action(ui, Action::ChoosePairSpell(spell));
+                } else if !ui.game.players[HUMAN].stoked_this_turn {
                     dispatch_action(ui, Action::PlayStoke(idx));
+                } else {
+                    dispatch_action(ui, Action::CancelSelection);
                 }
                 return;
             }

@@ -511,12 +511,13 @@ fn scene_queens_command() -> UiState {
     ui_with_game(g)
 }
 
-/// Pair picker: seven black pairs from 3♣, A♠, 7♣, 10♠ and a Joker, sorted
-/// by pip sum with live previews for Cursed Fireball and self-cost.
+/// Pair-selection mode: 3♣ leads Cursed Fireball, 10♠ is chosen as the
+/// partner (13 pips, high tier, blast 4), and the black face card K♠ is
+/// dimmed because face cards cannot join a pair.
 fn scene_pair_choice() -> UiState {
     let mut g = plain_game(
         [
-            vec![41, 0, 45, 9, 52], // 3♣, A♠, 7♣, 10♠, Joker
+            vec![41, 0, 45, 9, 12], // 3♣, A♠, 7♣, 10♠, K♠
             vec![25, 30, 46, 11],
             vec![32, 16, 47, 10],
             vec![26, 4, 40, 18],
@@ -531,12 +532,16 @@ fn scene_pair_choice() -> UiState {
     g.players[3].hp = 7;
     let mut ui = ui_with_game(g);
     ui.selected_card = Some(0);
-    ui.overlay = Some(Overlay::PairSelect { color: PairColor::Black });
+    ui.pair_mode = Some(PairMode {
+        magic_idx: 0,
+        spell: PairSpell::Black(BlackSpell::CursedFireball),
+        partner: Some(3),
+    });
     ui
 }
 
-/// Protection Magic chooser with a high-pip red pair (7♥ + 10♥ = 17 pips):
-/// Fire Shield +2 reflection, Mending Bubble 5 HP, Court Ward +2 Ward.
+/// Protection Magic choices after selecting 7♥, with a legal red partner
+/// (10♥) and a Joker among the hand cards.
 fn scene_protection_spells() -> UiState {
     let mut g = plain_game(
         [
@@ -555,7 +560,6 @@ fn scene_protection_spells() -> UiState {
     g.players[3].hp = 8;
     let mut ui = ui_with_game(g);
     ui.selected_card = Some(0);
-    ui.overlay = Some(Overlay::RedSpells { pair: [0, 1] });
     ui
 }
 
@@ -593,6 +597,7 @@ fn scene_kings_hex() -> UiState {
 
 fn apply_scene(ui: &mut UiState, scene: usize) {
     ui.selected_card = None;
+    ui.pair_mode = None;
     ui.plan = None;
     ui.bottom_selected.clear();
     ui.ai_pending_serial = None;
@@ -623,9 +628,9 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
         }
         4 => {
             ui.screen = Screen::Game;
-            ui.overlay = Some(Overlay::BlackSpells { pair: [2, 3] });
+            ui.overlay = None;
             ui.game = showcase_board();
-            ui.selected_card = Some(3); // 4♣ (choosing the black pair 4♣ + 6♣)
+            ui.selected_card = Some(3); // 4♣: black spell choices in the action panel
         }
         5 => {
             ui.screen = Screen::Game;
@@ -833,12 +838,13 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
             *ui = s;
         }
         26 => {
-            // Pair picker with several black pairs and live pip previews.
+            // Inline pair selection: lifted 3♣ + chosen 10♠, 13-pip preview,
+            // eligible partners bright and ineligible K♠ dimmed.
             let s = scene_pair_choice();
             *ui = s;
         }
         27 => {
-            // Protection Magic chooser with a high-pip pair and scaled numbers.
+            // Protection Magic choices after selecting 7♥.
             let s = scene_protection_spells();
             *ui = s;
         }

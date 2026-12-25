@@ -105,7 +105,7 @@ pub const RULES: &[RulePage] = &[
         sections: &[
             (
                 "Pairs at a Glance",
-                "You pick both cards: one 3–7 magic card plus any same-colour non-face partner (A through 10) or a Joker (3 pips). Spades/Clubs = Black Magic; Hearts/Diamonds = Protection Magic. Face cards cannot partner. Pips add both cards: 4–8 low, 9–12 mid, 13–17 high.",
+                "Select a 3–7 magic card, choose one of its three spells, then click a highlighted partner in hand — ineligible cards dim. One 3–7 plus any same-colour non-face card (A through 10) or Joker (3 pips). Spades/Clubs = Black Magic; Hearts/Diamonds = Protection Magic. Face cards cannot partner. Pips add both cards: 4–8 low, 9–12 mid, 13–17 high. Finalize in the panel or click a rival target.",
             ),
             (
                 "Black Magic · Spades & Clubs",
