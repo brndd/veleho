@@ -5,7 +5,8 @@
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use bevy::input::ButtonInput;
-use bevy::picking::hover::Hovered;
+use bevy::picking::hover::{HoverMap, Hovered};
+use bevy::picking::pointer::{PointerId, PointerLocation};
 use bevy::picking::Pickable;
 use bevy::prelude::*;
 use bevy::ui::UiScale;
@@ -1347,12 +1348,17 @@ pub fn hover_buttons(
     }
 }
 
-/// Shows a tooltip with the hovered card's effect next to the cursor.
-#[allow(clippy::type_complexity)]
+/// Shows a tooltip with the hovered (mouse) or pressed (touch) card's effect
+/// next to the pointer.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn update_card_tooltip(
     windows: Query<&Window, With<PrimaryWindow>>,
     layout: Res<LayoutMetrics>,
     scale: Res<UiScale>,
+    hover_map: Option<Res<HoverMap>>,
+    pointers: Query<(&PointerId, &PointerLocation)>,
+    parents: Query<&ChildOf>,
+    tooltip_nodes: Query<(Entity, &CardTooltip)>,
     hovered: Query<(&Hovered, &CardTooltip)>,
     mut root_q: Query<(&mut Node, &mut Visibility), With<TooltipRoot>>,
     mut parts_q: Query<(&TooltipPart, &mut Text)>,
@@ -1360,20 +1366,59 @@ pub(crate) fn update_card_tooltip(
     let Ok((mut root, mut visibility)) = root_q.single_mut() else {
         return;
     };
-    let Some(card) = hovered
+    let mut card = hovered
         .iter()
-        .find_map(|(hovered, tooltip)| hovered.get().then_some(tooltip.card))
-    else {
+        .find_map(|(hovered, tooltip)| hovered.get().then_some(tooltip.card));
+    let mut touch_pos: Option<Vec2> = None;
+
+    // Touchscreens have no persistent hover, so show the tooltip while a
+    // touch pointer is held on a card (or one of its descendants).
+    if card.is_none() {
+        if let Some(hover_map) = hover_map.as_ref() {
+            'touch: for (pointer_id, hits) in hover_map.iter() {
+                if !pointer_id.is_touch() {
+                    continue;
+                }
+                for &entity in hits.keys() {
+                    let mut current = Some(entity);
+                    let mut depth = 0;
+                    while let Some(node_entity) = current {
+                        if let Ok((_, tooltip)) = tooltip_nodes.get(node_entity) {
+                            card = Some(tooltip.card);
+                            if let Some((_, location)) =
+                                pointers.iter().find(|(id, _)| **id == *pointer_id)
+                            {
+                                touch_pos = location.location().map(|l| l.position);
+                            }
+                            break 'touch;
+                        }
+                        current = parents.get(node_entity).ok().map(ChildOf::parent);
+                        depth += 1;
+                        if depth > 32 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(card) = card else {
         *visibility = Visibility::Hidden;
         return;
     };
-    let Ok(window) = windows.single() else {
-        *visibility = Visibility::Hidden;
-        return;
-    };
-    let Some(cursor) = window.cursor_position() else {
-        *visibility = Visibility::Hidden;
-        return;
+    let cursor = if let Some(pos) = touch_pos {
+        pos
+    } else {
+        let Ok(window) = windows.single() else {
+            *visibility = Visibility::Hidden;
+            return;
+        };
+        let Some(cursor) = window.cursor_position() else {
+            *visibility = Visibility::Hidden;
+            return;
+        };
+        cursor
     };
 
     for (part, mut text) in &mut parts_q {

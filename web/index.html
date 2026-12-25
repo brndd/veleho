@@ -165,6 +165,46 @@
     const loading = document.getElementById('veleho-loading');
     const status = document.getElementById('veleho-status');
 
+    // Some mobile browsers and Chrome's device emulator report
+    // devicePixelContentBoxSize in CSS pixels even when devicePixelRatio > 1.
+    // Winit/Bevy use this box to size the WebGL swap chain, so trusting a
+    // too-small value renders the whole game at 1x and lets the browser stretch
+    // it, making all text look blurry. Native reports differ from CSS × DPR by
+    // at most a pixel of snapping; fall back to the expected device-pixel size
+    // only when the reported box is clearly wrong.
+    (() => {
+      const proto = window.ResizeObserverEntry && ResizeObserverEntry.prototype;
+      if (!proto) return;
+      const desc = Object.getOwnPropertyDescriptor(proto, 'devicePixelContentBoxSize');
+      // Browsers without the getter (Safari) use winit's CSS*DPR fallback;
+      // defining it there would also make winit request an unsupported box.
+      if (!desc || typeof desc.get !== 'function') return;
+      const nativeGet = desc.get;
+      try {
+        Object.defineProperty(proto, 'devicePixelContentBoxSize', {
+          configurable: true,
+          enumerable: desc.enumerable,
+          get() {
+            const native = nativeGet.call(this);
+            const dpr = window.devicePixelRatio || 1;
+            const rect = this.contentRect;
+            const width = Math.round((rect ? rect.width : 0) * dpr);
+            const height = Math.round((rect ? rect.height : 0) * dpr);
+            if (dpr <= 1 || !native || native.length === 0) return native;
+            const reportedWidth = native[0].inlineSize;
+            const reportedHeight = native[0].blockSize;
+            if (
+              Math.abs(reportedWidth - width) <= 2 &&
+              Math.abs(reportedHeight - height) <= 2
+            ) {
+              return native;
+            }
+            return [{ inlineSize: width, blockSize: height }];
+          },
+        });
+      } catch (_) {}
+    })();
+
     const getFullscreenElement = () =>
       document.fullscreenElement || document.webkitFullscreenElement || null;
 

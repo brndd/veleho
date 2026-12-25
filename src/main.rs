@@ -31,6 +31,14 @@ fn assets_path() -> String {
 }
 
 fn main() {
+    // On wasm the canvas fills its parent; keep the initial backing size small
+    // enough that multiplying by a phone's DPR cannot exceed WebGL2's 4096px
+    // texture limit before winit's first resize observation.
+    #[cfg(target_arch = "wasm32")]
+    let initial_resolution = WindowResolution::new(800, 500);
+    #[cfg(not(target_arch = "wasm32"))]
+    let initial_resolution = WindowResolution::new(1440, 900);
+
     let mut app = App::new();
     app.insert_resource(ClearColor(Color::srgb_u8(3, 5, 9)))
         .add_plugins(
@@ -42,7 +50,7 @@ fn main() {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "VELEHO 3.0".into(),
-                        resolution: WindowResolution::new(1440, 900),
+                        resolution: initial_resolution,
                         resizable: true,
                         // On the web, render into the canvas defined by web/index.html.
                         canvas: Some("#veleho-canvas".into()),
