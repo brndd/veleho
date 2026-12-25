@@ -2,7 +2,7 @@
 name = "veleho"
 version = "0.1.0"
 edition = "2021"
-description = "VELEHO 3.0 — Cinder Gambit: an arcane card game of hidden wagers, pair magic and shifting fortunes."
+description = "VELEHO 3.0: an arcane card game of hidden wagers, pair magic and shifting fortunes."
 license = "MIT"
 
 [dependencies]

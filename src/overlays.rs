@@ -366,7 +366,7 @@ fn spawn_game_menu(board: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState) {
                 ..default()
             })
             .with_children(|h| {
-                label(h, "VELEHO 3.0 · CINDER GAMBIT", &f.heading_bold, 13.5, GOLD);
+                label(h, "VELEHO 3.0", &f.heading_bold, 13.5, GOLD);
                 label(h, "PAUSED", &f.title, 46.0, GOLD_BRIGHT);
                 label_w(
                     h,

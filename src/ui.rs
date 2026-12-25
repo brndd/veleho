@@ -2299,7 +2299,7 @@ fn spawn_menu(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, _ui: &UiState)
     .with_children(|s| {
         label(
             s,
-            "CINDER GAMBIT  ·  TWELVE UNIQUE COURT CARDS  ·  HIDDEN WAGERS  ·  RISING STAKES",
+            "TWELVE UNIQUE COURT CARDS  ·  HIDDEN WAGERS  ·  RISING STAKES",
             &f.heading_bold,
             19.0,
             Color::srgba_u8(236, 214, 166, 235),

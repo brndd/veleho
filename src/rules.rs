@@ -1,4 +1,4 @@
-//! Player-facing rules for VELEHO 3.0 — Cinder Gambit, in plain English.
+//! Player-facing rules for VELEHO 3.0, in plain English.
 //! Page 1 is a one-minute quickstart; the remaining pages hold the details.
 //! Every page is laid out as short sections in two columns.
 

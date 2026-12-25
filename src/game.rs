@@ -1,4 +1,4 @@
-//! Core rules engine for VELEHO 3.0 — Cinder Gambit (single-player, three CPU rivals).
+//! Core rules engine for VELEHO 3.0 (single-player, three CPU rivals).
 //!
 //! Every wizard holds a hand of cards and 10 HP. On your turn you draw one
 //! card and play one card (or a pair ritual). Number cards cover four strategic

@@ -40,7 +40,7 @@ fn main() {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "VELEHO 3.0 — Cinder Gambit".into(),
+                        title: "VELEHO 3.0".into(),
                         resolution: WindowResolution::new(1440, 900),
                         resizable: true,
                         // On the web, render into the canvas defined by web/index.html.
