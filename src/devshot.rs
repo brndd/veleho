@@ -66,6 +66,7 @@ fn base_fixture() -> Game {
         p.fire_shield = false;
         p.fire_shield_bonus = 0;
         p.court_ward = false;
+        p.stoked_this_turn = false;
         p.eliminated_reason = None;
         p.final_card = None;
         p.final_hp = MAX_HP;

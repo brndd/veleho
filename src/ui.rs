@@ -844,22 +844,22 @@ pub fn card_description(card: Card) -> &'static str {
         Rank::Two => "Challenge a rival to a duel: each secretly wagers a card. Higher strength wins; the loser discards their wager and takes 2 fire damage.",
         Rank::Three | Rank::Four | Rank::Five | Rank::Six | Rank::Seven => {
             if card.is_black() {
-                "Stoke alone to draw a replacement. Or pair with any black non-face card (A through 10) or a Joker for Black Magic. You choose the pair: high pips power Cursed Fireball; low pips reduce Lesser Evil and Rogue's Heist self-damage."
+                "Stoke once per turn: discard it and draw a replacement without ending your turn. Or pair with any black non-face card (A through 10) or a Joker for Black Magic: high pips power Cursed Fireball, low pips cut self-cost."
             } else {
-                "Stoke alone to draw a replacement. Or pair with any red non-face card (A through 10) or a Joker for Protection Magic. You choose the pair: higher pips strengthen Fire Shield, Mending Bubble and Court Ward."
+                "Stoke once per turn: discard it and draw a replacement without ending your turn. Or pair with any red non-face card (A through 10) or a Joker for Protection Magic: higher pips strengthen Fire Shield, Mending Bubble and Court Ward."
             }
         }
         Rank::Eight => "Gain 3 Ward. Ward absorbs any damage, 1 for 1, from any source — including self-damage costs — until spent.",
         Rank::Nine => "Deal 1 fire damage to every rival — or 2 if only one rival remains. Court Ward cannot stop it; Ward absorbs it.",
         Rank::Ten => "Draw 2 cards, then put 1 card from your hand on the bottom of the deck. Safe way to bury Cursed Queen and grow your hand.",
-        Rank::Joker => "Play as a basic spell: Stoke, Duel, Octet Ward, Ninth Wave, Reclaim or Fireball. Or stand in as a 3-pip partner for any 3–7 when you choose to spend it on pair magic. Strength 14.",
+        Rank::Joker => "Play as a basic spell: Stoke (free once per turn, keeps your turn), Duel, Octet Ward, Ninth Wave, Reclaim or Fireball. Or stand in as a 3-pip partner for any 3–7. Strength 14.",
         _ => "",
     }
 }
 
 pub fn copy_blurb(copy: CopySpell) -> &'static str {
     match copy {
-        CopySpell::Stoke => "Discard the Joker and draw 1 card.",
+        CopySpell::Stoke => "Discard the Joker and draw 1 card without ending your turn. Once per turn.",
         CopySpell::Two => "Challenge a rival to a hidden-wager duel: loser discards their wager and takes 2 fire damage.",
         CopySpell::Eight => "Gain 3 Ward (absorbs any damage, 1 for 1).",
         CopySpell::Nine => "Deal 1 fire damage to every rival — or 2 if only one rival remains.",
@@ -1708,6 +1708,18 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
             if let Some(Overlay::JokerSpells { idx }) = ui.overlay.clone() {
                 let hand = &ui.game.players[HUMAN].hand;
                 if hand.get(idx).map(|c| c.is_joker()).unwrap_or(false) {
+                    let blocked = match copy {
+                        CopySpell::Stoke => ui.game.players[HUMAN].stoked_this_turn,
+                        CopySpell::Two => {
+                            hand.len() < 2
+                                || ui.game.valid_targets(HUMAN, TargetKind::Duel).is_empty()
+                        }
+                        CopySpell::Ace => ui.game.valid_targets(HUMAN, TargetKind::Fireball).is_empty(),
+                        _ => false,
+                    };
+                    if blocked {
+                        return;
+                    }
                     ui.overlay = None;
                     match copy.target_kind() {
                         None => {
@@ -1715,20 +1727,14 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
                             after_engine(ui);
                         }
                         Some(kind) => {
-                            let needs_partner = matches!(copy, CopySpell::Two);
-                            if needs_partner && hand.len() < 2 {
-                                return;
-                            }
-                            if !ui.game.valid_targets(HUMAN, kind).is_empty() {
-                                ui.plan = Some(TargetPlan {
-                                    source: PlaySource::JokerCopy { idx, copy },
-                                    kind,
-                                    need: 1,
-                                    chosen: Vec::new(),
-                                });
-                                ui.selected_card = None;
-                                ui.dirty = true;
-                            }
+                            ui.plan = Some(TargetPlan {
+                                source: PlaySource::JokerCopy { idx, copy },
+                                kind,
+                                need: 1,
+                                chosen: Vec::new(),
+                            });
+                            ui.selected_card = None;
+                            ui.dirty = true;
                         }
                     }
                 }
@@ -3876,50 +3882,86 @@ fn spawn_selected_card_panel(
         }
 
         if card.is_low_magic() {
+            let stoked = game.players[HUMAN].stoked_this_turn;
             if !pair_colors.is_empty() {
                 panel.spawn(Node {
                     flex_grow: 1.0,
                     ..default()
                 });
                 spawn_pair_buttons(panel, f, ui, &pair_colors);
-                text_button(
-                    panel,
-                    Action::PlayStoke(idx),
-                    &dark_secondary(9.0),
-                    Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Px(34.0),
-                        ..default()
-                    },
-                    "STOKE · DISCARD & DRAW 1",
-                    &f.heading_bold,
-                    11.8,
-                );
+                if stoked {
+                    disabled_button(
+                        panel,
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Px(34.0),
+                            ..default()
+                        },
+                        "STOKED THIS TURN",
+                        &f.heading_bold,
+                        11.8,
+                    );
+                } else {
+                    text_button(
+                        panel,
+                        Action::PlayStoke(idx),
+                        &dark_secondary(9.0),
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Px(34.0),
+                            ..default()
+                        },
+                        "STOKE · ONCE/TURN · DRAW 1",
+                        &f.heading_bold,
+                        11.8,
+                    );
+                }
             } else {
                 panel.spawn(Node {
                     flex_grow: 1.0,
                     ..default()
                 });
-                text_button(
-                    panel,
-                    Action::PlayStoke(idx),
-                    &dark_primary(9.0),
-                    Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Px(44.0),
-                        ..default()
-                    },
-                    "STOKE · DISCARD & DRAW 1",
-                    &f.heading_black,
-                    13.5,
-                );
-                label(
-                    panel,
-                    "Pair a 3–7 with any same-colour non-face card (A through 10) or a Joker.",
-                    &f.sans,
-                    11.0,
-                    MUTED,
-                );
+                if stoked {
+                    disabled_button(
+                        panel,
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Px(44.0),
+                            ..default()
+                        },
+                        "STOKED THIS TURN",
+                        &f.heading_black,
+                        13.5,
+                    );
+                    label(
+                        panel,
+                        "Stoke is once per turn.",
+                        &f.sans,
+                        11.0,
+                        MUTED,
+                    );
+                } else {
+                    text_button(
+                        panel,
+                        Action::PlayStoke(idx),
+                        &dark_primary(9.0),
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Px(44.0),
+                            ..default()
+                        },
+                        "STOKE · ONCE/TURN · DRAW 1",
+                        &f.heading_black,
+                        13.5,
+                    );
+                    label(
+                        panel,
+                        "Stoke once per turn: discard it, draw 1, keep your turn. Pair any same-colour non-face card (A through 10) or Joker.",
+                        &f.sans,
+                        11.0,
+                        MUTED,
+                    );
+                }
             }
             return;
         }
@@ -4601,7 +4643,7 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
                 }
                 format!("Pair ready: {}. Select a 3–7, partner or Joker to choose your two cards.", parts.join(" + "))
             } else {
-                "Stoke 3–7s to dig for answers, or pair a 3–7 with any same-colour non-face card (A through 10) or Joker. Cursed Queen cannot be played.".to_string()
+                "Stoke 3–7s for free replacements (your turn continues), or pair a 3–7 with any same-colour non-face card (A through 10) or Joker. Cursed Queen cannot be played.".to_string()
             };
             label_w(
                 panel,
@@ -4764,6 +4806,7 @@ mod tests {
             p.fire_shield = false;
             p.fire_shield_bonus = 0;
             p.court_ward = false;
+            p.stoked_this_turn = false;
             p.eliminated_reason = None;
             p.final_card = None;
             p.final_hp = MAX_HP;
@@ -4891,7 +4934,8 @@ mod tests {
         assert_eq!(ui.game.players[3].hp, MAX_HP - 1);
         assert_eq!(ui.game.phase, Phase::AiTurn);
 
-        // Stoke cycles one low card and passes the turn.
+        // Stoke cycles one low card and keeps the turn; the drawn A♠ can be
+        // played immediately to finish the same turn.
         let mut ui = ui_for(table(
             [vec![c(41), c(42), c(29)], vec![c(25), c(19)], vec![c(33), c(34)], vec![c(48), c(49)]],
             vec![],
@@ -4900,6 +4944,42 @@ mod tests {
         dispatch_action(&mut ui, Action::PlayStoke(0));
         assert_eq!(ui.game.players[HUMAN].hand.len(), 3, "discarded 1, drew 1");
         assert!(!ui.game.players[HUMAN].hand.contains(&c(41)));
+        assert_eq!(ui.game.phase, Phase::HumanTurn, "Stoke does not end the turn");
+        assert_eq!(ui.game.current, HUMAN);
+        assert_eq!(ui.selected_card, None);
+        assert!(ui.game.players[HUMAN].stoked_this_turn);
+        assert_eq!(ui.game.players[HUMAN].hand, vec![c(42), c(29), c(0)]);
+        // With Stoke spent, 4♦ has no pair and is no longer selectable,
+        // while 4♣ can still pair with the drawn A♠ and A♠ itself is playable.
+        assert!(ui.game.card_action_available(HUMAN, 0), "4♣ + A♠ pair remains");
+        assert!(!ui.game.card_action_available(HUMAN, 1), "unmatched 4♦ cannot Stoke again");
+        assert!(ui.game.card_action_available(HUMAN, 2));
+        dispatch_action(&mut ui, Action::HandCard(0));
+        assert_eq!(ui.selected_card, Some(0));
+        dispatch_action(&mut ui, Action::HandCard(2));
+        dispatch_action(&mut ui, Action::TargetPlayer(1));
+        assert_eq!(ui.game.players[1].hp, MAX_HP - 2, "drawn Ace Fireball still lands");
+        assert_eq!(ui.game.phase, Phase::AiTurn);
+    }
+
+    #[test]
+    fn drawn_joker_stoke_keeps_the_turn() {
+        // Joker, K♠, 4♦ | top of deck A♠ -> Joker as Stoke draws A♠, then Fireball.
+        let mut ui = ui_for(table(
+            [vec![c(JOKER_A), c(12), c(29)], vec![c(25), c(19)], vec![c(33), c(34)], vec![c(48), c(49)]],
+            vec![],
+        ));
+        dispatch_action(&mut ui, Action::HandCard(0));
+        dispatch_action(&mut ui, Action::OpenJokerChooser(0));
+        dispatch_action(&mut ui, Action::ChooseJokerCopy(CopySpell::Stoke));
+        assert_eq!(ui.game.phase, Phase::HumanTurn, "borrowed Stoke is free");
+        assert_eq!(ui.game.current, HUMAN);
+        assert!(ui.overlay.is_none());
+        assert_eq!(ui.selected_card, None);
+        assert_eq!(ui.game.players[HUMAN].hand, vec![c(12), c(29), c(0)]);
+        dispatch_action(&mut ui, Action::HandCard(2));
+        dispatch_action(&mut ui, Action::TargetPlayer(1));
+        assert_eq!(ui.game.players[1].hp, MAX_HP - 2);
         assert_eq!(ui.game.phase, Phase::AiTurn);
     }
 

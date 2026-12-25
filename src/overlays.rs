@@ -1509,7 +1509,7 @@ fn spawn_joker_spells(
                 label(h, "WEAVE ANY BASIC SPELL", &f.title, 36.0, GOLD_BRIGHT);
                 label_w(
                     h,
-                    "Play the Joker as any basic spell below — court cards are unique and cannot be borrowed. It is spent as a Joker. Pair options are on the card panel.",
+                    "Play the Joker as any basic spell below — court cards are unique and cannot be borrowed. It is spent as a Joker; Stoke is free once per turn. Pair options are on the card panel.",
                     &f.body_italic,
                     15.2,
                     Color::srgba_u8(212, 196, 168, 238),
@@ -1532,10 +1532,8 @@ fn spawn_joker_spells(
             .with_children(|grid| {
                 for copy in CopySpell::ALL {
                     let available = match copy {
-                        CopySpell::Stoke
-                        | CopySpell::Eight
-                        | CopySpell::Nine
-                        | CopySpell::Ten => true,
+                        CopySpell::Stoke => !game.players[HUMAN].stoked_this_turn,
+                        CopySpell::Eight | CopySpell::Nine | CopySpell::Ten => true,
                         CopySpell::Two => {
                             hand.len() >= 2
                                 && !game.valid_targets(HUMAN, TargetKind::Duel).is_empty()
@@ -1603,9 +1601,16 @@ fn spawn_joker_spells(
                         ))
                         .with_children(|c| {
                             label(c, name, &f.heading_black, 16.6, Color::srgba_u8(150, 138, 120, 155));
+                            let why = if matches!(copy, CopySpell::Stoke)
+                                && game.players[HUMAN].stoked_this_turn
+                            {
+                                "Already stoked this turn."
+                            } else {
+                                "No legal target right now."
+                            };
                             label_w(
                                 c,
-                                "No legal target right now.",
+                                why,
                                 &f.sans,
                                 11.0,
                                 Color::srgba_u8(136, 124, 108, 150),

@@ -15,7 +15,6 @@ use crate::game::*;
 
 #[derive(Clone, Debug)]
 enum AiMove {
-    Stoke(usize),
     Eight(usize),
     Nine(usize),
     Ten(usize),
@@ -610,16 +609,32 @@ impl Game {
 
     // ---- candidate scoring --------------------------------------------------
 
-    fn score_stoke(&self, pid: usize, idx: usize) -> f32 {
-        let card = self.players[pid].hand[idx];
-        let avg = self.avg_unseen_keep(pid);
-        let mut score = 24.0 + (avg - keep_value(card)) * 0.55;
-        // Breaking a ready pair is a real cost, whether this card is the
-        // magic card or a partner in any available pair.
-        if !self.pair_colors_with_card(pid, idx).is_empty() {
-            score -= 22.0;
+    /// Pick one 3–7 to Stoke for free this turn: the least valuable card
+    /// that is not currently a piece of any usable pair. Returns None once
+    /// the once-per-turn Stoke has been used or no surplus low card remains.
+    fn ai_choose_free_stoke(&self, pid: usize) -> Option<usize> {
+        if self.players[pid].stoked_this_turn {
+            return None;
         }
-        score
+        let hand = &self.players[pid].hand;
+        let mut best: Option<(f32, usize)> = None;
+        for (idx, card) in hand.iter().enumerate() {
+            if !card.is_low_magic() {
+                continue;
+            }
+            let useful_pair_piece = self
+                .pair_colors_with_card(pid, idx)
+                .into_iter()
+                .any(|color| self.pair_color_has_spell(pid, color));
+            if useful_pair_piece {
+                continue;
+            }
+            let value = keep_value(*card);
+            if best.as_ref().map(|(b, _)| value < *b).unwrap_or(true) {
+                best = Some((value, idx));
+            }
+        }
+        best.map(|(_, idx)| idx)
     }
 
     fn score_eight(&self, pid: usize) -> f32 {
@@ -1032,6 +1047,15 @@ impl Game {
             self.pass_turn(pid);
             return;
         }
+        if self.players[pid].hand.is_empty() {
+            self.pass_turn(pid);
+            return;
+        }
+        // Free Stoke once per turn: cycle one surplus 3–7 before choosing
+        // the turn's real play. The turn continues afterwards.
+        if let Some(idx) = self.ai_choose_free_stoke(pid) {
+            self.play_stoke(pid, idx);
+        }
         let hand = self.players[pid].hand.clone();
         let n = hand.len();
         if n == 0 {
@@ -1133,12 +1157,6 @@ impl Game {
                 continue; // Can never be played.
             }
             if card.is_joker() {
-                let avg = self.avg_unseen_keep(pid);
-                // Copy 3–7 Stoke (cycle the Joker) is almost never right.
-                cands.push((
-                    4.0 + (avg - keep_value(card)).max(-50.0) * 0.1,
-                    AiMove::JokerCopy(idx, CopySpell::Stoke, None),
-                ));
                 cands.push((
                     self.score_eight(pid) + 3.0,
                     AiMove::JokerCopy(idx, CopySpell::Eight, None),
@@ -1252,7 +1270,8 @@ impl Game {
                     }
                 }
                 Rank::Three | Rank::Four | Rank::Five | Rank::Six | Rank::Seven => {
-                    cands.push((self.score_stoke(pid, idx), AiMove::Stoke(idx)));
+                    // Surplus 3–7s were already cycled for free above; any
+                    // remaining ones are reserved for a usable pair ritual.
                 }
                 Rank::Eight => {
                     cands.push((self.score_eight(pid), AiMove::Eight(idx)));
@@ -1309,7 +1328,6 @@ impl Game {
         }
 
         match mv {
-            AiMove::Stoke(idx) => self.play_stoke(pid, idx),
             AiMove::Eight(idx) => self.play_eight(pid, idx),
             AiMove::Nine(idx) => self.play_nine(pid, idx),
             AiMove::Ten(idx) => self.play_ten(pid, idx),

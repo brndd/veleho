@@ -780,15 +780,15 @@ fn classify_beat(log: &LogEntry, snapshot: Game, visual: BeatVisual) -> Beat {
         tone = BeatTone::Ward;
         cue = SfxCue::Ward;
         hold = 0.78;
-    } else if text.contains("stokes the flames") || text.contains("stoke the flames") {
+    } else if text.contains("stokes the flames")
+        || text.contains("stoke the flames")
+        || text.contains("borrowed Stoke")
+    {
         kicker = actor_kicker("STOKE", actor);
         tone = BeatTone::Draw;
         cue = SfxCue::Draw;
         hold = 0.72;
-    } else if text.contains("Reclaim")
-        || text.contains("reclaim")
-        || text.contains("borrowed Stoke")
-    {
+    } else if text.contains("Reclaim") || text.contains("reclaim") {
         kicker = actor_kicker("RECLAIM", actor);
         tone = BeatTone::Draw;
         cue = SfxCue::Draw;
@@ -2402,6 +2402,7 @@ mod tests {
             p.fire_shield = false;
             p.fire_shield_bonus = 0;
             p.court_ward = false;
+            p.stoked_this_turn = false;
         }
         g.heat = 0;
         g.current = 1;

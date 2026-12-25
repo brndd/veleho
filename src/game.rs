@@ -878,6 +878,8 @@ pub struct Player {
     pub fire_shield_bonus: i32,
     /// Court Ward: cannot be targeted by rival cards until your next turn.
     pub court_ward: bool,
+    /// Stoke is a free action usable at most once per turn.
+    pub stoked_this_turn: bool,
     pub eliminated_reason: Option<String>,
     pub final_card: Option<Card>,
     pub final_hp: i32,
@@ -1210,6 +1212,7 @@ impl Game {
                 fire_shield: false,
                 fire_shield_bonus: 0,
                 court_ward: false,
+                stoked_this_turn: false,
                 eliminated_reason: None,
                 final_card: None,
                 final_hp: MAX_HP,
@@ -1342,11 +1345,31 @@ impl Game {
             | Rank::Four
             | Rank::Five
             | Rank::Six
-            | Rank::Seven
-            | Rank::Eight
-            | Rank::Nine
-            | Rank::Ten => true,
+            | Rank::Seven => {
+                // Before the free Stoke is used, any 3–7 is playable. After
+                // it, the card is only useful if it can join an executable
+                // pair ritual.
+                !p.stoked_this_turn
+                    || self
+                        .pair_colors_with_card(pid, idx)
+                        .iter()
+                        .any(|&color| self.pair_color_has_spell(pid, color))
+            }
+            Rank::Eight | Rank::Nine | Rank::Ten => true,
             _ => false,
+        }
+    }
+
+    /// True if `color` has at least one spell with a legal target/state for
+    /// this wizard (the pair itself still has to be assembled separately).
+    pub fn pair_color_has_spell(&self, pid: usize, color: PairColor) -> bool {
+        match color {
+            PairColor::Black => BlackSpell::ALL.iter().any(|&spell| {
+                self.black_spell_targets(pid, spell).len() >= spell.target_count()
+            }),
+            PairColor::Red => RedSpell::ALL
+                .iter()
+                .any(|&spell| self.red_spell_available(pid, spell)),
         }
     }
 
@@ -1909,6 +1932,7 @@ impl Game {
             p.fire_shield = false;
             p.fire_shield_bonus = 0;
             p.court_ward = false;
+            p.stoked_this_turn = false;
             p.eliminated_reason = Some(reason.clone());
             if p.final_card.is_none() {
                 p.final_card = final_override.or_else(|| p.hand.first().copied());
@@ -1955,6 +1979,9 @@ impl Game {
         } else {
             Phase::AiTurn
         };
+        // Stoke is once per turn, and the free Stoke refreshes when the
+        // wizard's turn begins.
+        self.players[pid].stoked_this_turn = false;
         // Statuses keyed to "until your next turn" expire now.
         if self.players[pid].court_ward {
             self.players[pid].court_ward = false;
@@ -2972,9 +2999,11 @@ impl Game {
         Some(card)
     }
 
-    /// Play a literal 3–7 alone: discard it and draw a replacement.
+    /// Play a literal 3–7 alone: discard it and draw a replacement. Stoking
+    /// is a free action usable once per turn — the turn does not pass, so
+    /// the wizard may take their normal play afterwards.
     pub fn play_stoke(&mut self, pid: usize, idx: usize) {
-        if !self.can_act() || !self.players[pid].alive {
+        if !self.can_act() || !self.players[pid].alive || self.players[pid].stoked_this_turn {
             return;
         }
         let Some(&card) = self.players[pid].hand.get(idx) else {
@@ -2984,6 +3013,7 @@ impl Game {
             return;
         }
         self.take_hand_card(pid, idx);
+        self.players[pid].stoked_this_turn = true;
         self.draw_silent(pid);
         let name = self.name_of(pid);
         let n = self.deck.len();
@@ -2999,7 +3029,7 @@ impl Game {
             LogKind::Info,
             vec![CardProjectile::self_cast(pid, ProjectileKind::Draw)],
         );
-        self.drive();
+        // Free action: do NOT call drive()/finish_action() here.
     }
 
     pub fn play_eight(&mut self, pid: usize, idx: usize) {
@@ -3483,7 +3513,12 @@ impl Game {
         }
         // Validate the whole play before spending the Joker.
         match copy {
-            CopySpell::Stoke | CopySpell::Eight | CopySpell::Nine | CopySpell::Ten => {}
+            CopySpell::Stoke => {
+                if self.players[pid].stoked_this_turn {
+                    return;
+                }
+            }
+            CopySpell::Eight | CopySpell::Nine | CopySpell::Ten => {}
             CopySpell::Two => {
                 let Some(t) = target else { return };
                 if self.players[pid].hand.len() < 2
@@ -3513,6 +3548,7 @@ impl Game {
         let tname = target.map(|t| self.name_of(t)).unwrap_or_default();
         match copy {
             CopySpell::Stoke => {
+                self.players[pid].stoked_this_turn = true;
                 self.draw_silent(pid);
                 let n = self.deck.len();
                 self.log_fx(
@@ -3525,6 +3561,8 @@ impl Game {
                     LogKind::Info,
                     vec![CardProjectile::self_cast(pid, ProjectileKind::Draw)],
                 );
+                // Borrowed Stoke is the same free cycle: keep the turn.
+                return;
             }
             CopySpell::Eight => {
                 self.players[pid].ward += WARD_GAIN;
@@ -3984,6 +4022,7 @@ mod tests {
             p.fire_shield = false;
             p.fire_shield_bonus = 0;
             p.court_ward = false;
+            p.stoked_this_turn = false;
             p.eliminated_reason = None;
             p.final_card = None;
             p.final_hp = MAX_HP;
@@ -4041,6 +4080,7 @@ mod tests {
             p.fire_shield = false;
             p.fire_shield_bonus = 0;
             p.court_ward = false;
+            p.stoked_this_turn = false;
             p.eliminated_reason = None;
             p.final_card = None;
             p.final_hp = MAX_HP;
@@ -5100,6 +5140,12 @@ mod tests {
         g.play_joker_copy(HUMAN, 0, CopySpell::Stoke, None);
         assert_eq!(g.players[HUMAN].hand.len(), before, "Joker discarded, one card drawn");
         assert!(g.discard.contains(&joker(0)));
+        assert_eq!(g.phase, Phase::HumanTurn, "borrowed Stoke is a free action");
+        assert_eq!(g.current, HUMAN);
+        // The drawn Ace (top of the undealt deck) can still be played this turn.
+        let ace_idx = g.players[HUMAN].hand.iter().position(|x| *x == c("AS")).unwrap();
+        g.play_ace(HUMAN, ace_idx, 1);
+        assert_eq!(g.players[1].hp, MAX_HP - 2);
         assert_eq!(g.phase, Phase::AiTurn);
 
         // Pair Joker with a single black low: pip = low + 3 for that colour.
@@ -5683,6 +5729,76 @@ mod tests {
     fn turn_of(g: &mut Game, pid: usize) {
         g.current = pid;
         g.phase = if pid == HUMAN { Phase::HumanTurn } else { Phase::AiTurn };
+    }
+
+    #[test]
+    fn stoke_is_a_free_replacement_action() {
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3C"), c("AS")], vec![c("2H")], vec![c("5D")], vec![c("6D")]],
+        );
+        g.deck.clear();
+        g.deck.extend([c("4C"), c("8C"), c("9C")]);
+        g.discard.clear();
+        let turn = g.turn_number;
+        g.play_stoke(HUMAN, 0);
+        assert_eq!(g.players[HUMAN].hand, vec![c("AS"), c("4C")], "3♣ replaced by 4♣");
+        assert!(g.players[HUMAN].stoked_this_turn);
+        assert!(g.discard.contains(&c("3C")), "the stoked card is discarded");
+        assert_eq!(g.phase, Phase::HumanTurn, "Stoke keeps the turn");
+        assert_eq!(g.current, HUMAN);
+        assert_eq!(g.turn_number, turn, "no new turn begins");
+        assert_eq!(g.queue.len(), 0);
+        // A second Stoke in the same turn is rejected — even though the
+        // replacement is another 3–7.
+        g.play_stoke(HUMAN, 1);
+        assert_eq!(g.players[HUMAN].hand, vec![c("AS"), c("4C")]);
+        assert_eq!(g.players[HUMAN].hand.len(), 2);
+        assert_eq!(g.phase, Phase::HumanTurn);
+        assert_eq!(g.current, HUMAN);
+        assert!(!g.discard.contains(&c("4C")), "the replacement stays in hand");
+        // The same turn can still end with a normal play.
+        g.play_ace(HUMAN, 0, 1);
+        assert_eq!(g.players[1].hp, MAX_HP - 2);
+        assert_eq!(g.phase, Phase::AiTurn);
+        assert_eq!(g.current, 1);
+        // Stoke refreshes when the wizard's next turn begins.
+        g.current = 3;
+        g.phase = Phase::AiTurn;
+        g.awaiting = None;
+        g.finish_action();
+        assert_eq!(g.current, HUMAN);
+        assert!(!g.players[HUMAN].stoked_this_turn, "Stoke is once per turn");
+        g.play_stoke(HUMAN, 0);
+        assert!(g.players[HUMAN].stoked_this_turn);
+    }
+
+    #[test]
+    fn joker_as_stoke_is_free_and_shares_the_once_per_turn_limit() {
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![joker(0), joker(1), c("KS")], vec![c("2H")], vec![c("5D")], vec![c("6D")]],
+        );
+        g.deck.clear();
+        g.deck.extend([c("4C"), c("8C"), c("9C")]);
+        g.discard.clear();
+        g.play_joker_copy(HUMAN, 0, CopySpell::Stoke, None);
+        assert!(g.players[HUMAN].stoked_this_turn);
+        assert_eq!(g.phase, Phase::HumanTurn, "borrowed Stoke keeps the turn");
+        assert_eq!(g.players[HUMAN].hand, vec![joker(1), c("KS"), c("4C")]);
+        assert!(g.discard.contains(&joker(0)));
+        // A second Joker cannot Stoke again this turn; it is not spent.
+        g.play_joker_copy(HUMAN, 0, CopySpell::Stoke, None);
+        assert_eq!(g.players[HUMAN].hand, vec![joker(1), c("KS"), c("4C")]);
+        assert!(!g.discard.contains(&joker(1)));
+        assert_eq!(g.phase, Phase::HumanTurn);
+        // The Joker can still copy a different spell and end the turn.
+        g.play_joker_copy(HUMAN, 0, CopySpell::Eight, None);
+        assert_eq!(g.players[HUMAN].ward, 3);
+        assert_eq!(g.phase, Phase::AiTurn);
+        assert_eq!(g.current, 1);
     }
 
     #[test]

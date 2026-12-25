@@ -19,7 +19,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Your Turn",
-                "Draw 1 card, then play 1 card — or spend a chosen 3–7 plus any same-colour non-face card (A through 10) or a Joker as a pair. The game handles turn order and prompts: pick a glowing target or answer the card on screen.",
+                "Draw 1 card. Once per turn, you may Stoke a 3–7 for free: discard it and draw a replacement without ending your turn. Then play 1 card — or spend a chosen 3–7 plus any same-colour non-face card (A through 10) or a Joker as a pair. Prompts handle targets and answers.",
             ),
             (
                 "Reading a Card",
@@ -53,7 +53,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "3–7 · Stoke or Pair",
-                "Play one alone to discard it and draw a replacement. Or choose it with any non-face card of the same colour (A through 10) or a Joker to cast Black or Protection Magic. You pick both cards; face cards cannot join.",
+                "Stoke once per turn: discard it and draw a replacement without ending your turn. Or choose it with any non-face card of the same colour (A through 10) or a Joker to cast Black or Protection Magic. You pick both cards; face cards cannot join.",
             ),
             (
                 "8 · Octet Ward",
@@ -91,7 +91,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Joker · Master Veleho",
-                "Play as Stoke, 2, 8, 9, 10 or Fireball — never a court card — or stand in as a 3-pip partner for any 3–7. Strength 14 in duels.",
+                "Play as Stoke (once per turn, keeps your turn), 2, 8, 9, 10 or Fireball — never a court card — or stand in as a 3-pip partner for any 3–7. Strength 14 in duels.",
             ),
             (
                 "Targets & Information",
@@ -121,7 +121,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Ward, Self-Damage & Timing",
-                "Black-pair self-damage is 1 HP for 4–8 pips, 2 for 9–12, 3 for 13–17. Ward absorbs any damage, 1 for 1, including self-costs; Fire Shield reflects rival card damage but never self-costs or Fool's Revenge. Costs are paid first and the spell still resolves if the caster falls.",
+                "Stoke (also via Joker) is free once per turn: discard 1, draw 1, keep your turn. Every other play ends your turn. Black-pair self-damage is 1 HP for 4–8 pips, 2 for 9–12, 3 for 13–17; Ward absorbs any damage, 1 for 1, including self-costs. Fire Shield reflects rival card damage, never self-costs; costs are paid first and the spell still resolves if the caster falls.",
             ),
             (
                 "Hex, Command & Cursed Queen",
