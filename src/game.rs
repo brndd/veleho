@@ -33,26 +33,61 @@ pub const STANDARD_DAMAGE: i32 = 1;
 pub const STANDARD_WARD: i32 = 1;
 pub const WAVE_DAMAGE: i32 = 1;
 pub const WAVE_LAST_DAMAGE: i32 = 2;
-pub const CURSED_FIREBALL_DAMAGE: i32 = 3;
+pub const CURSED_FIREBALL_MIN_DAMAGE: i32 = 2;
 pub const CURSED_FIREBALL_SELF_DAMAGE: i32 = 1;
 pub const LESSER_EVIL_DAMAGE: i32 = 2;
 pub const WARD_GAIN: i32 = 3;
-pub const MENDING_HEAL: i32 = 4;
+pub const MENDING_MIN_HEAL: i32 = 3;
+pub const COURT_WARD_MIN_WARD: i32 = 0;
 
-/// Self-damage for the pip-sum black magic spells (Lesser Evil and
-/// Rogue's Heist). A pair always includes a literal 3–7 magic card and any
-/// non-face partner of the same colour (Joker = 3):
-///   pip sum  4–8  → 1 HP
-///   pip sum  9–11 → 2 HP
-///   pip sum 12–17 → 3 HP
-pub fn pip_sum_damage(pip_sum: i32) -> i32 {
+/// Pair-magic pip tier for a chosen pair. A pair always includes a literal
+/// 3–7 magic card plus a same-colour non-face partner (A through 10) or a
+/// Joker (3 pips):
+///   pip sum  4–8  → tier 1 (low)
+///   pip sum  9–12 → tier 2 (mid)
+///   pip sum 13–17 → tier 3 (high)
+pub fn pip_tier(pip_sum: i32) -> i32 {
     if pip_sum <= 8 {
         1
-    } else if pip_sum <= 11 {
+    } else if pip_sum <= 12 {
         2
     } else {
         3
     }
+}
+
+pub fn pip_tier_label(pip_sum: i32) -> &'static str {
+    match pip_tier(pip_sum) {
+        1 => "LOW",
+        2 => "MID",
+        _ => "HIGH",
+    }
+}
+
+/// Self-damage for the black magic spells that scale with pip tier (Lesser
+/// Evil and Rogue's Heist): 1 HP for low pips, 2 for mid, 3 for high.
+pub fn pip_sum_damage(pip_sum: i32) -> i32 {
+    pip_tier(pip_sum)
+}
+
+/// Cursed Fireball's damage to each of its two targets: 2 / 3 / 4 by tier.
+pub fn cursed_fireball_damage(pip_sum: i32) -> i32 {
+    CURSED_FIREBALL_MIN_DAMAGE + pip_tier(pip_sum) - 1
+}
+
+/// Extra damage added to a Fire Shield reflection: +0 / +1 / +2 by tier.
+pub fn fire_shield_reflect_bonus(pip_sum: i32) -> i32 {
+    pip_tier(pip_sum) - 1
+}
+
+/// Mending Bubble's healing: 3 / 4 / 5 HP by tier.
+pub fn mending_bubble_heal(pip_sum: i32) -> i32 {
+    MENDING_MIN_HEAL + pip_tier(pip_sum) - 1
+}
+
+/// Ward granted in addition to Court Ward's untargetability: 0 / 1 / 2.
+pub fn court_ward_bonus_ward(pip_sum: i32) -> i32 {
+    COURT_WARD_MIN_WARD + pip_tier(pip_sum) - 1
 }
 
 /// Second-person verb agreement for the human ("You ..."), third-person for
@@ -585,22 +620,26 @@ impl BlackSpell {
     }
     pub fn subtitle(self) -> &'static str {
         match self {
-            BlackSpell::CursedFireball => "Twin-Target Blast",
-            BlackSpell::LesserEvil => "Pip-Sum Strike",
-            BlackSpell::RoguesHeist => "Pip-Sum Theft",
+            BlackSpell::CursedFireball => "Pip-Scaled Blast",
+            BlackSpell::LesserEvil => "Low Pips, Low Cost",
+            BlackSpell::RoguesHeist => "Low Pips, Low Cost",
         }
     }
-    pub fn description(self) -> &'static str {
+    /// Effect text with the numbers for the pair actually chosen.
+    pub fn description_for(self, pip_sum: i32) -> String {
         match self {
-            BlackSpell::CursedFireball => {
-                "Take 1 damage, then deal 3 fire damage to each of two different rivals."
-            }
-            BlackSpell::LesserEvil => {
-                "Take 1–3 damage by pip sum. One rival discards their highest card and takes 2 fire damage."
-            }
-            BlackSpell::RoguesHeist => {
-                "Take 1–3 damage by pip sum. Look at a rival's hand and steal one card of your choice."
-            }
+            BlackSpell::CursedFireball => format!(
+                "Take 1 damage, then deal {} fire damage to each of two different rivals.",
+                cursed_fireball_damage(pip_sum)
+            ),
+            BlackSpell::LesserEvil => format!(
+                "Take {} damage, then one rival discards their highest card and takes 2 fire damage.",
+                pip_sum_damage(pip_sum)
+            ),
+            BlackSpell::RoguesHeist => format!(
+                "Take {} damage. Look at a rival's hand and steal one card of your choice into yours. You remember the rest of their hand.",
+                pip_sum_damage(pip_sum)
+            ),
         }
     }
     pub fn target_count(self) -> usize {
@@ -634,17 +673,21 @@ impl RedSpell {
             RedSpell::CourtWard => "Untouchable",
         }
     }
-    pub fn description(self) -> &'static str {
+    /// Effect text with the numbers for the pair actually chosen.
+    pub fn description_for(self, pip_sum: i32) -> String {
         match self {
-            RedSpell::FireShield => {
-                "The next time a rival's card would damage you, prevent it and deal that much damage to them. Ends when triggered or at your next turn."
-            }
-            RedSpell::MendingBubble => {
-                "Restore 4 HP (up to 10). A safe, steady defence when rivals are whittling you down."
-            }
-            RedSpell::CourtWard => {
-                "Until your next turn, rivals cannot target you with any card. The Ninth Wave still hits everyone."
-            }
+            RedSpell::FireShield => format!(
+                "The next time a rival's card would damage you, prevent it and reflect that damage + {} back at them. Ends when triggered or at your next turn.",
+                fire_shield_reflect_bonus(pip_sum)
+            ),
+            RedSpell::MendingBubble => format!(
+                "Restore {} HP (up to 10). A safe, steady defence when rivals are whittling you down.",
+                mending_bubble_heal(pip_sum)
+            ),
+            RedSpell::CourtWard => format!(
+                "Until your next turn, rivals cannot target you with any card, and you gain {} Ward. The Ninth Wave still hits everyone.",
+                court_ward_bonus_ward(pip_sum)
+            ),
         }
     }
 }
@@ -831,6 +874,8 @@ pub struct Player {
     pub ward: i32,
     /// Fire Shield: reflects the next rival card damage, then ends (or at next turn).
     pub fire_shield: bool,
+    /// Extra damage added to the Fire Shield reflection (0 / 1 / 2 by pip tier).
+    pub fire_shield_bonus: i32,
     /// Court Ward: cannot be targeted by rival cards until your next turn.
     pub court_ward: bool,
     pub eliminated_reason: Option<String>,
@@ -1020,7 +1065,7 @@ pub fn lowest_card_in(hand: &[Card]) -> Option<Card> {
 #[derive(Clone, Debug)]
 pub enum Step {
     Fireball { caster: usize, target: usize },
-    CursedFireballBlast { caster: usize, target: usize },
+    CursedFireballBlast { caster: usize, target: usize, base: i32 },
     LesserEvil { caster: usize, target: usize },
     Duel { caster: usize, target: usize },
     JackHit { caster: usize, target: usize, guess: Guess },
@@ -1044,7 +1089,7 @@ pub struct AiMemory {
     pub known: HashMap<usize, Vec<Card>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PairInfo {
     pub color: PairColor,
     pub indices: [usize; 2],
@@ -1163,6 +1208,7 @@ impl Game {
                 hand: Vec::new(),
                 ward: 0,
                 fire_shield: false,
+                fire_shield_bonus: 0,
                 court_ward: false,
                 eliminated_reason: None,
                 final_card: None,
@@ -1366,45 +1412,90 @@ impl Game {
             && self.black_spell_targets(pid, spell).len() >= spell.target_count()
     }
 
-    /// The pair of `color` that would be spent: one literal 3–7 magic card
-    /// of that colour plus any non-face card (A through 10) of the same
-    /// colour. The lowest-pip magic card and lowest-pip partner are chosen
-    /// automatically. Face cards cannot partner. A Joker (counted as 3 pips)
-    /// fills in only when no literal partner of that colour is held.
-    pub fn pair_info_for(&self, pid: usize, color: PairColor) -> Option<PairInfo> {
-        let hand = &self.players[pid].hand;
-        let magic = hand
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.magic_color() == Some(color))
-            .min_by_key(|(i, c)| (c.rank.pip_value(), *i));
-        let Some((magic_idx, magic_card)) = magic else {
+    fn pair_pip_for(hand: &[Card], color: PairColor, a: usize, b: usize) -> Option<i32> {
+        let ca = *hand.get(a)?;
+        let cb = *hand.get(b)?;
+        if a == b {
             return None;
+        }
+        let a_magic = ca.magic_color() == Some(color);
+        let b_magic = cb.magic_color() == Some(color);
+        let a_partner = ca.partner_color() == Some(color) || ca.is_joker();
+        let b_partner = cb.partner_color() == Some(color) || cb.is_joker();
+        if (a_magic && b_partner) || (b_magic && a_partner) {
+            Some(ca.rank.pip_value() + cb.rank.pip_value())
+        } else {
+            None
+        }
+    }
+
+    /// Every legal pair of `color` currently in the wizard's hand: one
+    /// literal 3–7 magic card plus any same-colour non-face card (A through
+    /// 10) or a Joker (worth 3 pips). Face cards and two Jokers cannot pair.
+    /// Results are sorted by pip sum, then hand index, so the first entry is
+    /// also the lowest-pip choice.
+    pub fn pair_infos_for(&self, pid: usize, color: PairColor) -> Vec<PairInfo> {
+        let hand = &self.players[pid].hand;
+        let mut out = Vec::new();
+        for a in 0..hand.len() {
+            for b in (a + 1)..hand.len() {
+                if let Some(pip_sum) = Self::pair_pip_for(hand, color, a, b) {
+                    out.push(PairInfo {
+                        color,
+                        indices: [a, b],
+                        pip_sum,
+                    });
+                }
+            }
+        }
+        out.sort_by_key(|p| (p.pip_sum, p.indices));
+        out
+    }
+
+    /// Validate a specific two-card pair chosen by the player.
+    pub fn pair_info_for_indices(
+        &self,
+        pid: usize,
+        color: PairColor,
+        indices: [usize; 2],
+    ) -> Option<PairInfo> {
+        if indices[0] == indices[1] {
+            return None;
+        }
+        let (a, b) = if indices[0] < indices[1] {
+            (indices[0], indices[1])
+        } else {
+            (indices[1], indices[0])
         };
-        let partner = hand
-            .iter()
-            .enumerate()
-            .filter(|(i, c)| *i != magic_idx && c.partner_color() == Some(color))
-            .min_by_key(|(i, c)| (c.rank.pip_value(), *i));
-        if let Some((partner_idx, partner_card)) = partner {
-            let mut indices = [magic_idx, partner_idx];
-            indices.sort_unstable();
-            return Some(PairInfo {
-                color,
-                indices,
-                pip_sum: magic_card.rank.pip_value() + partner_card.rank.pip_value(),
-            });
+        let hand = &self.players[pid].hand;
+        let pip_sum = Self::pair_pip_for(hand, color, a, b)?;
+        Some(PairInfo {
+            color,
+            indices: [a, b],
+            pip_sum,
+        })
+    }
+
+    /// Lowest-pip legal pair of `color` (used for availability checks and the
+    /// UI's default preview; actual play always names its chosen pair).
+    pub fn pair_info_for(&self, pid: usize, color: PairColor) -> Option<PairInfo> {
+        self.pair_infos_for(pid, color).into_iter().next()
+    }
+
+    /// Colours in which this exact hand card can be spent as one of the two
+    /// pair cards (magic card, same-colour partner, or Joker partner).
+    pub fn pair_colors_with_card(&self, pid: usize, idx: usize) -> Vec<PairColor> {
+        let mut out = Vec::new();
+        for color in [PairColor::Black, PairColor::Red] {
+            if self
+                .pair_infos_for(pid, color)
+                .iter()
+                .any(|info| info.indices.contains(&idx))
+            {
+                out.push(color);
+            }
         }
-        if let Some(joker_idx) = hand.iter().position(|c| c.is_joker()) {
-            let mut indices = [magic_idx, joker_idx];
-            indices.sort_unstable();
-            return Some(PairInfo {
-                color,
-                indices,
-                pip_sum: magic_card.rank.pip_value() + 3,
-            });
-        }
-        None
+        out
     }
 
     pub fn pair_colors(&self, pid: usize) -> Vec<PairColor> {
@@ -1424,6 +1515,27 @@ impl Game {
             RedSpell::MendingBubble => true,
             RedSpell::CourtWard => !p.court_ward,
         }
+    }
+
+    /// Availability for the specific pair the player has chosen.
+    pub fn black_spell_available_for_pair(
+        &self,
+        pid: usize,
+        spell: BlackSpell,
+        pair: [usize; 2],
+    ) -> bool {
+        self.pair_info_for_indices(pid, PairColor::Black, pair).is_some()
+            && self.black_spell_targets(pid, spell).len() >= spell.target_count()
+    }
+
+    pub fn red_spell_available_for_pair(
+        &self,
+        pid: usize,
+        spell: RedSpell,
+        pair: [usize; 2],
+    ) -> bool {
+        self.pair_info_for_indices(pid, PairColor::Red, pair).is_some()
+            && self.red_spell_available(pid, spell)
     }
 
     pub fn joker_can_play(&self, _pid: usize, idx: usize) -> bool {
@@ -1683,6 +1795,9 @@ impl Game {
         if let Some(rival) = from {
             if rival != target && self.players[target].fire_shield {
                 self.players[target].fire_shield = false;
+                let bonus = self.players[target].fire_shield_bonus;
+                self.players[target].fire_shield_bonus = 0;
+                let reflected = amount + bonus;
                 let tname = self.name_of(target);
                 let rname = self.name_of(rival);
                 self.log_fx(
@@ -1694,7 +1809,7 @@ impl Game {
                     vec![CardProjectile::new(target, rival, ProjectileKind::Fire)],
                 );
                 if self.players[rival].alive {
-                    self.apply_damage(rival, amount, "Fire Shield", None);
+                    self.apply_damage(rival, reflected, "Fire Shield", None);
                 }
                 return 0;
             }
@@ -1792,6 +1907,7 @@ impl Game {
             p.alive = false;
             p.ward = 0;
             p.fire_shield = false;
+            p.fire_shield_bonus = 0;
             p.court_ward = false;
             p.eliminated_reason = Some(reason.clone());
             if p.final_card.is_none() {
@@ -1851,6 +1967,7 @@ impl Game {
         }
         if self.players[pid].fire_shield {
             self.players[pid].fire_shield = false;
+            self.players[pid].fire_shield_bonus = 0;
             let name = self.name_of(pid);
             if pid == HUMAN {
                 self.log("Your Fire Shield fades.", LogKind::Info);
@@ -2012,11 +2129,11 @@ impl Game {
                 }
                 self.apply_card_damage(target, FIREBALL_DAMAGE, "the Fireball", caster);
             }
-            Step::CursedFireballBlast { caster, target } => {
+            Step::CursedFireballBlast { caster, target, base } => {
                 if !self.players[target].alive {
                     return;
                 }
-                self.apply_card_damage(target, CURSED_FIREBALL_DAMAGE, "Cursed Fireball", caster);
+                self.apply_card_damage(target, base, "Cursed Fireball", caster);
             }
             Step::WaveHit { caster, target } => {
                 if !self.players[target].alive {
@@ -3480,26 +3597,37 @@ impl Game {
         self.drive();
     }
 
-    fn remove_pair_cards(&mut self, pid: usize, indices: [usize; 2]) -> Vec<Card> {
-        let mut idxs = indices;
-        idxs.sort_unstable_by(|a, b| b.cmp(a));
-        let mut cards = Vec::new();
-        for &idx in &idxs {
+    fn remove_pair_cards(&mut self, pid: usize, mut indices: [usize; 2]) -> Vec<Card> {
+        indices.sort_unstable();
+        let cards: Vec<Card> = indices
+            .iter()
+            .filter_map(|&idx| self.players[pid].hand.get(idx).copied())
+            .collect();
+        let mut remove_order = indices;
+        remove_order.sort_unstable_by(|a, b| b.cmp(a));
+        for &idx in &remove_order {
             if idx < self.players[pid].hand.len() {
                 let card = self.players[pid].hand.remove(idx);
                 self.mem_remove_card(pid, card);
-                cards.push(card);
             }
         }
         self.discard.extend(cards.iter().copied());
         cards
     }
 
-    pub fn play_black_pair(&mut self, pid: usize, spell: BlackSpell, targets: &[usize]) {
+    /// Invoke Black Magic with the two cards at `pair` (whose indices are
+    /// chosen by the caller — the engine does not auto-spend).
+    pub fn play_black_pair(
+        &mut self,
+        pid: usize,
+        spell: BlackSpell,
+        targets: &[usize],
+        pair: [usize; 2],
+    ) {
         if !self.can_act() || !self.players[pid].alive {
             return;
         }
-        let Some(info) = self.pair_info_for(pid, PairColor::Black) else {
+        let Some(info) = self.pair_info_for_indices(pid, PairColor::Black, pair) else {
             return;
         };
         if targets.len() != spell.target_count() {
@@ -3529,10 +3657,11 @@ impl Game {
         );
         self.log_fx(
             format!(
-                "{} {} BLACK MAGIC with {} — {}!",
+                "{} {} BLACK MAGIC with {} ({} pips) — {}!",
                 name,
                 verb(pid, "invokes", "invoke"),
                 names,
+                info.pip_sum,
                 spell.name()
             ),
             LogKind::Spell,
@@ -3546,8 +3675,13 @@ impl Game {
                     amount: CURSED_FIREBALL_SELF_DAMAGE,
                     label: "Cursed Fireball".to_string(),
                 });
+                let base = cursed_fireball_damage(info.pip_sum);
                 for &t in targets {
-                    self.queue.push_back(Step::CursedFireballBlast { caster: pid, target: t });
+                    self.queue.push_back(Step::CursedFireballBlast {
+                        caster: pid,
+                        target: t,
+                        base,
+                    });
                 }
             }
             BlackSpell::LesserEvil => {
@@ -3574,11 +3708,13 @@ impl Game {
         self.drive();
     }
 
-    pub fn play_red_pair(&mut self, pid: usize, spell: RedSpell) {
+    /// Invoke Protection Magic with the two cards at `pair` chosen by the
+    /// caller.
+    pub fn play_red_pair(&mut self, pid: usize, spell: RedSpell, pair: [usize; 2]) {
         if !self.can_act() || !self.players[pid].alive {
             return;
         }
-        let Some(info) = self.pair_info_for(pid, PairColor::Red) else {
+        let Some(info) = self.pair_info_for_indices(pid, PairColor::Red, pair) else {
             return;
         };
         if !self.red_spell_available(pid, spell) {
@@ -3593,30 +3729,44 @@ impl Game {
         let name = self.name_of(pid);
         self.log(
             format!(
-                "{} {} PROTECTION MAGIC with {} — {}!",
+                "{} {} PROTECTION MAGIC with {} ({} pips) — {}!",
                 name,
                 verb(pid, "invokes", "invoke"),
                 names,
+                info.pip_sum,
                 spell.name()
             ),
             LogKind::Spell,
         );
         match spell {
             RedSpell::FireShield => {
+                let bonus = fire_shield_reflect_bonus(info.pip_sum);
                 self.players[pid].fire_shield = true;
-                self.log_fx(
+                self.players[pid].fire_shield_bonus = bonus;
+                let info_line = if bonus > 0 {
+                    format!(
+                        "{} {} Fire Shield (+{} reflect) — the next damage a rival deals them is turned back!",
+                        name,
+                        verb(pid, "raises", "raise"),
+                        bonus
+                    )
+                } else {
                     format!(
                         "{} {} Fire Shield — the next damage a rival deals them is turned back!",
                         name,
                         verb(pid, "raises", "raise")
-                    ),
+                    )
+                };
+                self.log_fx(
+                    info_line,
                     LogKind::Spell,
                     vec![CardProjectile::self_cast(pid, ProjectileKind::Ward)],
                 );
             }
             RedSpell::MendingBubble => {
+                let heal = mending_bubble_heal(info.pip_sum);
                 let p = &mut self.players[pid];
-                let healed = MENDING_HEAL.min(p.max_hp - p.hp).max(0);
+                let healed = heal.min(p.max_hp - p.hp).max(0);
                 p.hp += healed;
                 let (hp, max_hp) = (p.hp, p.max_hp);
                 if healed > 0 {
@@ -3647,12 +3797,16 @@ impl Game {
                 }
             }
             RedSpell::CourtWard => {
+                let bonus_ward = court_ward_bonus_ward(info.pip_sum);
                 self.players[pid].court_ward = true;
+                self.players[pid].ward += bonus_ward;
                 self.log_fx(
                     format!(
-                        "{} {} Court Ward — rivals cannot target them with cards until their next turn!",
+                        "{} {} Court Ward and {} {} Ward — rivals cannot target them with cards until their next turn!",
                         name,
-                        verb(pid, "raises", "raise")
+                        verb(pid, "raises", "raise"),
+                        verb(pid, "gains", "gain"),
+                        bonus_ward
                     ),
                     LogKind::Spell,
                     vec![CardProjectile::self_cast(pid, ProjectileKind::Ward)],
@@ -3828,6 +3982,7 @@ mod tests {
             p.max_hp = MAX_HP;
             p.ward = 0;
             p.fire_shield = false;
+            p.fire_shield_bonus = 0;
             p.court_ward = false;
             p.eliminated_reason = None;
             p.final_card = None;
@@ -3884,6 +4039,7 @@ mod tests {
             p.max_hp = MAX_HP;
             p.ward = 0;
             p.fire_shield = false;
+            p.fire_shield_bonus = 0;
             p.court_ward = false;
             p.eliminated_reason = None;
             p.final_card = None;
@@ -3980,105 +4136,255 @@ mod tests {
     #[test]
     fn pair_detection() {
         let mut g = table();
-        // Two literal black 3–7s + an Ace: the lowest 3–7 and the lowest
-        // same-colour non-face partner are spent; the Joker is kept.
-        deal(&mut g, [vec![c("3C"), c("7S"), c("5C"), c("AS"), joker(0)], vec![], vec![], vec![]]);
-        let info = g.pair_info_for(HUMAN, PairColor::Black).unwrap();
-        assert_eq!(info.indices, [0, 3], "3♣ + A♠ (pip 4) beats 3♣ + 5♣ and keeps the Joker");
-        assert_eq!(info.pip_sum, 4);
+        // 3♣, 7♠, 5♣, A♠, Joker: every legal black pair is offered, sorted
+        // by pip sum. The player can pick any of them, including the Joker
+        // even though literal partners are held.
+        deal(
+            &mut g,
+            [vec![c("3C"), c("7S"), c("5C"), c("AS"), joker(0)], vec![], vec![], vec![]],
+        );
+        let infos = g.pair_infos_for(HUMAN, PairColor::Black);
+        assert_eq!(infos.len(), 9, "3 magic cards x partners, incl. Joker pairs");
+        assert!(infos.iter().all(|i| i.color == PairColor::Black));
+        assert_eq!(infos[0].indices, [0, 3]);
+        assert_eq!(infos[0].pip_sum, 4, "3♣ + A♠ is the lowest-pip black pair");
+        assert_eq!(infos.last().unwrap().pip_sum, 12);
+        assert_eq!(g.pair_info_for(HUMAN, PairColor::Black).unwrap().indices, [0, 3]);
+        assert_eq!(
+            g.pair_info_for_indices(HUMAN, PairColor::Black, [3, 0]).unwrap().indices,
+            [0, 3],
+            "pair validation accepts either order and normalises indices"
+        );
+        let joker_pair = g
+            .pair_info_for_indices(HUMAN, PairColor::Black, [0, 4])
+            .expect("Joker may be chosen as a 3-pip partner even with literal partners");
+        assert_eq!(joker_pair.pip_sum, 6);
         assert!(g.pair_info_for(HUMAN, PairColor::Red).is_none());
 
         // A red 3–7 pairs with a red 2 or red 8–10 as readily as another 3–7.
         deal(&mut g, [vec![c("3H"), c("8D"), c("10C"), c("KS")], vec![], vec![], vec![]]);
-        let info = g.pair_info_for(HUMAN, PairColor::Red).unwrap();
-        assert_eq!(info.indices, [0, 1]);
-        assert_eq!(info.pip_sum, 11, "3♥ + 8♦: non-face value contributes its pips");
+        let infos = g.pair_infos_for(HUMAN, PairColor::Red);
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].indices, [0, 1]);
+        assert_eq!(infos[0].pip_sum, 11, "3♥ + 8♦: non-face value contributes its pips");
         assert!(g.pair_info_for(HUMAN, PairColor::Black).is_none(), "10♣ and K♠ have no black 3–7 magic card");
 
-        // Face cards can never partner a 3–7.
+        // Face cards can never partner a 3–7, and a pair needs a literal 3–7.
         deal(&mut g, [vec![c("3C"), c("KS"), c("QH"), c("JD")], vec![], vec![], vec![]]);
         assert!(g.pair_info_for(HUMAN, PairColor::Black).is_none(), "K♠ is a face card, not a partner");
         assert!(g.pair_info_for(HUMAN, PairColor::Red).is_none());
-
-        // Magic needs a literal 3–7: A/2/8/9/10 of one colour alone do not pair,
-        // and colours cannot be mixed without a Joker.
         deal(&mut g, [vec![c("AS"), c("8C"), c("2H"), c("9D")], vec![], vec![], vec![]]);
         assert!(g.pair_info_for(HUMAN, PairColor::Black).is_none());
         assert!(g.pair_info_for(HUMAN, PairColor::Red).is_none());
         deal(&mut g, [vec![c("3C"), c("5H")], vec![], vec![], vec![]]);
         assert!(g.pair_info_for(HUMAN, PairColor::Black).is_none(), "no black partner for 3♣");
         assert!(g.pair_info_for(HUMAN, PairColor::Red).is_none(), "no red 3–7 to invoke 5♥");
+        deal(&mut g, [vec![joker(0), joker(1)], vec![], vec![], vec![]]);
+        assert!(g.pair_info_for(HUMAN, PairColor::Black).is_none(), "two Jokers cannot pair");
+        assert!(g.pair_info_for(HUMAN, PairColor::Red).is_none());
 
-        // Lowest magic card + lowest partner wins when several cards qualify.
+        // Lowest magic card + lowest partner remains the first/best preview.
         deal(&mut g, [vec![c("7S"), c("3C"), c("2C"), c("9S")], vec![], vec![], vec![]]);
         let info = g.pair_info_for(HUMAN, PairColor::Black).unwrap();
-        assert_eq!(info.indices, [1, 2], "3♣ is the lowest magic card, 2♣ the lowest partner");
+        assert_eq!(info.indices, [1, 2], "3♣ + 2♣ is the lowest-pip pair");
         assert_eq!(info.pip_sum, 5);
+        assert_eq!(g.pair_infos_for(HUMAN, PairColor::Black).len(), 5);
 
-        // A Joker fills in only when no literal same-colour partner is held.
-        deal(&mut g, [vec![c("6D"), joker(0), c("2S"), c("9C")], vec![], vec![], vec![]]);
-        let info = g.pair_info_for(HUMAN, PairColor::Red).unwrap();
-        assert_eq!(info.indices, [0, 1]);
-        assert_eq!(info.pip_sum, 6 + 3, "Joker counts as 3 pips");
-        assert!(g.pair_info_for(HUMAN, PairColor::Black).is_none());
-
-        // With a literal partner available, the Joker stays in hand.
+        // Joker pairs are real options alongside literal ones.
         deal(&mut g, [vec![c("6D"), joker(0), c("2D"), c("3C")], vec![], vec![], vec![]]);
-        let info = g.pair_info_for(HUMAN, PairColor::Red).unwrap();
-        assert_eq!(info.indices, [0, 2], "6♦ + 2♦ spends no Joker");
-        assert_eq!(info.pip_sum, 8);
+        let red = g.pair_infos_for(HUMAN, PairColor::Red);
+        assert_eq!(red[0].indices, [0, 2], "6♦ + 2♦ = 8 pips is lowest");
+        assert_eq!(red[0].pip_sum, 8);
+        let joker_pair = g.pair_info_for_indices(HUMAN, PairColor::Red, [0, 1]).unwrap();
+        assert_eq!(joker_pair.pip_sum, 9, "6♦ + Joker = 6 + 3 pips");
 
-        // One black 3–7 and one red 3–7 with a Joker and a black partner:
-        // Black uses its literal 10♣ partner; Red falls back to the Joker.
+        // Both colours can have choices at once.
         deal(&mut g, [vec![c("4S"), c("5H"), joker(0), c("10C")], vec![], vec![], vec![]]);
-        let black = g.pair_info_for(HUMAN, PairColor::Black).unwrap();
-        let red = g.pair_info_for(HUMAN, PairColor::Red).unwrap();
-        assert_eq!(black.indices, [0, 3], "4♠ + 10♣");
-        assert_eq!(black.pip_sum, 14);
-        assert_eq!(red.indices, [1, 2], "5♥ + Joker");
-        assert_eq!(red.pip_sum, 8);
+        assert_eq!(g.pair_infos_for(HUMAN, PairColor::Black).len(), 2);
+        assert_eq!(g.pair_infos_for(HUMAN, PairColor::Red).len(), 1);
+        assert_eq!(g.pair_colors_with_card(HUMAN, 2), vec![PairColor::Black, PairColor::Red]);
+        assert_eq!(g.pair_colors_with_card(HUMAN, 3), vec![PairColor::Black]);
+        assert!(g.pair_colors_with_card(HUMAN, 0).contains(&PairColor::Black));
+        assert!(!g.pair_colors_with_card(HUMAN, 0).contains(&PairColor::Red));
 
-        // Self-damage tiers cover the wider 4–17 pip range.
+        // Invalid chosen pairs are rejected.
+        assert!(g.pair_info_for_indices(HUMAN, PairColor::Black, [0, 0]).is_none());
+        assert!(g.pair_info_for_indices(HUMAN, PairColor::Black, [0, 1]).is_none(), "mixed colours");
+        assert!(g.pair_info_for_indices(HUMAN, PairColor::Red, [0, 3]).is_none());
+        assert!(g.pair_info_for_indices(HUMAN, PairColor::Black, [0, 99]).is_none());
+        deal(&mut g, [vec![c("3C"), c("KS")], vec![], vec![], vec![]]);
+        assert!(g.pair_info_for_indices(HUMAN, PairColor::Black, [0, 1]).is_none(), "face card cannot partner");
+
+        // Pip tiers for the full 4–17 range.
+        assert_eq!(pip_tier(4), 1);
+        assert_eq!(pip_tier(8), 1);
+        assert_eq!(pip_tier(9), 2);
+        assert_eq!(pip_tier(12), 2);
+        assert_eq!(pip_tier(13), 3);
+        assert_eq!(pip_tier(17), 3);
         assert_eq!(pip_sum_damage(4), 1);
         assert_eq!(pip_sum_damage(8), 1);
         assert_eq!(pip_sum_damage(9), 2);
-        assert_eq!(pip_sum_damage(11), 2);
-        assert_eq!(pip_sum_damage(12), 3);
+        assert_eq!(pip_sum_damage(12), 2);
+        assert_eq!(pip_sum_damage(13), 3);
         assert_eq!(pip_sum_damage(17), 3);
+        assert_eq!(cursed_fireball_damage(4), 2);
+        assert_eq!(cursed_fireball_damage(9), 3);
+        assert_eq!(cursed_fireball_damage(13), 4);
+        assert_eq!(fire_shield_reflect_bonus(4), 0);
+        assert_eq!(fire_shield_reflect_bonus(9), 1);
+        assert_eq!(fire_shield_reflect_bonus(13), 2);
+        assert_eq!(mending_bubble_heal(4), 3);
+        assert_eq!(mending_bubble_heal(9), 4);
+        assert_eq!(mending_bubble_heal(13), 5);
+        assert_eq!(court_ward_bonus_ward(4), 0);
+        assert_eq!(court_ward_bonus_ward(9), 1);
+        assert_eq!(court_ward_bonus_ward(13), 2);
     }
 
     #[test]
     fn non_face_partners_invoke_pair_magic() {
-        // 3♣ + A♠ invokes Black Magic: pip sum 4 = 1 self-damage; both cards spent.
+        // 3♣ + A♠ invokes Black Magic: pip sum 4 = low tier, so Cursed
+        // Fireball deals 2 to each target and costs 1 self-damage.
         let mut g = table();
         deal(
             &mut g,
             [vec![c("3C"), c("AS"), c("6H"), c("9D")], vec![c("KH"), c("7C")], vec![c("8S")], vec![c("10S")]],
         );
-        let info = g.pair_info_for(HUMAN, PairColor::Black).unwrap();
-        assert_eq!(info.indices, [0, 1]);
+        let info = g.pair_info_for_indices(HUMAN, PairColor::Black, [0, 1]).unwrap();
         assert_eq!(info.pip_sum, 4);
-        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2]);
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2], [0, 1]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "pip 4 costs 1 HP");
-        assert_eq!(g.players[1].hp, MAX_HP - 3);
-        assert_eq!(g.players[2].hp, MAX_HP - 3);
+        assert_eq!(g.players[1].hp, MAX_HP - 2, "low-tier Cursed Fireball deals 2");
+        assert_eq!(g.players[2].hp, MAX_HP - 2);
         assert!(g.discard.contains(&c("3C")) && g.discard.contains(&c("AS")));
         assert!(g.players[HUMAN].hand.contains(&c("6H")) && g.players[HUMAN].hand.contains(&c("9D")));
 
-        // 3♥ + 8♦ invokes Protection Magic; faces in the same hand do not matter.
+        // 3♥ + 8♦ = 11 pips (mid tier): Fire Shield reflects +1.
         let mut g = table();
         deal(
             &mut g,
-            [vec![c("3H"), c("8D"), c("KS"), c("QC")], vec![c("5C"), c("6C")], vec![c("7S")], vec![c("10S")]],
+            [vec![c("3H"), c("8D"), c("KS"), c("QC")], vec![c("AS"), c("2C")], vec![c("7S")], vec![c("10S")]],
         );
-        let info = g.pair_info_for(HUMAN, PairColor::Red).unwrap();
-        assert_eq!(info.indices, [0, 1]);
+        let info = g.pair_info_for_indices(HUMAN, PairColor::Red, [0, 1]).unwrap();
         assert_eq!(info.pip_sum, 11);
-        g.play_red_pair(HUMAN, RedSpell::FireShield);
+        g.play_red_pair(HUMAN, RedSpell::FireShield, [0, 1]);
         assert!(g.players[HUMAN].fire_shield);
+        assert_eq!(g.players[HUMAN].fire_shield_bonus, 1);
         assert!(g.discard.contains(&c("3H")) && g.discard.contains(&c("8D")));
         assert!(g.players[HUMAN].hand.contains(&c("KS")) && g.players[HUMAN].hand.contains(&c("QC")));
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.awaiting = None;
+        g.players[1].hand.insert(0, c("AD"));
+        g.play_ace(1, 0, HUMAN);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP, "Fire Shield prevented the Fireball");
+        assert_eq!(g.players[1].hp, MAX_HP - 3, "2 Fireball damage + 1 shield bonus reflected");
+        assert!(!g.players[HUMAN].fire_shield);
+        assert_eq!(g.players[HUMAN].fire_shield_bonus, 0);
     }
+
+    #[test]
+    fn chosen_pair_pips_scale_every_spell_and_reward_opposite_choices() {
+        // Cursed Fireball: low 2 / mid 3 / high 4 per target, fixed 1 self-damage.
+        for (hand, pair, expected) in [
+            (vec![c("3C"), c("AS"), c("4C"), c("6C")], [0, 1], 2),
+            (vec![c("3C"), c("7C"), c("4C"), c("6C")], [0, 1], 3),
+            (vec![c("7C"), c("10S"), c("4C"), c("6C")], [0, 1], 4),
+        ] {
+            let mut g = table();
+            deal(
+                &mut g,
+                [hand, vec![c("2H"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
+            );
+            let info = g.pair_info_for_indices(HUMAN, PairColor::Black, pair).unwrap();
+            g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2], pair);
+            assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "Fireball self-cost stays 1");
+            assert_eq!(g.players[1].hp, MAX_HP - expected, "pip sum {}", info.pip_sum);
+            assert_eq!(g.players[2].hp, MAX_HP - expected);
+        }
+
+        // Lesser Evil and Rogue's Heist: low pips cost 1, high pips cost 3.
+        // In the same hand [3♣, A♠, 7♣, 10♠], the player chooses 4 or 17 pips.
+        for (pair, expected_cost) in [([0, 1], 1), ([2, 3], 3)] {
+            let mut g = table();
+            deal(
+                &mut g,
+                [vec![c("3C"), c("AS"), c("7C"), c("10S")], vec![c("2H"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
+            );
+            let info = g.pair_info_for_indices(HUMAN, PairColor::Black, pair).unwrap();
+            let cost = pip_sum_damage(info.pip_sum);
+            assert_eq!(cost, expected_cost);
+            g.play_black_pair(HUMAN, BlackSpell::LesserEvil, &[1], pair);
+            assert_eq!(g.players[HUMAN].hp, MAX_HP - expected_cost, "Lesser Evil self-cost");
+            assert_eq!(g.players[1].hp, MAX_HP - 2, "Lesser Evil damage stays 2");
+            assert!(g.discard.contains(&c(if pair == [0, 1] { "3C" } else { "7C" })));
+            assert!(g.discard.contains(&c(if pair == [0, 1] { "AS" } else { "10S" })));
+        }
+        for (pair, expected_cost) in [([0, 1], 1), ([2, 3], 3)] {
+            let mut g = table();
+            deal(
+                &mut g,
+                [vec![c("3C"), c("AS"), c("7C"), c("10S")], vec![c("2H"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
+            );
+            g.play_black_pair(HUMAN, BlackSpell::RoguesHeist, &[1], pair);
+            assert_eq!(g.players[HUMAN].hp, MAX_HP - expected_cost, "Rogue's Heist self-cost");
+            assert!(matches!(g.awaiting, Some(Await::Steal { target: 1, .. })));
+        }
+
+        // Mending Bubble: 3 / 4 / 5 HP by pip tier.
+        for (hand, pair, expected_hp) in [
+            (vec![c("3H"), c("AH"), c("4C"), c("6C")], [0, 1], 5),
+            (vec![c("3H"), c("6H"), c("4C"), c("6C")], [0, 1], 6),
+            (vec![c("7H"), c("10H"), c("4C"), c("6C")], [0, 1], 7),
+        ] {
+            let mut g = table();
+            deal(
+                &mut g,
+                [hand, vec![c("2H"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
+            );
+            g.players[HUMAN].hp = 2;
+            g.play_red_pair(HUMAN, RedSpell::MendingBubble, pair);
+            assert_eq!(g.players[HUMAN].hp, expected_hp);
+        }
+
+        // Fire Shield: bonus 0 / 1 / 2 reflected on top of the incoming damage.
+        for (hand, pair, expected_reflect) in [
+            (vec![c("3H"), c("AH"), c("4C"), c("6C")], [0, 1], 2),
+            (vec![c("3H"), c("6H"), c("4C"), c("6C")], [0, 1], 3),
+            (vec![c("7H"), c("10H"), c("4C"), c("6C")], [0, 1], 4),
+        ] {
+            let mut g = table();
+            deal(
+                &mut g,
+                [hand, vec![c("AS"), c("2C")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
+            );
+            g.play_red_pair(HUMAN, RedSpell::FireShield, pair);
+            g.current = 1;
+            g.phase = Phase::AiTurn;
+            g.awaiting = None;
+            g.play_ace(1, 0, HUMAN);
+            assert_eq!(g.players[HUMAN].hp, MAX_HP, "incoming Fireball prevented");
+            assert_eq!(g.players[1].hp, MAX_HP - expected_reflect);
+        }
+
+        // Court Ward: untargetable and gains 0 / 1 / 2 Ward by pip tier.
+        for (hand, pair, expected_ward) in [
+            (vec![c("3H"), c("AH"), c("4C"), c("6C")], [0, 1], 0),
+            (vec![c("3H"), c("6H"), c("4C"), c("6C")], [0, 1], 1),
+            (vec![c("7H"), c("10H"), c("4C"), c("6C")], [0, 1], 2),
+        ] {
+            let mut g = table();
+            deal(
+                &mut g,
+                [hand, vec![c("2H"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
+            );
+            g.play_red_pair(HUMAN, RedSpell::CourtWard, pair);
+            assert!(g.players[HUMAN].court_ward);
+            assert_eq!(g.players[HUMAN].ward, expected_ward);
+        }
+    }
+
     #[test]
     fn eight_ward_absorbs_damage_and_stacks() {
         let mut g = table();
@@ -4429,7 +4735,7 @@ mod tests {
             &mut g,
             [vec![c("3C"), c("4C"), c("5D"), c("6D"), c("7D")], vec![c("KH"), joker(0), c("3S"), c("9S")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
-        g.play_black_pair(HUMAN, BlackSpell::RoguesHeist, &[1]);
+        g.play_black_pair(HUMAN, BlackSpell::RoguesHeist, &[1], [0, 1]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "pip 7 costs 1 HP");
         let Some(Await::Steal { target, cards, .. }) = g.awaiting.clone() else {
             panic!("expected steal prompt, got {:?}", g.awaiting);
@@ -4461,7 +4767,7 @@ mod tests {
         );
         g.current = 1;
         g.phase = Phase::AiTurn;
-        g.play_black_pair(1, BlackSpell::RoguesHeist, &[HUMAN]);
+        g.play_black_pair(1, BlackSpell::RoguesHeist, &[HUMAN], [0, 1]);
         assert!(!g.players[HUMAN].hand.contains(&c("AS")));
         assert!(g.players[1].hand.contains(&c("AS")));
         assert_eq!(g.players[1].hp, MAX_HP - 1);
@@ -4477,7 +4783,7 @@ mod tests {
         );
         g.current = 1;
         g.phase = Phase::AiTurn;
-        g.play_black_pair(1, BlackSpell::RoguesHeist, &[2]);
+        g.play_black_pair(1, BlackSpell::RoguesHeist, &[2], [0, 1]);
         assert!(g.players[1].hand.contains(&c("9D")), "AI steals the most valuable card (9♦)");
         assert!(!g.players[2].hand.contains(&c("9D")));
         let log = log_text(&g);
@@ -4504,7 +4810,7 @@ mod tests {
             &mut g,
             [vec![c("3C"), c("4C"), c("5D"), c("6D")], vec![c("QS"), c("9S"), c("8H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
-        g.play_black_pair(HUMAN, BlackSpell::LesserEvil, &[1]);
+        g.play_black_pair(HUMAN, BlackSpell::LesserEvil, &[1], [0, 1]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "pip 7 costs 1 HP");
         assert!(!g.players[1].alive, "Cursed Queen forced out by Lesser Evil eliminates its holder");
         assert!(g.discard.contains(&c("QS")));
@@ -4517,7 +4823,7 @@ mod tests {
             &mut g,
             [vec![c("3C"), c("4C"), c("5D"), c("6D")], vec![c("2H"), joker(0), c("8H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
-        g.play_black_pair(HUMAN, BlackSpell::LesserEvil, &[1]);
+        g.play_black_pair(HUMAN, BlackSpell::LesserEvil, &[1], [0, 1]);
         assert!(g.players[1].alive);
         assert_eq!(g.players[1].hp, MAX_HP - 2);
         assert!(!g.players[1].hand.contains(&joker(0)));
@@ -4532,10 +4838,10 @@ mod tests {
             [vec![c("3C"), c("4C"), c("5D"), c("6D")], vec![c("2H"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
         );
         g.heat = 1;
-        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2]);
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2], [0, 1]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "Cursed Fireball costs 1 self-damage");
-        assert_eq!(g.players[1].hp, MAX_HP - 4, "3 + heat 1");
-        assert_eq!(g.players[2].hp, MAX_HP - 4);
+        assert_eq!(g.players[1].hp, MAX_HP - 3, "low-tier blast 2 + heat 1");
+        assert_eq!(g.players[2].hp, MAX_HP - 3);
 
         // Caster at 1 HP falls to the self-damage, but both blasts still land.
         let mut g = table();
@@ -4544,10 +4850,10 @@ mod tests {
             [vec![c("3C"), c("4C"), c("5D"), c("6D")], vec![c("2H"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
         );
         g.players[HUMAN].hp = 1;
-        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2]);
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2], [0, 1]);
         assert!(!g.players[HUMAN].alive);
-        assert_eq!(g.players[1].hp, MAX_HP - 3);
-        assert_eq!(g.players[2].hp, MAX_HP - 3);
+        assert_eq!(g.players[1].hp, MAX_HP - 2);
+        assert_eq!(g.players[2].hp, MAX_HP - 2);
         assert_eq!(g.phase, Phase::AiTurn);
         assert_eq!(g.current, 1);
 
@@ -4558,11 +4864,11 @@ mod tests {
             [vec![c("3C"), c("4C"), c("5D"), c("6D")], vec![c("2H"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
         );
         g.players[1].fire_shield = true;
-        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2]);
-        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1 - 3, "1 self-damage + reflected 3");
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2], [0, 1]);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1 - 2, "1 self-damage + reflected 2");
         assert_eq!(g.players[1].hp, MAX_HP);
         assert!(!g.players[1].fire_shield, "Fire Shield is consumed");
-        assert_eq!(g.players[2].hp, MAX_HP - 3);
+        assert_eq!(g.players[2].hp, MAX_HP - 2);
     }
 
     #[test]
@@ -4575,7 +4881,7 @@ mod tests {
         );
         g.current = 1;
         g.phase = Phase::AiTurn;
-        g.play_red_pair(HUMAN, RedSpell::FireShield);
+        g.play_red_pair(HUMAN, RedSpell::FireShield, [0, 1]);
         assert!(g.players[HUMAN].fire_shield);
         // It is still Morvan's turn; give him an Ace and fire at the human.
         g.players[1].hand.insert(0, c("AD"));
@@ -4585,22 +4891,22 @@ mod tests {
         assert!(!g.players[HUMAN].fire_shield);
         assert!(log_text(&g).contains("Fire Shield flares around You!"));
 
-        // Mending Bubble heals 4, capped at 10.
+        // Mending Bubble heals 3 at low pips (4–8), capped at 10.
         let mut g = table();
         deal(
             &mut g,
             [vec![c("3H"), c("4H"), c("5D"), c("6D")], vec![c("2H"), c("2C")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
         );
         g.players[HUMAN].hp = 3;
-        g.play_red_pair(HUMAN, RedSpell::MendingBubble);
-        assert_eq!(g.players[HUMAN].hp, 7);
+        g.play_red_pair(HUMAN, RedSpell::MendingBubble, [0, 1]);
+        assert_eq!(g.players[HUMAN].hp, 6);
         let mut g = table();
         deal(
             &mut g,
             [vec![c("3H"), c("4H"), c("5D"), c("6D")], vec![c("2H"), c("2C")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
         );
         g.players[HUMAN].hp = 8;
-        g.play_red_pair(HUMAN, RedSpell::MendingBubble);
+        g.play_red_pair(HUMAN, RedSpell::MendingBubble, [0, 1]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP);
 
         // Court Ward blocks all targeting until the human's next turn.
@@ -4609,8 +4915,9 @@ mod tests {
             &mut g,
             [vec![c("3H"), c("4H"), c("5D"), c("6D")], vec![c("AS"), c("2C")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
         );
-        g.play_red_pair(HUMAN, RedSpell::CourtWard);
+        g.play_red_pair(HUMAN, RedSpell::CourtWard, [0, 1]);
         assert!(g.players[HUMAN].court_ward);
+        assert_eq!(g.players[HUMAN].ward, 0, "low pips add no Ward");
         g.current = 1;
         g.phase = Phase::AiTurn;
         g.awaiting = None;
@@ -4631,6 +4938,7 @@ mod tests {
         g.awaiting = None;
         g.players[1].hand = vec![c("9S"), c("2C")];
         g.players[HUMAN].court_ward = true;
+        g.players[HUMAN].ward = 0;
         let hp_before = g.players[HUMAN].hp;
         g.play_nine(1, 0);
         assert_eq!(g.players[HUMAN].hp, hp_before - 1);
@@ -4671,7 +4979,7 @@ mod tests {
             &mut g,
             [vec![c("3H"), c("4H")], vec![c("2C"), c("5D"), c("6D")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD"), c("JD")]],
         );
-        g.play_red_pair(HUMAN, RedSpell::CourtWard);
+        g.play_red_pair(HUMAN, RedSpell::CourtWard, [0, 1]);
         assert_eq!(g.players[HUMAN].hand.len(), 1, "empty hand after the pair drew one fresh card");
         assert_eq!(g.phase, Phase::AiTurn);
         assert!(log_text(&g).contains("You have an empty hand and draw a fresh card."));
@@ -4704,7 +5012,7 @@ mod tests {
         g.players[HUMAN].hp = 2;
         // Only one rival alive? Keep 3 alive so the turn does not end early:
         // give Selene and Azrael no cards but alive flags.
-        g.play_black_pair(HUMAN, BlackSpell::LesserEvil, &[1]);
+        g.play_black_pair(HUMAN, BlackSpell::LesserEvil, &[1], [0, 1]);
         assert!(!g.players[HUMAN].alive, "3 self-damage knocks out a 2 HP caster");
         assert!(!g.players[1].alive, "Cursed Queen curse knocks out the target");
         // Selene is still alive → not everyone fell; next turn belongs to her.
@@ -4721,7 +5029,7 @@ mod tests {
         g.players[2].alive = false;
         g.players[3].alive = false;
         g.players[HUMAN].hp = 2;
-        g.play_black_pair(HUMAN, BlackSpell::LesserEvil, &[1]);
+        g.play_black_pair(HUMAN, BlackSpell::LesserEvil, &[1], [0, 1]);
         assert_eq!(g.phase, Phase::GameOver);
         assert_eq!(g.end_reason, Some(EndReason::EveryoneFell));
         assert!(g.winners.is_empty());
@@ -4801,16 +5109,16 @@ mod tests {
             [vec![c("3C"), joker(0), c("5H"), c("9D")], vec![c("2H"), c("5D")], vec![c("8D"), c("9S")], vec![c("10D"), c("QD"), c("JD")]],
         );
         let info = g.pair_info_for(HUMAN, PairColor::Black).unwrap();
-        assert_eq!(info.indices, [0, 1], "3♣ + Joker (no literal black partner)");
+        assert_eq!(info.indices, [0, 1], "3♣ + Joker");
         assert_eq!(info.pip_sum, 6);
-        // Red has 5♥ + 9♦ as literal partners, so it does not touch the Joker.
-        let info_red = g.pair_info_for(HUMAN, PairColor::Red).unwrap();
-        assert_eq!(info_red.indices, [2, 3]);
-        assert_eq!(info_red.pip_sum, 14, "5♥ + 9♦ = 14 pips");
-        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2]);
+        // Red now offers both 5♥ + Joker (8 pips) and 5♥ + 9♦ (14 pips).
+        let red = g.pair_infos_for(HUMAN, PairColor::Red);
+        assert!(red.iter().any(|p| p.indices == [1, 2] && p.pip_sum == 8));
+        assert!(red.iter().any(|p| p.indices == [2, 3] && p.pip_sum == 14));
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2], [0, 1]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "pip 6 costs 1 HP");
-        assert_eq!(g.players[1].hp, MAX_HP - 3, "Cursed Fireball deals 3 to each target");
-        assert_eq!(g.players[2].hp, MAX_HP - 3);
+        assert_eq!(g.players[1].hp, MAX_HP - 2, "low-tier Cursed Fireball deals 2");
+        assert_eq!(g.players[2].hp, MAX_HP - 2);
         assert!(g.discard.contains(&joker(0)) && g.discard.contains(&c("3C")));
         assert!(g.players[HUMAN].hand.contains(&c("5H")) && g.players[HUMAN].hand.contains(&c("9D")));
     }
@@ -4823,7 +5131,7 @@ mod tests {
             [vec![c("3C"), c("4C"), c("JS"), c("5D")], vec![c("KH"), c("5H")], vec![c("8D"), c("9D")], vec![c("10D"), c("QD")]],
         );
         g.players[HUMAN].ward = 2;
-        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2]);
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2], [0, 1]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP, "Ward paid the 1 HP Cursed Fireball cost");
         assert_eq!(g.players[HUMAN].ward, 1);
 
@@ -5173,10 +5481,10 @@ mod tests {
         g2.hex = Some(HexMark { target: 1, caster: HUMAN, cast_turn: 1 });
         g2.current = 1;
         g2.phase = Phase::AiTurn;
-        g2.play_black_pair(1, BlackSpell::CursedFireball, &[HUMAN, 2]);
+        g2.play_black_pair(1, BlackSpell::CursedFireball, &[HUMAN, 2], [0, 1]);
         assert_eq!(g2.players[1].hp, MAX_HP - 2, "1 self-cost + 1 Hex");
-        assert_eq!(g2.players[HUMAN].hp, MAX_HP - 3, "Cursed Fireball 3");
-        assert_eq!(g2.players[2].hp, MAX_HP - 3);
+        assert_eq!(g2.players[HUMAN].hp, MAX_HP - 2, "low-tier Cursed Fireball 2");
+        assert_eq!(g2.players[2].hp, MAX_HP - 2);
 
         // Fire Shield prevents the hit before Hex applies: the hexed target
         // takes nothing, and the caster suffers the normal 2 reflection.
@@ -5495,7 +5803,7 @@ mod tests {
         turn_of(&mut g, 1);
         g.players[1].hand = vec![c("4C"), c("6C"), c("9D")];
         let at = g.log.len();
-        g.play_black_pair(1, BlackSpell::CursedFireball, &[0, 2]);
+        g.play_black_pair(1, BlackSpell::CursedFireball, &[0, 2], [0, 1]);
         assert_eq!(
             shots_since(&g, at),
             vec![(1, 1, Shadow), (1, 0, Shadow), (1, 2, Shadow)]
@@ -5506,7 +5814,7 @@ mod tests {
         g.players[1].hand = vec![c("4C"), c("6C"), c("9D")];
         g.players[2].hand = vec![c("3D"), c("4D")];
         let at = g.log.len();
-        g.play_black_pair(1, BlackSpell::LesserEvil, &[2]);
+        g.play_black_pair(1, BlackSpell::LesserEvil, &[2], [0, 1]);
         assert_eq!(
             shots_since(&g, at),
             vec![(1, 1, Shadow), (1, 2, Shadow)]
@@ -5517,7 +5825,7 @@ mod tests {
         g.players[1].hand = vec![c("4C"), c("6C"), c("9D")];
         g.players[2].hand = vec![c("3D"), c("4D")];
         let at = g.log.len();
-        g.play_black_pair(1, BlackSpell::RoguesHeist, &[2]);
+        g.play_black_pair(1, BlackSpell::RoguesHeist, &[2], [0, 1]);
         assert_eq!(
             shots_since(&g, at),
             vec![(1, 1, Shadow), (1, 2, Shadow)]
@@ -5528,7 +5836,7 @@ mod tests {
         turn_of(&mut g, HUMAN);
         g.players[HUMAN].hand = vec![c("4H"), c("6H")];
         let at = g.log.len();
-        g.play_red_pair(HUMAN, RedSpell::FireShield);
+        g.play_red_pair(HUMAN, RedSpell::FireShield, [0, 1]);
         assert_eq!(shots_since(&g, at), vec![(HUMAN, HUMAN, Ward)]);
 
         let mut g = table();
@@ -5536,14 +5844,14 @@ mod tests {
         g.players[HUMAN].hp = 5;
         g.players[HUMAN].hand = vec![c("4H"), c("6H")];
         let at = g.log.len();
-        g.play_red_pair(HUMAN, RedSpell::MendingBubble);
+        g.play_red_pair(HUMAN, RedSpell::MendingBubble, [0, 1]);
         assert_eq!(shots_since(&g, at), vec![(HUMAN, HUMAN, Heal)]);
 
         let mut g = table();
         turn_of(&mut g, HUMAN);
         g.players[HUMAN].hand = vec![c("4H"), c("6H")];
         let at = g.log.len();
-        g.play_red_pair(HUMAN, RedSpell::CourtWard);
+        g.play_red_pair(HUMAN, RedSpell::CourtWard, [0, 1]);
         assert_eq!(shots_since(&g, at), vec![(HUMAN, HUMAN, Ward)]);
 
         // ---- unique court cards: every new effect reports its affected players ----

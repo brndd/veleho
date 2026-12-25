@@ -47,6 +47,8 @@ const SHOT_NAMES: &[&str] = &[
     "24_rules_court.png",
     "25_queens_command.png",
     "26_kings_hex.png",
+    "27_pair_choice.png",
+    "28_protection_magic_choices.png",
 ];
 
 fn card(id: u8) -> Card {
@@ -62,6 +64,7 @@ fn base_fixture() -> Game {
         p.max_hp = MAX_HP;
         p.ward = 0;
         p.fire_shield = false;
+        p.fire_shield_bonus = 0;
         p.court_ward = false;
         p.eliminated_reason = None;
         p.final_card = None;
@@ -182,6 +185,7 @@ fn end_fixture() -> Game {
     g.players[0].final_hp = 4;
     g.players[0].ward = 0;
     g.players[0].fire_shield = false;
+    g.players[0].fire_shield_bonus = 0;
     g.players[0].court_ward = false;
     g.players[0].eliminated_reason = None;
     g.players[1].alive = false;
@@ -191,6 +195,7 @@ fn end_fixture() -> Game {
     g.players[1].final_hp = 0;
     g.players[1].ward = 0;
     g.players[1].fire_shield = false;
+    g.players[1].fire_shield_bonus = 0;
     g.players[1].eliminated_reason = Some("the Fireball reduced them to 0 HP".into());
     g.players[2].alive = false;
     g.players[2].hand.clear();
@@ -312,7 +317,7 @@ fn scene_plan() -> UiState {
     g.turn_number = 8;
     let mut ui = ui_with_game(g);
     ui.plan = Some(TargetPlan {
-        source: PlaySource::BlackPair(BlackSpell::CursedFireball),
+        source: PlaySource::BlackPair(BlackSpell::CursedFireball, [0, 1]),
         kind: TargetKind::BlackMagic,
         need: 2,
         chosen: vec![1],
@@ -372,7 +377,7 @@ fn scripted_cursed_fireball_volley() -> (Game, Game, Vec<LogEntry>, Vec<Game>, V
     let before = g.clone();
     let start = before.log.len();
     g.begin_log_capture();
-    g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2]);
+    g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2], [0, 1]);
     let snaps = g.take_log_capture();
     let logs = g.log[start..].to_vec();
     let beats = presentation::build_beats(&before, &logs, &snaps);
@@ -505,6 +510,54 @@ fn scene_queens_command() -> UiState {
     ui_with_game(g)
 }
 
+/// Pair picker: seven black pairs from 3♣, A♠, 7♣, 10♠ and a Joker, sorted
+/// by pip sum with live previews for Cursed Fireball and self-cost.
+fn scene_pair_choice() -> UiState {
+    let mut g = plain_game(
+        [
+            vec![41, 0, 45, 9, 52], // 3♣, A♠, 7♣, 10♠, Joker
+            vec![25, 30, 46, 11],
+            vec![32, 16, 47, 10],
+            vec![26, 4, 40, 18],
+        ],
+        &[13, 22, 2, 33],
+    );
+    g.turn_number = 8;
+    g.heat = 1;
+    g.players[HUMAN].hp = 8;
+    g.players[1].hp = 6;
+    g.players[2].hp = 7;
+    g.players[3].hp = 7;
+    let mut ui = ui_with_game(g);
+    ui.selected_card = Some(0);
+    ui.overlay = Some(Overlay::PairSelect { color: PairColor::Black });
+    ui
+}
+
+/// Protection Magic chooser with a high-pip red pair (7♥ + 10♥ = 17 pips):
+/// Fire Shield +2 reflection, Mending Bubble 5 HP, Court Ward +2 Ward.
+fn scene_protection_spells() -> UiState {
+    let mut g = plain_game(
+        [
+            vec![19, 22, 41, 0, 52], // 7♥, 10♥, 3♣, A♠, Joker
+            vec![25, 30, 46, 11],
+            vec![32, 16, 47, 10],
+            vec![26, 4, 40, 18],
+        ],
+        &[12, 29, 2, 33],
+    );
+    g.turn_number = 8;
+    g.heat = 1;
+    g.players[HUMAN].hp = 5;
+    g.players[1].hp = 7;
+    g.players[2].hp = 6;
+    g.players[3].hp = 8;
+    let mut ui = ui_with_game(g);
+    ui.selected_card = Some(0);
+    ui.overlay = Some(Overlay::RedSpells { pair: [0, 1] });
+    ui
+}
+
 /// King's Hex is live on Selene; the human is back on turn with four unique
 /// face cards in hand (K♣ Standard selected) and a Hexed rival on the board.
 fn scene_kings_hex() -> UiState {
@@ -569,9 +622,9 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
         }
         4 => {
             ui.screen = Screen::Game;
-            ui.overlay = Some(Overlay::BlackSpells);
+            ui.overlay = Some(Overlay::BlackSpells { pair: [2, 3] });
             ui.game = showcase_board();
-            ui.selected_card = Some(2); // 6♣ (black pair 4♣ + 6♣ ready)
+            ui.selected_card = Some(3); // 4♣ (choosing the black pair 4♣ + 6♣)
         }
         5 => {
             ui.screen = Screen::Game;
@@ -776,6 +829,16 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
         25 => {
             // King's Hex on Selene + four unique face cards in the human hand.
             let s = scene_kings_hex();
+            *ui = s;
+        }
+        26 => {
+            // Pair picker with several black pairs and live pip previews.
+            let s = scene_pair_choice();
+            *ui = s;
+        }
+        27 => {
+            // Protection Magic chooser with a high-pip pair and scaled numbers.
+            let s = scene_protection_spells();
             *ui = s;
         }
         _ => {}

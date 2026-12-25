@@ -68,8 +68,9 @@ pub fn spawn_overlays(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui
             Overlay::GameMenu => spawn_game_menu(board, f, ui),
             Overlay::Log { page } => spawn_log(board, f, ui, *page),
             Overlay::DiscardPile { page } => spawn_discard_pile(board, f, art, ui, *page),
-            Overlay::BlackSpells => spawn_black_spells(board, f, art, ui),
-            Overlay::RedSpells => spawn_red_spells(board, f, art, ui),
+            Overlay::PairSelect { color } => spawn_pair_select(board, f, art, ui, *color),
+            Overlay::BlackSpells { pair } => spawn_black_spells(board, f, art, ui, *pair),
+            Overlay::RedSpells { pair } => spawn_red_spells(board, f, art, ui, *pair),
             Overlay::JokerSpells { idx } => spawn_joker_spells(board, f, ui, *idx),
             Overlay::Guess { source, target } => {
                 spawn_guess_modal(board, f, art, ui, source, *target)
@@ -1060,22 +1061,252 @@ fn spawn_spell_option(
     }
 }
 
+fn short_card_label(card: Card) -> String {
+    if card.is_joker() {
+        "Joker".to_string()
+    } else {
+        format!(
+            "{} of {}",
+            card.rank.label(),
+            card.suit.map(|s| s.name()).unwrap_or("")
+        )
+    }
+}
+
+fn pip_tier_color(pip_sum: i32) -> Color {
+    match pip_tier(pip_sum) {
+        1 => CYAN,
+        2 => GOLD_BRIGHT,
+        _ => Color::srgb_u8(255, 160, 98),
+    }
+}
+
+/// Pair picker: every legal two-card pair for the chosen colour, sorted by
+/// pip sum, with a preview of what those pips do to each spell.
+fn spawn_pair_select(
+    board: &mut ChildSpawnerCommands,
+    f: &Fonts,
+    art: &Art,
+    ui: &UiState,
+    color: PairColor,
+) {
+    let game = ui.view();
+    let pairs = game.pair_infos_for(HUMAN, color);
+    if pairs.is_empty() {
+        return;
+    }
+    let hand = &game.players[HUMAN].hand;
+    let (kicker, note) = match color {
+        PairColor::Black => (
+            "BLACK MAGIC · SPADES & CLUBS",
+            "Choose the two cards to spend. High pips (13–17) make Cursed Fireball hit harder; low pips (4–8) reduce Lesser Evil and Rogue's Heist self-damage. You keep every other card.",
+        ),
+        PairColor::Red => (
+            "PROTECTION MAGIC · HEARTS & DIAMONDS",
+            "Choose the two cards to spend. Higher pips strengthen Fire Shield, Mending Bubble and Court Ward, while low pips preserve your strongest cards. You keep every other card.",
+        ),
+    };
+    let modal_w = 1180.0;
+    let cols: usize = if pairs.len() > 24 { 5 } else { 4 };
+    let gap = 10.0;
+    let inner_w = modal_w - 52.0;
+    let tile_w = (inner_w - gap * (cols as f32 - 1.0)) / cols as f32;
+    let tile_h = 86.0;
+    let rows = (pairs.len() + cols - 1) / cols;
+    let grid_h = rows as f32 * tile_h + rows.saturating_sub(1) as f32 * 8.0;
+    let modal_h = (228.0 + grid_h).max(500.0).min(948.0);
+    let text_w = tile_w - 16.0 - 71.0 - 5.0;
+    spawn_backdrop(board, 200, |b| {
+        b.spawn(modal_node(modal_w, modal_h)).with_children(|m| {
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(2.0),
+                ..default()
+            })
+            .with_children(|h| {
+                label(h, kicker, &f.heading_bold, 12.5, GOLD);
+                label(h, "CHOOSE YOUR PAIR", &f.title, 36.0, GOLD_BRIGHT);
+                label_w(
+                    h,
+                    note,
+                    &f.body,
+                    16.0,
+                    Color::srgba_u8(216, 202, 176, 240),
+                    inner_w,
+                    Justify::Left,
+                );
+            });
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
+                align_content: AlignContent::FlexStart,
+                column_gap: Val::Px(gap),
+                row_gap: Val::Px(8.0),
+                overflow: Overflow::clip(),
+                ..default()
+            })
+            .with_children(|grid| {
+                for info in pairs {
+                    let cards = [hand[info.indices[0]], hand[info.indices[1]]];
+                    let tier_col = pip_tier_color(info.pip_sum);
+                    let look = ButtonLook {
+                        bg: Color::srgba_u8(17, 29, 47, 246),
+                        hover_bg: Color::srgba_u8(29, 49, 78, 250),
+                        border: tier_col.with_alpha(0.65),
+                        hover_border: GOLD_BRIGHT,
+                        text: BONE,
+                        radius: 11.0,
+                        border_w: 1.8,
+                    };
+                    let preview = match color {
+                        PairColor::Black => format!(
+                            "Blast {} · Self-cost {}",
+                            cursed_fireball_damage(info.pip_sum),
+                            pip_sum_damage(info.pip_sum)
+                        ),
+                        PairColor::Red => format!(
+                            "Reflect +{} · Heal {} · Ward {}",
+                            fire_shield_reflect_bonus(info.pip_sum),
+                            mending_bubble_heal(info.pip_sum),
+                            court_ward_bonus_ward(info.pip_sum)
+                        ),
+                    };
+                    spawn_button(
+                        grid,
+                        Action::ChoosePair {
+                            color,
+                            indices: info.indices,
+                        },
+                        &look,
+                        Node {
+                            width: Val::Px(tile_w),
+                            height: Val::Px(tile_h),
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            padding: UiRect::px(8.0, 8.0, 5.0, 5.0),
+                            column_gap: Val::Px(5.0),
+                            ..default()
+                        },
+                        |b| {
+                            b.spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(3.0),
+                                ..default()
+                            })
+                            .with_children(|imgs| {
+                                for card in cards {
+                                    imgs.spawn((
+                                        Node {
+                                            width: Val::Px(34.0),
+                                            height: Val::Px(48.0),
+                                            flex_shrink: 0.0,
+                                            border: UiRect::all(Val::Px(1.5)),
+                                            overflow: Overflow::clip(),
+                                            border_radius: BorderRadius::all(Val::Px(6.0)),
+                                            ..default()
+                                        },
+                                        BorderColor::all(tier_col),
+                                        BackgroundColor(Color::srgba_u8(5, 8, 14, 255)),
+                                        ImageNode {
+                                            image: art.cards[card.id as usize].clone(),
+                                            image_mode: NodeImageMode::Stretch,
+                                            ..default()
+                                        },
+                                    ));
+                                }
+                            });
+                            b.spawn(Node {
+                                flex_grow: 1.0,
+                                flex_direction: FlexDirection::Column,
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::FlexStart,
+                                row_gap: Val::Px(1.0),
+                                ..default()
+                            })
+                            .with_children(|txt| {
+                                label_w(
+                                    txt,
+                                    format!(
+                                        "{} + {}",
+                                        short_card_label(cards[0]),
+                                        short_card_label(cards[1])
+                                    ),
+                                    &f.sans_bold,
+                                    11.0,
+                                    BONE,
+                                    text_w,
+                                    Justify::Left,
+                                );
+                                label(
+                                    txt,
+                                    format!(
+                                        "{} PIPS · {}",
+                                        info.pip_sum,
+                                        pip_tier_label(info.pip_sum)
+                                    ),
+                                    &f.heading_bold,
+                                    10.3,
+                                    tier_col,
+                                );
+                                label_w(
+                                    txt,
+                                    preview,
+                                    &f.sans,
+                                    10.2,
+                                    MUTED,
+                                    text_w,
+                                    Justify::Left,
+                                );
+                            });
+                        },
+                    );
+                }
+            });
+            m.spawn(Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(42.0),
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                ..default()
+            })
+            .with_children(|foot| {
+                label(
+                    foot,
+                    "Pips add both cards: Ace = 1, 2–10 = face value, Joker = 3.",
+                    &f.sans,
+                    12.8,
+                    MUTED,
+                );
+                small_close_button(foot, f, Action::CloseOverlay, "BACK", 126.0);
+            });
+        });
+    });
+}
+
 fn spawn_black_spells(
     board: &mut ChildSpawnerCommands,
     f: &Fonts,
     art: &Art,
     ui: &UiState,
+    pair: [usize; 2],
 ) {
     let game = ui.view();
-    let Some(info) = game.pair_info_for(HUMAN, PairColor::Black) else {
+    let Some(info) = game.pair_info_for_indices(HUMAN, PairColor::Black, pair) else {
         return;
     };
     let hand = &game.players[HUMAN].hand;
     let cards = [hand[info.indices[0]], hand[info.indices[1]]];
     let pip = info.pip_sum;
+    let blast = cursed_fireball_damage(pip);
     let pip_cost = pip_sum_damage(pip);
+    let multiple = game.pair_infos_for(HUMAN, PairColor::Black).len() > 1;
     spawn_backdrop(board, 200, |b| {
-        b.spawn(modal_node(960.0, 668.0)).with_children(|m| {
+        b.spawn(modal_node(980.0, 676.0)).with_children(|m| {
             spawn_pair_header(
                 m,
                 f,
@@ -1084,10 +1315,17 @@ fn spawn_black_spells(
                 "BLACK MAGIC",
                 "BLACK MAGIC · SPADES & CLUBS",
                 &format!(
-                    "PIP SUM {}  ·  SELF-DAMAGE {} HP  ·  JOKER = 3",
-                    pip, pip_cost
+                    "{} PIPS · {} TIER  ·  CURSED FIREBALL {}  ·  SELF-COST {}",
+                    pip,
+                    pip_tier_label(pip),
+                    blast,
+                    pip_cost
                 ),
-                "Spend your 3–7 and any same-colour non-face partner on one spell. Self-damage is paid first (Ward absorbs it); the spell still resolves if you fall.",
+                &format!(
+                    "Spending {} + {}. High pips power Cursed Fireball; low pips reduce Lesser Evil and Rogue's Heist self-damage. Self-damage is paid first (Ward absorbs it); the spell still resolves if you fall.",
+                    cards[0].name(),
+                    cards[1].name()
+                ),
             );
             m.spawn(Node {
                 width: Val::Percent(100.0),
@@ -1099,16 +1337,8 @@ fn spawn_black_spells(
             })
             .with_children(|list| {
                 for spell in BlackSpell::ALL {
-                    let available = game.black_spell_available(HUMAN, spell);
-                    let desc = match spell {
-                        BlackSpell::LesserEvil | BlackSpell::RoguesHeist => format!(
-                            "{} (Pip sum {} = {} self-damage.)",
-                            spell.description(),
-                            pip,
-                            pip_cost
-                        ),
-                        BlackSpell::CursedFireball => spell.description().to_string(),
-                    };
+                    let available = game.black_spell_available_for_pair(HUMAN, spell, info.indices);
+                    let desc = spell.description_for(pip);
                     spawn_spell_option(
                         list,
                         f,
@@ -1136,7 +1366,24 @@ fn spawn_black_spells(
                     12.8,
                     MUTED,
                 );
-                small_close_button(foot, f, Action::CloseOverlay, "BACK", 126.0);
+                foot.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|buttons| {
+                    if multiple {
+                        small_close_button(
+                            buttons,
+                            f,
+                            Action::ChangePair(PairColor::Black),
+                            "CHANGE PAIR",
+                            164.0,
+                        );
+                    }
+                    small_close_button(buttons, f, Action::CloseOverlay, "BACK", 118.0);
+                });
             });
         });
     });
@@ -1147,15 +1394,18 @@ fn spawn_red_spells(
     f: &Fonts,
     art: &Art,
     ui: &UiState,
+    pair: [usize; 2],
 ) {
     let game = ui.view();
-    let Some(info) = game.pair_info_for(HUMAN, PairColor::Red) else {
+    let Some(info) = game.pair_info_for_indices(HUMAN, PairColor::Red, pair) else {
         return;
     };
     let hand = &game.players[HUMAN].hand;
     let cards = [hand[info.indices[0]], hand[info.indices[1]]];
+    let pip = info.pip_sum;
+    let multiple = game.pair_infos_for(HUMAN, PairColor::Red).len() > 1;
     spawn_backdrop(board, 200, |b| {
-        b.spawn(modal_node(960.0, 668.0)).with_children(|m| {
+        b.spawn(modal_node(980.0, 676.0)).with_children(|m| {
             spawn_pair_header(
                 m,
                 f,
@@ -1163,8 +1413,19 @@ fn spawn_red_spells(
                 cards,
                 "PROTECTION MAGIC",
                 "PROTECTION MAGIC · HEARTS & DIAMONDS",
-                "3–7 + RED NON-FACE  ·  ONE SPELL  ·  NO SELF-DAMAGE",
-                "Your 3–7 supplies the magic and pairs with any red non-face card (A through 10). Fire Shield and Court Ward cannot be stacked while already active; all three spells cost only the pair.",
+                &format!(
+                    "{} PIPS · {} TIER  ·  REFLECT +{}  ·  HEAL {}  ·  WARD {}",
+                    pip,
+                    pip_tier_label(pip),
+                    fire_shield_reflect_bonus(pip),
+                    mending_bubble_heal(pip),
+                    court_ward_bonus_ward(pip)
+                ),
+                &format!(
+                    "Spending {} + {}. Higher pips strengthen all three protections: Fire Shield reflects more, Mending Bubble heals more, and Court Ward grants bonus Ward. Fire Shield and Court Ward cannot be stacked while active.",
+                    cards[0].name(),
+                    cards[1].name()
+                ),
             );
             m.spawn(Node {
                 width: Val::Percent(100.0),
@@ -1175,7 +1436,8 @@ fn spawn_red_spells(
             })
             .with_children(|list| {
                 for spell in RedSpell::ALL {
-                    let available = game.red_spell_available(HUMAN, spell);
+                    let available = game.red_spell_available_for_pair(HUMAN, spell, info.indices);
+                    let desc = spell.description_for(pip);
                     spawn_spell_option(
                         list,
                         f,
@@ -1183,7 +1445,7 @@ fn spawn_red_spells(
                         Some(Action::ChooseRedSpell(spell)),
                         spell.name(),
                         spell.subtitle(),
-                        spell.description(),
+                        &desc,
                     );
                 }
             });
@@ -1203,7 +1465,24 @@ fn spawn_red_spells(
                     12.8,
                     MUTED,
                 );
-                small_close_button(foot, f, Action::CloseOverlay, "BACK", 126.0);
+                foot.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|buttons| {
+                    if multiple {
+                        small_close_button(
+                            buttons,
+                            f,
+                            Action::ChangePair(PairColor::Red),
+                            "CHANGE PAIR",
+                            164.0,
+                        );
+                    }
+                    small_close_button(buttons, f, Action::CloseOverlay, "BACK", 118.0);
+                });
             });
         });
     });

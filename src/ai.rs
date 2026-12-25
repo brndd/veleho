@@ -22,8 +22,8 @@ enum AiMove {
     Ace(usize, usize),
     Two(usize, usize),
     JokerCopy(usize, CopySpell, Option<usize>),
-    BlackPair(BlackSpell, Vec<usize>),
-    RedPair(RedSpell),
+    BlackPair(BlackSpell, Vec<usize>, [usize; 2]),
+    RedPair(RedSpell, [usize; 2]),
     /// J♠ · Jack's Guess
     Guess(usize, usize, Guess),
     /// J♥ · Jack's Vow
@@ -169,24 +169,24 @@ impl Game {
         match (persona, mv) {
             // Ember: fire, pressure and clubs.
             (AiPersona::Ember, AiMove::Ace(..)) => 7.0,
-            (AiPersona::Ember, AiMove::BlackPair(BlackSpell::CursedFireball, _)) => 7.0,
-            (AiPersona::Ember, AiMove::BlackPair(BlackSpell::LesserEvil, _)) => 4.0,
+            (AiPersona::Ember, AiMove::BlackPair(BlackSpell::CursedFireball, _, _)) => 7.0,
+            (AiPersona::Ember, AiMove::BlackPair(BlackSpell::LesserEvil, _, _)) => 4.0,
             (AiPersona::Ember, AiMove::Two(..)) => 6.0,
             (AiPersona::Ember, AiMove::Shakedown(..)) => 5.0,
             (AiPersona::Ember, AiMove::Standard(..)) => 6.0,
             (AiPersona::Ember, AiMove::Command(..)) => 3.0,
             (AiPersona::Ember, AiMove::Gaze(..)) => -2.0,
             (AiPersona::Ember, AiMove::Mercy(..)) => -1.5,
-            (AiPersona::Ember, AiMove::RedPair(RedSpell::MendingBubble)) => -2.0,
+            (AiPersona::Ember, AiMove::RedPair(RedSpell::MendingBubble, _)) => -2.0,
             // Moon: healing, wards and knowledge.
             (AiPersona::Moon, AiMove::Vow(..)) => 2.5,
             (AiPersona::Moon, AiMove::Mercy(..)) => 2.0,
             (AiPersona::Moon, AiMove::Gaze(..)) => 2.5,
             (AiPersona::Moon, AiMove::Gift(..)) => 1.0,
-            (AiPersona::Moon, AiMove::BlackPair(BlackSpell::CursedFireball, _)) => -4.0,
-            (AiPersona::Moon, AiMove::RedPair(RedSpell::FireShield)) => 2.5,
-            (AiPersona::Moon, AiMove::RedPair(RedSpell::MendingBubble)) => 2.5,
-            (AiPersona::Moon, AiMove::RedPair(RedSpell::CourtWard)) => 2.0,
+            (AiPersona::Moon, AiMove::BlackPair(BlackSpell::CursedFireball, _, _)) => -4.0,
+            (AiPersona::Moon, AiMove::RedPair(RedSpell::FireShield, _)) => 2.5,
+            (AiPersona::Moon, AiMove::RedPair(RedSpell::MendingBubble, _)) => 2.5,
+            (AiPersona::Moon, AiMove::RedPair(RedSpell::CourtWard, _)) => 2.0,
             (AiPersona::Moon, AiMove::Eight(..)) => 1.5,
             // Veil: chaos, tricks and curses.
             (AiPersona::Veil, AiMove::JokerCopy(..)) => 4.0,
@@ -195,7 +195,7 @@ impl Game {
             (AiPersona::Veil, AiMove::Ransom(..)) => 4.0,
             (AiPersona::Veil, AiMove::Gift(..)) => 3.0,
             (AiPersona::Veil, AiMove::Two(..)) => 3.0,
-            (AiPersona::Veil, AiMove::BlackPair(BlackSpell::RoguesHeist, _)) => 4.0,
+            (AiPersona::Veil, AiMove::BlackPair(BlackSpell::RoguesHeist, _, _)) => 4.0,
             _ => 0.0,
         }
     }
@@ -208,7 +208,7 @@ impl Game {
             s += keep_value(c) * 0.14;
         }
         if p.fire_shield {
-            s += 3.0;
+            s += 3.0 + p.fire_shield_bonus as f32;
         }
         if p.court_ward {
             s += 2.0;
@@ -244,8 +244,10 @@ impl Game {
         }
         let t = &self.players[target];
         if target != source && t.fire_shield {
-            // Reflected back on the source; also burns off their shield.
-            return -self.self_harm_cost(source, amount) - 5.0 + 3.0;
+            // Reflected back on the source (plus the shield's pip bonus);
+            // also burns off their shield.
+            let reflected = amount + t.fire_shield_bonus;
+            return -self.self_harm_cost(source, reflected) - 5.0 + 3.0;
         }
         let eff = t.hp + t.ward;
         if amount >= eff {
@@ -417,7 +419,8 @@ impl Game {
         // Losing: discard our wager and take damage (unless our Fire Shield
         // turns it back).
         let lose_pay = if self.players[viewer].fire_shield && !self.players[target].fire_shield {
-            -(keep_value(own)) + self.damage_payoff(viewer, target, dmg) - 3.0
+            let reflected = dmg + self.players[viewer].fire_shield_bonus;
+            -(keep_value(own)) + self.damage_payoff(viewer, target, reflected) - 3.0
         } else {
             -(keep_value(own) + self.self_harm_cost(viewer, dmg) + 5.0)
         };
@@ -611,13 +614,10 @@ impl Game {
         let card = self.players[pid].hand[idx];
         let avg = self.avg_unseen_keep(pid);
         let mut score = 24.0 + (avg - keep_value(card)) * 0.55;
-        // Breaking a ready pair is a real cost.
-        for color in self.pair_colors(pid) {
-            if let Some(info) = self.pair_info_for(pid, color) {
-                if info.indices.contains(&idx) {
-                    score -= 22.0;
-                }
-            }
+        // Breaking a ready pair is a real cost, whether this card is the
+        // magic card or a partner in any available pair.
+        if !self.pair_colors_with_card(pid, idx).is_empty() {
+            score -= 22.0;
         }
         score
     }
@@ -912,12 +912,29 @@ impl Game {
         9.0 + receive_value - give_cost
     }
 
-    fn score_black_pair(&self, pid: usize, spell: BlackSpell, targets: &[usize], pip_cost: i32) -> f32 {
-        let hp = self.players[pid].hp;
+    fn pair_card_cost(&self, pid: usize, indices: [usize; 2]) -> f32 {
+        let hand = &self.players[pid].hand;
+        let total: f32 = indices
+            .iter()
+            .filter_map(|&i| hand.get(i))
+            .map(|c| keep_value(*c))
+            .sum();
+        // Penalise spending above-average cards relative to two typical
+        // cards; this keeps high-pip plays a real trade-off.
+        ((total - 100.0) * 0.10).clamp(-10.0, 15.0)
+    }
+
+    fn score_black_pair(
+        &self,
+        pid: usize,
+        spell: BlackSpell,
+        targets: &[usize],
+        pip_sum: i32,
+    ) -> f32 {
         let eff_self = self.players[pid].hp + self.players[pid].ward;
         let cost = match spell {
             BlackSpell::CursedFireball => CURSED_FIREBALL_SELF_DAMAGE,
-            _ => pip_cost,
+            _ => pip_sum_damage(pip_sum),
         };
         // Self-knockout is almost never worth it.
         if cost >= eff_self {
@@ -925,7 +942,7 @@ impl Game {
         }
         let mut score = match spell {
             BlackSpell::CursedFireball => {
-                let dmg = self.card_damage(CURSED_FIREBALL_DAMAGE);
+                let dmg = self.card_damage(cursed_fireball_damage(pip_sum));
                 let mut s = 14.0;
                 for &t in targets {
                     s += self.damage_payoff(pid, t, dmg);
@@ -964,16 +981,15 @@ impl Game {
         score -= self.self_harm_cost(pid, cost);
         // Two cards leave the hand instead of one; a small tempo cost.
         score -= 4.0;
-        let _ = hp;
         score
     }
 
-    fn score_red_pair(&self, pid: usize, spell: RedSpell) -> f32 {
+    fn score_red_pair(&self, pid: usize, spell: RedSpell, pip_sum: i32) -> f32 {
         let p = &self.players[pid];
         let hp = p.hp;
         let mut score = match spell {
             RedSpell::FireShield => {
-                let mut s = 22.0;
+                let mut s = 22.0 + fire_shield_reflect_bonus(pip_sum) as f32 * 4.5;
                 if hp <= 6 {
                     s += 14.0;
                 }
@@ -983,7 +999,7 @@ impl Game {
                 s
             }
             RedSpell::MendingBubble => {
-                let heal = MENDING_HEAL.min(p.max_hp - hp).max(0);
+                let heal = mending_bubble_heal(pip_sum).min(p.max_hp - hp).max(0);
                 let mut s = heal as f32 * 8.0;
                 if hp <= 5 && heal > 0 {
                     s += 6.0;
@@ -994,7 +1010,7 @@ impl Game {
                 s
             }
             RedSpell::CourtWard => {
-                let mut s = 26.0;
+                let mut s = 24.0 + court_ward_bonus_ward(pip_sum) as f32 * 3.0;
                 if hp <= 5 {
                     s += 10.0;
                 }
@@ -1025,51 +1041,85 @@ impl Game {
         let low_hp = self.players[pid].hp <= MAX_HP / 2;
         let mut cands: Vec<(f32, AiMove)> = Vec::new();
 
-        // Pair rituals (one candidate per spell, best target(s) chosen).
+        // Pair rituals: evaluate every legal pair so the AI chooses its
+        // pips deliberately — high for Cursed Fireball / protection, low for
+        // self-damaging black spells unless the card value is worth it.
         for color in [PairColor::Black, PairColor::Red] {
-            let Some(info) = self.pair_info_for(pid, color) else {
-                continue;
-            };
-            let cost = pip_sum_damage(info.pip_sum);
-            match color {
-                PairColor::Black => {
-                    let bm = self.black_spell_targets(pid, BlackSpell::CursedFireball);
-                    if bm.len() >= 2 {
-                        let mut best: Option<(f32, Vec<usize>)> = None;
-                        for i in 0..bm.len() {
-                            for j in (i + 1)..bm.len() {
-                                let ts = vec![bm[i], bm[j]];
-                                // Jitter each pair so equal-looking pairs are
-                                // broken symmetrically, never by seat order.
-                                let s = self.score_black_pair(
-                                    pid,
-                                    BlackSpell::CursedFireball,
-                                    &ts,
-                                    cost,
-                                ) + self.rng.jitter(5.0);
-                                if best.as_ref().map(|(b, _)| s > *b).unwrap_or(true) {
-                                    best = Some((s, ts));
+            for info in self.pair_infos_for(pid, color) {
+                let pair_cost = self.pair_card_cost(pid, info.indices);
+                let pip = info.pip_sum;
+                match color {
+                    PairColor::Black => {
+                        let bm = self.black_spell_targets(pid, BlackSpell::CursedFireball);
+                        if bm.len() >= 2 {
+                            let mut best: Option<(f32, Vec<usize>)> = None;
+                            for i in 0..bm.len() {
+                                for j in (i + 1)..bm.len() {
+                                    let ts = vec![bm[i], bm[j]];
+                                    // Jitter each candidate so equal-looking
+                                    // pairs are broken symmetrically.
+                                    let s = self.score_black_pair(
+                                        pid,
+                                        BlackSpell::CursedFireball,
+                                        &ts,
+                                        pip,
+                                    ) - pair_cost
+                                        + self.rng.jitter(5.0);
+                                    if best.as_ref().map(|(b, _)| s > *b).unwrap_or(true) {
+                                        best = Some((s, ts));
+                                    }
                                 }
                             }
+                            if let Some((s, ts)) = best {
+                                cands.push((
+                                    s,
+                                    AiMove::BlackPair(
+                                        BlackSpell::CursedFireball,
+                                        ts,
+                                        info.indices,
+                                    ),
+                                ));
+                            }
                         }
-                        if let Some((s, ts)) = best {
-                            cands.push((s, AiMove::BlackPair(BlackSpell::CursedFireball, ts)));
+                        for &t in &self.black_spell_targets(pid, BlackSpell::LesserEvil) {
+                            let s = self.score_black_pair(
+                                pid,
+                                BlackSpell::LesserEvil,
+                                &[t],
+                                pip,
+                            ) - pair_cost;
+                            cands.push((
+                                s,
+                                AiMove::BlackPair(
+                                    BlackSpell::LesserEvil,
+                                    vec![t],
+                                    info.indices,
+                                ),
+                            ));
+                        }
+                        for &t in &self.black_spell_targets(pid, BlackSpell::RoguesHeist) {
+                            let s = self.score_black_pair(
+                                pid,
+                                BlackSpell::RoguesHeist,
+                                &[t],
+                                pip,
+                            ) - pair_cost;
+                            cands.push((
+                                s,
+                                AiMove::BlackPair(
+                                    BlackSpell::RoguesHeist,
+                                    vec![t],
+                                    info.indices,
+                                ),
+                            ));
                         }
                     }
-                    for &t in &self.black_spell_targets(pid, BlackSpell::LesserEvil) {
-                        let s = self.score_black_pair(pid, BlackSpell::LesserEvil, &[t], cost);
-                        cands.push((s, AiMove::BlackPair(BlackSpell::LesserEvil, vec![t])));
-                    }
-                    for &t in &self.black_spell_targets(pid, BlackSpell::RoguesHeist) {
-                        let s = self.score_black_pair(pid, BlackSpell::RoguesHeist, &[t], cost);
-                        cands.push((s, AiMove::BlackPair(BlackSpell::RoguesHeist, vec![t])));
-                    }
-                }
-                PairColor::Red => {
-                    for spell in RedSpell::ALL {
-                        if self.red_spell_available(pid, spell) {
-                            let s = self.score_red_pair(pid, spell);
-                            cands.push((s, AiMove::RedPair(spell)));
+                    PairColor::Red => {
+                        for spell in RedSpell::ALL {
+                            if self.red_spell_available(pid, spell) {
+                                let s = self.score_red_pair(pid, spell, pip) - pair_cost;
+                                cands.push((s, AiMove::RedPair(spell, info.indices)));
+                            }
                         }
                     }
                 }
@@ -1266,8 +1316,10 @@ impl Game {
             AiMove::Ace(idx, t) => self.play_ace(pid, idx, t),
             AiMove::Two(idx, t) => self.play_two(pid, idx, t),
             AiMove::JokerCopy(idx, copy, t) => self.play_joker_copy(pid, idx, copy, t),
-            AiMove::BlackPair(spell, targets) => self.play_black_pair(pid, spell, &targets),
-            AiMove::RedPair(spell) => self.play_red_pair(pid, spell),
+            AiMove::BlackPair(spell, targets, pair) => {
+                self.play_black_pair(pid, spell, &targets, pair)
+            }
+            AiMove::RedPair(spell, pair) => self.play_red_pair(pid, spell, pair),
             AiMove::Guess(idx, t, g) => self.play_court(pid, idx, Some(t), Some(g)),
             AiMove::Vow(idx) => self.play_court(pid, idx, None, None),
             AiMove::Windfall(idx) => self.play_court(pid, idx, None, None),

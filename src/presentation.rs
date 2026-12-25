@@ -2400,6 +2400,7 @@ mod tests {
             p.hp = MAX_HP;
             p.ward = 0;
             p.fire_shield = false;
+            p.fire_shield_bonus = 0;
             p.court_ward = false;
         }
         g.heat = 0;

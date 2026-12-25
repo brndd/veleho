@@ -19,7 +19,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Your Turn",
-                "Draw 1 card, then play 1 card — or a 3–7 card together with any same-colour non-face card as a pair. The game handles turn order and prompts: pick a glowing target or answer the card on screen.",
+                "Draw 1 card, then play 1 card — or spend a chosen 3–7 plus any same-colour non-face card (A through 10) or a Joker as a pair. The game handles turn order and prompts: pick a glowing target or answer the card on screen.",
             ),
             (
                 "Reading a Card",
@@ -27,7 +27,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "What's in the Deck",
-                "Non-face cards (A through 10) are the simple spells. A 3–7 paired with any same-colour non-face card unlocks Black or Protection Magic. Every Jack, Queen and King is a unique court card. Jokers copy basic spells. Cursed Queen cannot be played.",
+                "Non-face cards (A through 10) are simple spells. Choose a 3–7 plus any same-colour non-face card or a Joker to cast Black or Protection Magic; the pair's pip sum sets its power. Every Jack, Queen and King is a unique court card. Jokers copy basic spells. Cursed Queen cannot be played.",
             ),
             (
                 "Stay Alive",
@@ -53,7 +53,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "3–7 · Stoke or Pair",
-                "Play one alone to discard it and draw a replacement. Or pair it with any non-face card of the same colour (A through 10) to cast Black or Protection Magic. Face cards cannot join a pair.",
+                "Play one alone to discard it and draw a replacement. Or choose it with any non-face card of the same colour (A through 10) or a Joker to cast Black or Protection Magic. You pick both cards; face cards cannot join.",
             ),
             (
                 "8 · Octet Ward",
@@ -91,7 +91,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Joker · Master Veleho",
-                "Play as Stoke, 2, 8, 9, 10 or Fireball — never a court card — or fill in as a 3-pip partner for a 3–7 when no literal same-colour partner is held. Strength 14 in duels.",
+                "Play as Stoke, 2, 8, 9, 10 or Fireball — never a court card — or stand in as a 3-pip partner for any 3–7. Strength 14 in duels.",
             ),
             (
                 "Targets & Information",
@@ -105,23 +105,23 @@ pub const RULES: &[RulePage] = &[
         sections: &[
             (
                 "Pairs at a Glance",
-                "A 3–7 magic card pairs with any non-face card of the same colour (A through 10): Spades/Clubs = Black Magic, Hearts/Diamonds = Protection Magic. The lowest-pip 3–7 and lowest-pip partner are spent automatically. Face cards cannot be used; a Joker (3 pips) fills in only when no literal partner of that colour is held.",
+                "You pick both cards: one 3–7 magic card plus any same-colour non-face partner (A through 10) or a Joker (3 pips). Spades/Clubs = Black Magic; Hearts/Diamonds = Protection Magic. Face cards cannot partner. Pips add both cards: 4–8 low, 9–12 mid, 13–17 high.",
             ),
             (
                 "Black Magic · Spades & Clubs",
-                "Cursed Fireball: take 1 damage; deal 3 fire damage to two different rivals. Lesser Evil: take 1–3 damage; one rival discards their highest card and takes 2 damage.",
+                "Cursed Fireball: take 1 damage; deal 2 / 3 / 4 fire damage by tier to two rivals. Lesser Evil: take 1 / 2 / 3 damage by tier; one rival discards their highest card and takes 2 damage. High pips power Fireball; low pips cut self-cost.",
             ),
             (
-                "Rogue's Heist · Pip-Sum Theft",
-                "Take 1–3 damage. Look at a rival's hand and steal one card of your choice into yours. You remember the rest of their hand.",
+                "Rogue's Heist · Pip-Cost Theft",
+                "Take 1 / 2 / 3 damage by tier. Look at a rival's hand and steal one card of your choice into yours. You remember the rest of their hand. Low pips keep the cost at 1.",
             ),
             (
                 "Protection Magic · Hearts & Diamonds",
-                "Fire Shield: the next damage a rival's card deals you is prevented and turned back on them. Mending Bubble: restore 4 HP. Court Ward: until your next turn, rivals cannot target you with cards.",
+                "Fire Shield: prevent the next rival card damage and reflect it +0 / +1 / +2 by tier. Mending Bubble: restore 3 / 4 / 5 HP. Court Ward: untargetable until your next turn, plus 0 / 1 / 2 Ward. Higher pips strengthen all three.",
             ),
             (
                 "Ward, Self-Damage & Timing",
-                "Black-pair self-damage is 1 HP for 4–8 pips, 2 for 9–11, 3 for 12–17 (Joker = 3). Ward absorbs any damage, 1 for 1, including self-costs; Fire Shield reflects rival card damage but never self-costs or Fool's Revenge. Costs are paid first and the spell still resolves if the caster falls.",
+                "Black-pair self-damage is 1 HP for 4–8 pips, 2 for 9–12, 3 for 13–17. Ward absorbs any damage, 1 for 1, including self-costs; Fire Shield reflects rival card damage but never self-costs or Fool's Revenge. Costs are paid first and the spell still resolves if the caster falls.",
             ),
             (
                 "Hex, Command & Cursed Queen",
