@@ -1002,26 +1002,50 @@ def draw_rank_index(c, rank_glyph, suit_key, dark=False):
     c.d = ImageDraw.Draw(c.img, "RGBA")
 
 
-def draw_ribbon_label(c, text, sub=None, dark=False, suit_key="spades"):
+def fit_cinzel_font(text, max_size, max_width, weight=800, min_size=10.0):
+    """Largest Cinzel size (in design px) that fits `max_width` design px."""
+    fs = float(max_size)
+    while fs > min_size:
+        f = font("Cinzel.ttf", fs, weight)
+        if f.getlength(text) / S <= max_width:
+            return f
+        fs -= 0.25
+    return font("Cinzel.ttf", min_size, weight)
+
+
+def _draw_ribbon(c, text, bg, fg, line, x0, x1, y0, y1, radius=10.0, max_fs=20.0):
+    """Ribbon with tails and a large, auto-fitted Cinzel caption."""
     W, H = 300, 420
+    mid = (y0 + y1) / 2.0
+    tail = 14.0
+    for sgn in (-1, 1):
+        xa = x0 if sgn == -1 else x1
+        xb = xa + sgn * tail
+        xm = xa + sgn * 8.0
+        c.polygon(
+            [(xa, y0 + 7), (xb, y0 + 7), (xm, mid), (xb, y1 - 7), (xa, y1 - 7)],
+            fill=bg,
+            outline=line,
+            width=1.1,
+        )
+    c.rect((x0, y0, x1, y1), fill=bg, outline=line, width=1.2, radius=radius)
+    f = fit_cinzel_font(text, max_fs, (x1 - x0) - 18.0, weight=800)
+    c.text((W / 2, mid - 0.5), text, f, fg, anchor="mm")
+
+
+def draw_ribbon_label(c, text, sub=None, dark=False, suit_key="spades"):
     accent = SUIT_ACCENTS.get(suit_key, GOLD)
     if dark:
-        bg = rgb((12, 11, 20), 205)
-        fg = rgb((242, 214, 148), 245)
-        line = rgb(accent, 170)
+        bg = rgb((12, 11, 20), 222)
+        fg = rgb((248, 224, 164), 255)
+        line = rgb(accent, 190)
     else:
-        bg = rgb(SUIT_COLORS[suit_key], 225)
-        fg = rgb((246, 226, 178), 250)
-        line = rgb(GOLD_LIGHT, 175)
-    y0, y1 = 360, 394
-    c.rect((34, y0, W - 34, y1), fill=bg, outline=line, width=1.0, radius=8)
-    # ribbon tails
-    for sgn in (-1, 1):
-        x = W / 2 + sgn * (W / 2 - 30)
-        c.polygon([(x, y0 + 5), (x + sgn * 13, y0 + 5), (x + sgn * 8, (y0 + y1) / 2), (x + sgn * 13, y1 - 5), (x, y1 - 5)], fill=bg, outline=line, width=1.0)
-    fs = 13.0 if len(text) <= 16 else 11.2
-    f = font("Cinzel.ttf", fs, 800)
-    c.text((W / 2, (y0 + y1) / 2 - 0.5), text, f, fg, anchor="mm")
+        bg = rgb(SUIT_COLORS[suit_key], 235)
+        fg = rgb((250, 232, 188), 255)
+        line = rgb(GOLD_LIGHT, 190)
+    # Tall, wide ribbon so the no-longer-tiny caption stays legible even when
+    # the card is scaled down to a hand fan or discard thumbnail.
+    _draw_ribbon(c, text, bg, fg, line, 28.0, 272.0, 354.0, 396.0, max_fs=20.0)
     if sub:
         pass
 
@@ -2417,11 +2441,19 @@ def draw_joker_card(c, variant):
         c.text((29, 112 + i * 20), ch, f_v, rgb(accent_light(accent2), 235), anchor="mm")
     # art
     draw_joker_art(c, variant)
-    # ribbon
-    y0, y1 = 358, 394
-    c.rect((30, y0, W - 30, y1), fill=rgb(mix(accent1, (20, 14, 26), 0.35), 235), outline=rgb(accent2, 220), width=1.2, radius=8)
-    f = font("Cinzel.ttf", 11.4, 800)
-    c.text((W / 2, (y0 + y1) / 2), "MASTER VELEHO · JOKER", f, rgb((248, 226, 170), 250), anchor="mm")
+    # ribbon — same large fit-to-width treatment as every other card
+    _draw_ribbon(
+        c,
+        "MASTER VELEHO · JOKER",
+        rgb(mix(accent1, (20, 14, 26), 0.35), 240),
+        rgb((250, 232, 184), 255),
+        rgb(accent2, 225),
+        22.0,
+        278.0,
+        354.0,
+        396.0,
+        max_fs=18.5,
+    )
 
 
 def accent_light(c):

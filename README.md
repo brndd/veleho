@@ -331,7 +331,7 @@ What it draws:
   - **J♣ Jack's Shakedown** — eyepatched green bruiser with a studded cudgel, torn cap and an upturned coin pouch.
   - **Q♣ Queen's Command** — stern emerald sovereign with a gold sunburst, crimson war banners, flame scepter and sealed edict scroll.
   - **K♣ King's Standard** — steel-crowned warrior king in plate, round club shield and a crimson club banner on a pole.
-  Each card still carries the same geometric rank index, dark frame and named ribbon so the Court reads as one set while every face is instantly recognisable.
+  Each card still carries the same geometric rank index, dark frame and named ribbon so the Court reads as one set while every face is instantly recognisable. Ribbon captions are drawn at up to **20 px Cinzel** (auto-fitted to the ribbon width), so card names stay readable even when shrunk into the hand fan, discard thumbnails and opponent mini cards.
 - **Four wizard portraits (180×180, circular alpha)** — the red-hatted player, green-hooded Morvan, silver-haired Selene with a crescent crown, and violet-hooded Azrael, each in a gold-ringed magic circle.
 - All assets are supersampled 2× and downsampled with Lanczos.
 
