@@ -79,7 +79,11 @@ pub fn spawn_overlays(board: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, ui
         return;
     }
 
-    if ui.screen == Screen::Game && ui.game.phase == Phase::GameOver && !ui.is_presenting() {
+    if ui.screen == Screen::Game
+        && ui.game.phase == Phase::GameOver
+        && !ui.is_presenting()
+        && ui.end_screen_ready
+    {
         spawn_end_modal(board, f, art, ui);
     }
 }

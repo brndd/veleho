@@ -68,6 +68,7 @@ fn main() {
                 presentation::update_toasts_system,
                 presentation::update_fx_system,
                 presentation::update_fx_fade_system,
+                ui::end_screen_gate_system,
                 ui::rebuild_ui,
                 ui::hover_buttons,
                 ui::animate_hand_cards,

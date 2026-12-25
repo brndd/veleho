@@ -3971,6 +3971,27 @@ impl Game {
         }
         self.ai_play_best(pid);
     }
+
+    /// When the human is already out but two or more rivals remain, resolve
+    /// all remaining AI turns straight to the end of the round. The fast-
+    /// forwarded turns still append to the chronicle; the caller decides what
+    /// (if anything) to animate. Returns the number of AI turns resolved.
+    pub fn fast_forward_to_round_end(&mut self) -> u32 {
+        let mut turns = 0;
+        while self.phase == Phase::AiTurn
+            && self.awaiting.is_none()
+            && !self.players[HUMAN].alive
+            && turns < 2000
+        {
+            let pid = self.current;
+            if pid == HUMAN || !self.players[pid].alive {
+                break;
+            }
+            self.ai_take_turn();
+            turns += 1;
+        }
+        turns
+    }
 }
 
 #[cfg(test)]
@@ -6111,6 +6132,44 @@ mod tests {
         let at = g.log.len();
         g.play_joker_copy(1, 0, CopySpell::Ace, Some(2));
         assert_eq!(shots_since(&g, at), vec![(1, 2, Fire)]);
+    }
+
+    #[test]
+    fn fast_forward_to_round_end_resolves_remaining_rivals() {
+        let mut g = table();
+        deal(
+            &mut g,
+            [
+                vec![c("JS"), c("4D")],
+                vec![c("KH"), c("7H")],
+                vec![c("8D"), c("9D")],
+                vec![c("10D"), c("QD"), c("JD")],
+            ],
+        );
+        g.players[HUMAN].hp = 1;
+        // Wrong Jack's Guess: Fool's Revenge knocks the human out.
+        g.play_court(HUMAN, 0, Some(1), Some(Guess::Queen));
+        assert!(!g.players[HUMAN].alive);
+        assert_eq!(g.phase, Phase::AiTurn, "two or more rivals still stand");
+        let log_before = g.log.len();
+        let turn_before = g.turn_number;
+        let resolved = g.fast_forward_to_round_end();
+        assert!(resolved >= 1, "remaining AI turns are resolved");
+        assert_eq!(g.phase, Phase::GameOver);
+        assert!(g.log.len() > log_before, "fast-forwarded turns reach the chronicle");
+        assert!(g.turn_number > turn_before);
+        match g.end_reason.expect("round ends") {
+            EndReason::SoleSurvivor => {
+                assert_eq!(g.alive_count(), 1);
+                assert_eq!(g.winners.len(), 1);
+                assert_ne!(g.winners[0], HUMAN);
+            }
+            EndReason::EveryoneFell => {
+                assert_eq!(g.alive_count(), 0);
+                assert!(g.winners.is_empty());
+            }
+        }
+        assert_eq!(g.fast_forward_to_round_end(), 0, "already over");
     }
 
     #[test]

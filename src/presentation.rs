@@ -1182,6 +1182,8 @@ pub fn sync_visuals(ui: &mut UiState) {
     ui.ai_pending_serial = None;
     ui.ai_timer = 1.0;
     ui.ai_wait_fx = 0.0;
+    ui.fx_spawn_guard = false;
+    ui.end_screen_ready = false;
     for pid in 0..4 {
         ui.hp_display[pid] = ui.game.players[pid].hp as f32;
     }
@@ -1839,6 +1841,12 @@ pub fn spawn_fx_system(
         return;
     };
     let pending = std::mem::take(&mut ui.pending_fx);
+    if pending
+        .iter()
+        .any(|req| !matches!(req, FxRequest::Toast { .. }))
+    {
+        ui.fx_spawn_guard = true;
+    }
     commands.entity(layer).with_children(|fx| {
         for req in pending {
             if let FxRequest::Toast {

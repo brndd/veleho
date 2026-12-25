@@ -235,6 +235,12 @@ pub struct UiState {
     pub pending_sounds: Vec<(SfxCue, f32)>,
     pub sound_on: bool,
     pub clear_fx: bool,
+    /// Set by `spawn_fx_system` when it creates non-toast FX this frame, so
+    /// the end-screen gate waits until the newly spawned animations are seen.
+    pub(crate) fx_spawn_guard: bool,
+    /// True once the round/match end screen may appear (no presentation or
+    /// effect animation is still running).
+    pub end_screen_ready: bool,
     /// Smoothed HP values used by the animated HP bars.
     pub hp_display: [f32; 4],
     seed_counter: u64,
@@ -264,6 +270,8 @@ impl Default for UiState {
             pending_sounds: Vec::new(),
             sound_on: true,
             clear_fx: false,
+            fx_spawn_guard: false,
+            end_screen_ready: false,
             hp_display: [MAX_HP as f32; 4],
             seed_counter: 1,
         }
@@ -368,6 +376,36 @@ impl UiState {
     /// the screenshot harness when loading curated scenes.
     pub fn sync_visuals_to_game(&mut self) {
         presentation::sync_visuals(self);
+    }
+
+    /// Resolve any remaining AI turns immediately once the human has fallen.
+    /// Returns the number of fast-forwarded turns.
+    pub(crate) fn fast_forward_if_player_eliminated(&mut self) -> u32 {
+        if !self.game.players[HUMAN].alive
+            && self.game.phase != Phase::GameOver
+            && self.game.awaiting.is_none()
+        {
+            self.game.fast_forward_to_round_end()
+        } else {
+            0
+        }
+    }
+
+    /// Advance the end-screen gate after animations have been processed.
+    /// The modal appears only once the round is over, no AI replay is running,
+    /// all queued FX have spawned, and every effect animation has finished.
+    pub(crate) fn refresh_end_screen_ready(&mut self, animations_active: bool) {
+        let just_spawned = std::mem::take(&mut self.fx_spawn_guard);
+        let can_show = self.screen == Screen::Game
+            && self.game.phase == Phase::GameOver
+            && !self.is_presenting()
+            && self.pending_fx.is_empty()
+            && !just_spawned
+            && !animations_active;
+        if can_show != self.end_screen_ready {
+            self.end_screen_ready = can_show;
+            self.dirty = true;
+        }
     }
 }
 
@@ -1290,8 +1328,16 @@ pub(crate) fn dispatch_action(ui: &mut UiState, action: Action) {
     ui.game.begin_log_capture();
     dispatch_inner(ui, action.clone());
     let snaps = ui.game.take_log_capture();
-    // If that action finished the round, bank the round win and see whether
-    // the match has been decided.
+    // Keep the animated log slice to the player's own action; any remaining
+    // rival turns after the player falls are fast-forwarded into the chronicle.
+    let new_logs: Vec<LogEntry> = if ui.game.log.len() > start_log {
+        ui.game.log[start_log..].to_vec()
+    } else {
+        Vec::new()
+    };
+    ui.fast_forward_if_player_eliminated();
+    // If that action (directly or via fast-forward) finished the round, bank
+    // the round win and see whether the match has been decided.
     ui.record_round_if_needed();
 
     if matches!(action, Action::ToggleSound) {
@@ -1301,11 +1347,6 @@ pub(crate) fn dispatch_action(ui: &mut UiState, action: Action) {
         return;
     }
 
-    let new_logs: Vec<LogEntry> = if ui.game.log.len() > start_log {
-        ui.game.log[start_log..].to_vec()
-    } else {
-        Vec::new()
-    };
     if !new_logs.is_empty() {
         let beats = presentation::build_beats(&before, &new_logs, &snaps);
         presentation::apply_human_beats(ui, &beats);
@@ -1920,22 +1961,39 @@ pub fn ai_timer_system(time: Res<Time>, mut ui: ResMut<UiState>) {
     ui.ai_timer -= time.delta_secs();
     if ui.ai_timer <= 0.0 {
         ui.ai_pending_serial = None;
-        let before = ui.game.clone();
-        let start_log = before.log.len();
-        ui.game.begin_log_capture();
-        ui.game.ai_take_turn();
-        let snaps = ui.game.take_log_capture();
-        ui.record_round_if_needed();
-        let logs: Vec<LogEntry> = if ui.game.log.len() > start_log {
-            ui.game.log[start_log..].to_vec()
-        } else {
-            Vec::new()
-        };
-        ui.selected_card = None;
-        ui.plan = None;
-        ui.bottom_selected.clear();
-        presentation::begin_ai_presentation(&mut ui, before, &logs, &snaps);
+        take_ai_turn_and_present(&mut ui);
     }
+}
+
+/// Run one CPU turn, fast-forward the rest of the round if that turn eliminates
+/// the player, bank the result, and start replaying the CPU's own action.
+pub(crate) fn take_ai_turn_and_present(ui: &mut UiState) {
+    let before = ui.game.clone();
+    let start_log = before.log.len();
+    ui.game.begin_log_capture();
+    ui.game.ai_take_turn();
+    let snaps = ui.game.take_log_capture();
+    let logs: Vec<LogEntry> = if ui.game.log.len() > start_log {
+        ui.game.log[start_log..].to_vec()
+    } else {
+        Vec::new()
+    };
+    ui.fast_forward_if_player_eliminated();
+    ui.record_round_if_needed();
+    ui.selected_card = None;
+    ui.plan = None;
+    ui.bottom_selected.clear();
+    presentation::begin_ai_presentation(ui, before, &logs, &snaps);
+}
+
+/// Gate the round/match summary until all queued and active effect FX have
+/// finished animating, so a winning spell is never cut off by the end modal.
+pub fn end_screen_gate_system(
+    mut ui: ResMut<UiState>,
+    fx: Query<(), With<presentation::FxAnim>>,
+) {
+    let animations_active = !fx.is_empty();
+    ui.refresh_end_screen_ready(animations_active);
 }
 
 pub fn animate_thinking(time: Res<Time>, mut q: Query<(&mut ThinkingDots, &mut Text)>) {
@@ -5558,6 +5616,112 @@ mod tests {
         assert_eq!(ui.selected_card, None);
         dispatch_action(&mut ui, Action::HandCard(1));
         assert_eq!(ui.selected_card, Some(1));
+    }
+
+    #[test]
+    fn player_elimination_fast_forwards_round_in_ui() {
+        // Morvan commands; yielding Cursed Queen eliminates the human while
+        // two rivals remain, so the rest of the round is fast-forwarded.
+        let mut g = table(
+            [
+                vec![c(11), c(29), c(4)],
+                vec![c(50), c(17), c(19)],
+                vec![c(33), c(34)],
+                vec![c(35), c(36)],
+            ],
+            vec![],
+        );
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        g.play_court(1, 0, Some(HUMAN), None);
+        let mut ui = ui_for(g);
+        assert!(matches!(ui.game.awaiting, Some(Await::Command { .. })));
+        let log_before = ui.game.log.len();
+        let turn_before = ui.game.turn_number;
+
+        dispatch_action(&mut ui, Action::CommandDiscard);
+
+        assert!(!ui.game.players[HUMAN].alive);
+        assert_eq!(ui.game.phase, Phase::GameOver, "round ran to completion");
+        assert!(ui.game.turn_number > turn_before, "rival turns were resolved");
+        assert!(ui.game.log.len() > log_before);
+        assert_eq!(ui.match_state.history.len(), 1, "round banked exactly once");
+        assert!(!ui.end_screen_ready, "end modal waits for the FX gate");
+        assert!(ui.overlay.is_none() && ui.selected_card.is_none());
+    }
+
+    #[test]
+    fn ai_kills_player_fast_forwards_and_replays_only_killing_turn() {
+        // Morvan holds only A♠ and fires it at a 1-HP human; Selene and
+        // Azrael remain to battle on, which fast-forward resolves immediately.
+        let mut g = table(
+            [
+                vec![c(29)],
+                vec![c(0)],
+                vec![c(33), c(34)],
+                vec![c(48), c(49)],
+            ],
+            vec![],
+        );
+        g.players[HUMAN].hp = 1;
+        g.current = 1;
+        g.phase = Phase::AiTurn;
+        let mut ui = ui_for(g);
+        let log_before = ui.game.log.len();
+
+        take_ai_turn_and_present(&mut ui);
+
+        assert!(!ui.game.players[HUMAN].alive);
+        assert_eq!(ui.game.phase, Phase::GameOver);
+        assert_eq!(ui.match_state.history.len(), 1);
+        assert!(ui.is_presenting(), "the killing CPU action is still replayed");
+        assert!(!ui.end_screen_ready);
+        assert!(ui.presentation.total > 0);
+        assert!(
+            ui.game.log.len() - log_before > ui.presentation.total,
+            "later rival turns were fast-forwarded without extra replay beats"
+        );
+    }
+
+    #[test]
+    fn end_screen_waits_for_winning_effect_animation() {
+        // Match point: Ace Fireball kills the last rival and wins the match.
+        let mut g = table(
+            [vec![c(0)], vec![c(14)], vec![], vec![]],
+            vec![],
+        );
+        g.players[1].hp = 2;
+        g.players[2].alive = false;
+        g.players[3].alive = false;
+        let mut ui = ui_for(g);
+        ui.match_state.round_number = 3;
+        ui.match_state.round_wins = [2, 0, 0, 0];
+
+        dispatch_action(&mut ui, Action::HandCard(0));
+        dispatch_action(&mut ui, Action::TargetPlayer(1));
+
+        assert_eq!(ui.game.phase, Phase::GameOver);
+        assert_eq!(ui.game.winners, vec![HUMAN]);
+        assert!(ui.match_state.decided);
+        assert_eq!(ui.match_state.match_winners, vec![HUMAN]);
+        assert!(!ui.end_screen_ready, "end screen must wait for FX");
+        assert!(!ui.pending_fx.is_empty(), "winning effect queued FX");
+
+        // Same frame as spawning: guard keeps the end modal closed.
+        ui.fx_spawn_guard = true;
+        ui.refresh_end_screen_ready(true);
+        assert!(!ui.end_screen_ready);
+
+        // Requests drained, but the effect animation is still running.
+        ui.pending_fx.clear();
+        ui.refresh_end_screen_ready(true);
+        assert!(!ui.end_screen_ready);
+
+        // Animation finished: gate opens and schedules a rebuild for the modal.
+        ui.dirty = false;
+        ui.refresh_end_screen_ready(false);
+        assert!(ui.end_screen_ready);
+        assert!(ui.dirty);
     }
 
     fn finish_round_with(ui: &mut UiState, winners: Vec<usize>) {
