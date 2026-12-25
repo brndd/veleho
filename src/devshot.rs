@@ -44,10 +44,9 @@ const SHOT_NAMES: &[&str] = &[
     "21_discard_pile.png",
     "22_secret_exchange.png",
     "23_cursed_fireball_volley.png",
-    "24_rules_spades_hearts.png",
-    "25_rules_diamonds_clubs.png",
-    "26_queens_command.png",
-    "27_kings_hex.png",
+    "24_rules_court.png",
+    "25_queens_command.png",
+    "26_kings_hex.png",
 ];
 
 fn card(id: u8) -> Card {
@@ -597,7 +596,7 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
         7 => {
             ui.screen = Screen::Game;
             ui.overlay = Some(Overlay::Rules {
-                page: 4,
+                page: 3,
                 from: RulesFrom::Game,
             });
             ui.game = showcase_board();
@@ -621,7 +620,7 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
         11 => {
             ui.screen = Screen::Game;
             ui.overlay = Some(Overlay::Rules {
-                page: 6,
+                page: 0,
                 from: RulesFrom::End,
             });
             ui.game = end_fixture();
@@ -761,7 +760,7 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
             return;
         }
         23 => {
-            // Rules: the unique spades & hearts courts.
+            // Rules: the unique court cards and the Joker.
             ui.screen = Screen::Game;
             ui.overlay = Some(Overlay::Rules {
                 page: 2,
@@ -770,20 +769,11 @@ fn apply_scene(ui: &mut UiState, scene: usize) {
             ui.game = showcase_board();
         }
         24 => {
-            // Rules: the unique diamonds & clubs courts.
-            ui.screen = Screen::Game;
-            ui.overlay = Some(Overlay::Rules {
-                page: 3,
-                from: RulesFrom::Game,
-            });
-            ui.game = showcase_board();
-        }
-        25 => {
             // Queen's Command targets the human: yield the highest card or take 2.
             let s = scene_queens_command();
             *ui = s;
         }
-        26 => {
+        25 => {
             // King's Hex on Selene + four unique face cards in the human hand.
             let s = scene_kings_hex();
             *ui = s;

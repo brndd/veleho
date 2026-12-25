@@ -2035,12 +2035,14 @@ fn spawn_menu(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, _ui: &UiState)
         );
     });
 
-    // Showcase one unique court card from each suit.
+    // Showcase the main card types at a glance: basic spells, black pair
+    // magic, red protection magic, a unique court card and a Joker.
     let showcase = [
-        (11usize, "CURSED QUEEN", "Cursed duel trump"),
-        (24usize, "QUEEN'S MERCY", "Heal 3, rivals 1"),
-        (38usize, "KING'S RANSOM", "Take a card, they draw"),
-        (51usize, "KING'S STANDARD", "Hit all, gain Ward"),
+        (0usize, "MINOR SPELLS", "A–10 basic magic"),
+        (42usize, "BLACK MAGIC", "Pair black 3–7s"),
+        (15usize, "PROTECTION MAGIC", "Pair red 3–7s"),
+        (12usize, "UNIQUE FACE CARDS", "Every J, Q, K differs"),
+        (52usize, "JOKERS", "Copy any basic spell"),
     ];
     p.spawn(Node {
         position_type: PositionType::Absolute,
@@ -2049,14 +2051,14 @@ fn spawn_menu(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, _ui: &UiState)
         width: Val::Px(1600.0),
         justify_content: JustifyContent::Center,
         align_items: AlignItems::FlexStart,
-        column_gap: Val::Px(16.0),
+        column_gap: Val::Px(14.0),
         ..default()
     })
     .with_children(|cards| {
         for (id, cap, sub) in showcase {
             cards
                 .spawn(Node {
-                    width: Val::Px(210.0),
+                    width: Val::Px(202.0),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
                     row_gap: Val::Px(8.0),
@@ -2081,8 +2083,8 @@ fn spawn_menu(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, _ui: &UiState)
                             ..default()
                         },
                     ));
-                    label(col, cap, &f.heading_bold, 15.5, GOLD_BRIGHT);
-                    label_w(col, sub, &f.body_italic, 16.5, MUTED, 210.0, Justify::Center);
+                    label(col, cap, &f.heading_bold, 14.8, GOLD_BRIGHT);
+                    label_w(col, sub, &f.body_italic, 15.6, MUTED, 202.0, Justify::Center);
                 });
         }
     });

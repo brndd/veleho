@@ -377,7 +377,7 @@ The game mixes per-cue gains (for example, clicks are quiet at 0.55 while fireba
 │   ├── ai.rs          CPU heuristics, court-card scoring, personas, wager/gift/steal/Command models, imperfect-information memory
 │   ├── ui.rs          Bevy UI state, action dispatch, timers, board/menu rendering
 │   ├── overlays.rs    Rules, pause, chronicle, discard viewer, spell choosers, command/guess/wager/steal/ransom/gift/reveal prompts, summaries
-│   ├── rules.rs       Seven pages of English rules copy (the Court now spans two full pages)
+│   ├── rules.rs       Four pages of English rules copy: a one-minute quickstart, number spells, the Court & Joker, and pair magic / fine print
 │   ├── presentation.rs  Sound cues, beat-by-beat CPU replay, pop-ups, toasts and FX animations
 │   └── devshot.rs     Debug-only screenshot harness (not in release builds)
 ├── assets/
@@ -389,7 +389,7 @@ The game mixes per-cue gains (for example, clicks are quiet at 0.55 while fireba
 │   └── generate_sounds.py   procedural sound effects
 ├── web/index.html     WebGL2 canvas host + loading screen
 ├── scripts/           run.sh, build_web.sh, screenshots.sh
-├── docs/shots/        27 captured screenshots from the built-in harness
+├── docs/shots/        26 captured screenshots from the built-in harness
 └── README.md
 ```
 
@@ -419,11 +419,11 @@ The built-in harness is compiled only in debug builds and runs only when `VELEHO
 # or: VELEHO_AUTOSHOT=1 cargo run
 ```
 
-It cycles through 27 scenes (menu, rules overview, the showcase board with SEEN cards and wards, Fireball targeting, black magic choices, Joker spells, Jack's Guess, the pair magic rules page, chronicle, pause menu, match victory, quick-reference rules, the Reclaim return, a Queen's Gaze reveal, a duel wager, Cursed Fireball targeting, a fresh Round 1 banner, two live frames of a scripted Morvan Fireball turn — cast and impact — the Round 2 scoreboard, the discard-pile viewer, a hidden King's Gift in the chronicle, a live three-projectile Cursed Fireball volley, the two new Court rules pages, a human-targeted Queen's Command edict modal and King's Hex live on Selene with four unique face cards in hand) and writes `docs/shots/*.png` via Bevy's `Screenshot` API, then exits. It is not included in release binaries.
+It cycles through 26 scenes (menu, rules quickstart, the showcase board with SEEN cards and wards, Fireball targeting, black magic choices, Joker spells, Jack's Guess, the pair magic details page, chronicle, pause menu, match victory, quickstart rules from the end screen, the Reclaim return, a Queen's Gaze reveal, a duel wager, Cursed Fireball targeting, a fresh Round 1 banner, two live frames of a scripted Morvan Fireball turn — cast and impact — the Round 2 scoreboard, the discard-pile viewer, a hidden King's Gift in the chronicle, a live three-projectile Cursed Fireball volley, the Court & Joker rules page, a human-targeted Queen's Command edict modal and King's Hex live on Selene with four unique face cards in hand) and writes `docs/shots/*.png` via Bevy's `Screenshot` API, then exits. It is not included in release binaries.
 
-| Rules overview | Showcase board |
+| Quickstart rules | Showcase board |
 | --- | --- |
-| ![Rules overview](docs/shots/02_rules_overview.png) | ![Board showcase](docs/shots/03_board_showcase.png) |
+| ![Quickstart rules](docs/shots/02_rules_overview.png) | ![Board showcase](docs/shots/03_board_showcase.png) |
 | **Duel wager** | **Duel targeting / black magic** |
 | ![Duel wager](docs/shots/15_duel_wager.png) | ![Black magic](docs/shots/05_black_magic_choices.png) |
 | **Queen's Gaze reveal** | **Jack's Guess** |
@@ -435,9 +435,9 @@ It cycles through 27 scenes (menu, rules overview, the showcase board with SEEN 
 | **Cursed Fireball volley** | **CPU Fireball cast** |
 | ![Cursed Fireball volley](docs/shots/23_cursed_fireball_volley.png) | ![Fireball cast](docs/shots/18_cpu_fireball_cast.png) |
 | **Queen's Command edict (yield or burn)** | **King's Hex on Selene + unique face cards** |
-| ![Queen's Command](docs/shots/26_queens_command.png) | ![King's Hex](docs/shots/27_kings_hex.png) |
-| **The Court: Spades & Hearts rules** | **The Court: Diamonds & Clubs rules** |
-| ![Spades and Hearts rules](docs/shots/24_rules_spades_hearts.png) | ![Diamonds and Clubs rules](docs/shots/25_rules_diamonds_clubs.png) |
+| ![Queen's Command](docs/shots/25_queens_command.png) | ![King's Hex](docs/shots/26_kings_hex.png) |
+| **The Court & Joker rules page** | **Quickstart rules (from the end screen)** |
+| ![Court rules](docs/shots/24_rules_court.png) | ![Quickstart rules](docs/shots/12_end_rules.png) |
 
 ---
 

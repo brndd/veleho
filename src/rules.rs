@@ -1,4 +1,5 @@
 //! Player-facing rules for VELEHO 3.0 — Cinder Gambit, in plain English.
+//! Page 1 is a one-minute quickstart; the remaining pages hold the details.
 //! Every page is laid out as short sections in two columns.
 
 pub struct RulePage {
@@ -9,212 +10,122 @@ pub struct RulePage {
 
 pub const RULES: &[RulePage] = &[
     RulePage {
-        kicker: "VELEHO 3.0 · CINDER GAMBIT",
-        title: "The Duel of Wits",
+        kicker: "VELEHO 3.0 · RULES QUICKSTART",
+        title: "How to Play in One Minute",
         sections: &[
             (
-                "Best of Five",
-                "Win 3 rounds to claim the match; after 5 rounds the most round wins takes it. Each round deals a fresh 54-card deck and restores everyone to 10 HP.",
+                "Your Goal",
+                "Be the last wizard standing to win a round. Win 3 rounds to take the best-of-five match. You start with 10 HP against Morvan, Selene and Azrael.",
             ),
             (
                 "Your Turn",
-                "You hold 4 secret cards against Morvan, Selene and Azrael. At the start of your turn draw 1 card, then play 1 card — or 2 cards as a pair ritual.",
+                "Draw 1 card, then play 1 card — or two 3–7 cards together as a pair. The game handles turn order and prompts: pick a glowing target or answer the card on screen.",
             ),
             (
-                "Four Roads to Victory",
-                "Every card is a trade-off: pressure (Fireball, Ninth Wave, black magic, Clubs), defence (wards, healing, protection), information (Gaze, Guess, Ransom) or card advantage (Reclaim, Windfall, Rogue's Heist).",
+                "Reading a Card",
+                "A card's number is its strength in duels, from Ace (1) up to King (13); Joker is 14 and Cursed Queen is 15. Select any card to read its effect — you never need to memorise it.",
             ),
             (
-                "Knockouts",
-                "Damage removes HP; at 0 HP a wizard is out. Last wizard standing wins the round. If everyone falls, nobody wins it.",
+                "What's in the Deck",
+                "A–10 are simple spells. Pairs of 3–7s unlock Black or Protection Magic. Every Jack, Queen and King is a unique court card. Jokers copy basic spells. Cursed Queen cannot be played.",
             ),
             (
-                "Card Strength",
-                "For duels: Cursed Queen (15) > Joker (14) > K (13) > Q (12) > J (11) > 10 … 2 > Ace (1). Suits never break ties. Strength is separate from a card's effect.",
+                "Stay Alive",
+                "Damage lowers HP; at 0 HP you are out. Ward absorbs damage, healing restores HP, Fire Shield turns a hit back, and Court Ward blocks targeted cards. Cursed Queen is a lethal hot potato.",
             ),
             (
                 "Rising Stakes",
-                "When the deck runs dry, shuffle the discard pile back in and the stakes rise. Each Rising Stakes level adds +1 to all card damage dealt to rivals, so rounds always end.",
+                "When the deck empties, the discard pile is reshuffled and the stakes rise: all card damage to rivals increases by 1. The top bar tracks the stakes, deck and Cursed Queen. Details follow on the next pages.",
             ),
         ],
     },
     RulePage {
-        kicker: "VELEHO 3.0 · ACES & NUMBER CARDS",
-        title: "Ace Through Ten",
+        kicker: "VELEHO 3.0 · DETAILS · NUMBER CARDS",
+        title: "Simple Spells: Ace to Ten",
         sections: &[
             (
                 "A · Fireball",
-                "Deal 2 fire damage to any rival. Simple, direct and always useful — though an Ace is the weakest card to wager in a duel.",
+                "Deal 2 fire damage to any rival. An Ace is also the weakest card to wager in a duel.",
             ),
             (
                 "2 · Duel",
-                "Both wager a card face down; higher strength wins. The loser discards their wager and takes 2 fire damage. Ties do nothing. Wagers are revealed, and the winner keeps theirs.",
+                "Challenge a rival: both secretly wager a card. Higher strength wins; the loser discards their wager and takes 2 fire damage. Ties do nothing, and the winner keeps their wager.",
             ),
             (
                 "3–7 · Stoke or Pair",
-                "Alone, discard a 3–7 to draw a replacement. Or hold two 3–7s of one colour — or one 3–7 plus a Joker — and spend both as Black (Spades/Clubs) or Protection (Hearts/Diamonds) Magic.",
+                "Play one alone to discard it and draw a replacement. Or spend two 3–7s of one colour — or one 3–7 plus a Joker (counted as 3) — on pair magic.",
             ),
             (
                 "8 · Octet Ward",
-                "Gain 3 Ward. Ward absorbs any damage, from any source, 1 for 1, and stays until spent. It even pays black-magic costs.",
+                "Gain 3 Ward. Ward absorbs any damage, 1 for 1, until spent.",
             ),
             (
                 "9 · Ninth Wave",
-                "Deal 1 fire damage to every rival — or 2 if only one rival remains. It cannot be dodged by Court Ward, though Ward still absorbs it.",
+                "Deal 1 fire damage to every rival — or 2 if only one rival remains. Court Ward does not stop it; Ward does.",
             ),
             (
                 "10 · Reclaim",
-                "Draw 2 cards, then put 1 card from your hand on the bottom of the deck. Cursed Queen returned there is safe, and your hand grows by one.",
+                "Draw 2 cards, then put 1 card from your hand on the bottom of the deck. A safe place to bury Cursed Queen, and your hand grows by one.",
             ),
         ],
     },
     RulePage {
-        kicker: "VELEHO 3.0 · THE COURT OF SPADES & HEARTS",
+        kicker: "VELEHO 3.0 · DETAILS · THE COURT & JOKER",
         title: "Every Face Card Is Unique",
         sections: &[
             (
-                "Jack of Spades · Jack's Guess",
-                "Name a rank against a rival (never Jack; Cursed Queen and Joker each need their own guess). Hit: they discard one and take 2 fire damage. Miss: you take 1 fire damage (Fool's Revenge).",
+                "Spades: Secrets & Curses",
+                "Jack's Guess: name a rank; hit = discard it + 2 damage, miss = 1 damage to you. Cursed Queen: unplayable 15; if discarded from your hand you are eliminated. King's Hex: a rival takes +1 damage per hit until the end of your next turn.",
             ),
             (
-                "Queen of Spades · Cursed Queen",
-                "The strongest card (15), and unplayable. If it is discarded from your hand — by Guess, Lesser Evil, Shakedown or a forced Command — you are eliminated. Bottom it, gift it, or lose it to theft to be safe.",
+                "Hearts: Mercy & Gifts",
+                "Jack's Vow: restore 2 HP and gain 2 Ward. Queen's Mercy: restore 3 HP; every living rival restores 1 HP. King's Gift: both secretly give one card, then swap.",
             ),
             (
-                "King of Spades · King's Hex",
-                "Hex a rival until the end of your next turn. Every time the hexed rival takes damage, they take 1 extra — from any source, including their own self-costs and reflected hits. Fire Shield prevents the hit before the Hex applies. Ends early if either wizard falls.",
+                "Diamonds: Fortune & Sight",
+                "Jack's Windfall: draw 2 cards. Queen's Gaze: secretly view a rival's whole hand. King's Ransom: take any card from their hand; they draw a replacement from the deck.",
             ),
             (
-                "Jack of Hearts · Jack's Vow",
-                "Restore 2 HP and gain 2 Ward. A simple, reliable swing that blunts the next attack.",
+                "Clubs: Iron & Command",
+                "Jack's Shakedown: rival discards their lowest card and takes 1 damage. Queen's Command: rival discards their highest card or takes 2 damage. King's Standard: 1 damage to every rival, +1 Ward for each rival struck.",
             ),
             (
-                "Queen of Hearts · Queen's Mercy",
-                "Restore 3 HP to yourself; every living rival also restores 1 HP. A strong rescue when you are low, weaker when rivals are already healthy.",
+                "Joker · Master Veleho",
+                "Play as Stoke, 2, 8, 9, 10 or Fireball — never a court card — or pair it with a 3–7 as a 3-pip partner. Strength 14 in duels.",
             ),
             (
-                "King of Hearts · King's Gift",
-                "You and the target each secretly choose one card to give; both are swapped. Dump Cursed Queen on someone — or beware a rival dumping it on you.",
+                "Targets & Information",
+                "Targeted cards need a living rival (and cards in hand when the effect uses them). Anything you have seen in a rival's hand stays marked SEEN on their panel; the discard pile and chronicle are always public.",
             ),
         ],
     },
     RulePage {
-        kicker: "VELEHO 3.0 · THE COURT OF DIAMONDS & CLUBS",
-        title: "Fortune and Iron",
-        sections: &[
-            (
-                "Jack of Diamonds · Jack's Windfall",
-                "Draw 2 cards. Pure card advantage — and a fast way to reach the next Rising Stakes if the deck is thin.",
-            ),
-            (
-                "Queen of Diamonds · Queen's Gaze",
-                "Secretly look at the target's whole hand. Every card is marked SEEN on their panel and remembered for you until it leaves their hand.",
-            ),
-            (
-                "King of Diamonds · King's Ransom",
-                "Look at a rival's hand and take one card of your choice into yours. That rival then draws a replacement from the deck. Stealing Cursed Queen is safe for you.",
-            ),
-            (
-                "Jack of Clubs · Jack's Shakedown",
-                "Choose a rival. They discard their lowest-strength card and take 1 fire damage. If Cursed Queen is their only card it is the lowest — forced out, and its curse claims them.",
-            ),
-            (
-                "Queen of Clubs · Queen's Command",
-                "Choose a rival. They must either discard their highest-strength card or take 2 fire damage. If you are targeted, you choose in a prompt. A Cursed Queen holder who yields is eliminated; refusing keeps the card but takes the hit.",
-            ),
-            (
-                "King of Clubs · King's Standard",
-                "Deal 1 fire damage to every rival and gain 1 Ward for each rival struck. Fire Shield turns a hit back on you and denies that rival's Ward. The Standard still hits the others if you fall.",
-            ),
-        ],
-    },
-    RulePage {
-        kicker: "VELEHO 3.0 · PAIR MAGIC & TIMING",
-        title: "Black & Protection Magic",
+        kicker: "VELEHO 3.0 · DETAILS · PAIR MAGIC & FINE PRINT",
+        title: "Pair Magic, Statuses & Timing",
         sections: &[
             (
                 "Pairs at a Glance",
-                "A pair is two 3–7s of one colour (Spades/Clubs = Black, Hearts/Diamonds = Protection). With several, the pair spends the two lowest-pip cards; a Joker fills in (as 3 pips) only when exactly one literal partner is held.",
+                "Two 3–7s of one colour form a pair: Spades/Clubs = Black Magic, Hearts/Diamonds = Protection Magic. With several, the two lowest-pip cards are spent; a Joker fills in only when exactly one literal partner is held.",
             ),
             (
                 "Black Magic · Spades & Clubs",
-                "CURSED FIREBALL: take 1 damage; deal 3 fire damage to each of two different rivals. LESSER EVIL: take 1–3 damage; one rival discards their highest card and takes 2 fire damage.",
+                "Cursed Fireball: take 1 damage; deal 3 fire damage to two different rivals. Lesser Evil: take 1–3 damage; one rival discards their highest card and takes 2 damage.",
             ),
             (
                 "Rogue's Heist · Pip-Sum Theft",
-                "Take 1–3 damage. Look at a rival's hand and steal one card of your choice into yours. The victim keeps the rest and loses the card; costs no damage to the victim.",
+                "Take 1–3 damage. Look at a rival's hand and steal one card of your choice into yours. You remember the rest of their hand.",
             ),
             (
-                "Protection · Hearts & Diamonds",
-                "FIRE SHIELD: the next damage a rival's card deals you is prevented and dealt to them (ends when triggered or at your next turn). MENDING BUBBLE: restore 4 HP. COURT WARD: until your next turn rivals cannot target you with any card.",
+                "Protection Magic · Hearts & Diamonds",
+                "Fire Shield: the next damage a rival's card deals you is prevented and turned back on them. Mending Bubble: restore 4 HP. Court Ward: until your next turn, rivals cannot target you with cards.",
             ),
             (
-                "Pip-Sum Self-Damage",
-                "Black spells use the pair's printed pips (Joker = 3): 6–8 pips cost 1 HP, 9–11 cost 2 HP, 12–14 cost 3 HP. Ward absorbs this cost. Cursed Fireball always costs 1.",
+                "Ward, Self-Damage & Timing",
+                "Black-pair self-damage is 1 HP for 6–8 pips, 2 for 9–11, 3 for 12–14 (Joker = 3). Ward absorbs any damage, 1 for 1, including self-costs; Fire Shield reflects rival card damage but never self-costs or Fool's Revenge. Costs are paid first and the spell still resolves if the caster falls.",
             ),
             (
-                "Ward, Timing & Fire Shield",
-                "Ward absorbs any damage 1-for-1 and never expires. Fire Shield reflects any rival card damage — including duel losses, Standard hits and a refused Command — but not self-costs or Fool's Revenge. Self-costs are paid first; spells still resolve if the caster falls.",
-            ),
-        ],
-    },
-    RulePage {
-        kicker: "VELEHO 3.0 · JOKER & BLUFFS",
-        title: "Reading the Table",
-        sections: &[
-            (
-                "Joker · Master Veleho",
-                "Play the Joker as any basic spell: Stoke, 2, 8, 9, 10 or A — or pair it with any 3–7 as a 3-pip partner. It cannot copy court cards. In a duel it is strength 14, losing only to Cursed Queen.",
-            ),
-            (
-                "Wager Wars",
-                "A duel is a mind game: sacrifice a weak card and lose little, or wager a champion to win 2 damage and strip a card. Against a likely sacrifice, even a modest wager wins.",
-            ),
-            (
-                "Guessing Wisely",
-                "Jack's Guess is a priced bet. A blind guess risks 1 damage for 2 plus a discarded card. Peek with Queen's Gaze or King's Ransom first, or guess a card a rival just revealed and kept.",
-            ),
-            (
-                "What Reveals",
-                "Played and discarded cards are public. Duel wagers, gifts received, King's Ransom picks and stolen cards are seen by the wizards involved — and by you when you are one of them.",
-            ),
-            (
-                "SEEN Notes",
-                "Cards you have seen in a rival's hand stay face-up on their panel until they leave that hand. A rival's hand count is always visible as card backs.",
-            ),
-            (
-                "Reading Cursed Queen & Hexes",
-                "A rival who grows bold in duels may hold Cursed Queen. Guess it, strip it with Lesser Evil, Shakedown or Command, or steal it safely with King's Ransom. Hex a rival before a damage spell or when rivals are likely to fight each other.",
-            ),
-        ],
-    },
-    RulePage {
-        kicker: "VELEHO 3.0 · QUICK REFERENCE",
-        title: "Every Card at a Glance",
-        sections: &[
-            (
-                "A · 2 · 9",
-                "A: 2 fire damage to one rival. 2: hidden wager duel — loser discards their wager and takes 2 fire damage. 9: 1 fire damage to every rival (2 if one remains).",
-            ),
-            (
-                "3–7 · 8 · 10",
-                "3–7: Stoke (discard, draw 1) or pair ritual. 8: gain 3 Ward. 10: draw 2, put 1 card on the bottom of the deck.",
-            ),
-            (
-                "Spades Court",
-                "Spades: Jack's Guess names a rank; hit = discard + 2 damage, miss = 1 self-damage. Cursed Queen is unplayable 15; discarded = eliminated. King's Hex gives the target +1 damage per hit until the end of your next turn.",
-            ),
-            (
-                "Hearts Court",
-                "Hearts: Jack's Vow restores 2 HP and gains 2 Ward. Queen's Mercy restores 3 HP; each rival restores 1. King's Gift is a simultaneous secret swap of one card each.",
-            ),
-            (
-                "Diamonds & Clubs",
-                "Diamonds: Windfall draws 2; Gaze views a whole hand; Ransom takes a card and the victim draws a replacement. Clubs: Shakedown discards lowest + 1 damage; Command discards highest or takes 2 damage; Standard deals 1 to each rival and gives 1 Ward per hit.",
-            ),
-            (
-                "Joker · Statuses · Edges",
-                "Joker copies Stoke, 2, 8, 9, 10 or A (never court cards) or pairs as a 3. Cursed Queen cannot be played. Court Ward blocks targeted cards; global effects still hit. No legal play shows PASS.",
+                "Hex, Command & Cursed Queen",
+                "King's Hex adds +1 to every damage event on its target; a hit prevented by Fire Shield is not amplified. A refused Queen's Command deals 2 card damage (Rising Stakes, Fire Shield and Hex apply). A Cursed Queen forced out by Guess, Lesser Evil, Shakedown or Command eliminates its holder; gifting, ransoming, stealing or bottoming it is safe.",
             ),
         ],
     },
