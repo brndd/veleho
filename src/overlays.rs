@@ -430,7 +430,7 @@ fn spawn_game_menu(
                 ..default()
             })
             .with_children(|list| {
-                let entries: Vec<(Action, String, bool, bool)> = vec![
+                let mut entries: Vec<(Action, String, bool, bool)> = vec![
                     (Action::Resume, "RESUME THE RITUAL".into(), true, false),
                     (
                         Action::OpenRules {
@@ -446,10 +446,20 @@ fn spawn_game_menu(
                         false,
                         false,
                     ),
+                ];
+                if fullscreen_button_supported() {
+                    entries.push((
+                        Action::ToggleFullscreen,
+                        "FULLSCREEN".into(),
+                        false,
+                        false,
+                    ));
+                }
+                entries.extend([
                     (Action::Restart, "RESTART · NEW MATCH".into(), false, false),
                     (Action::MainMenu, "MAIN MENU".into(), false, false),
                     (Action::Quit, "QUIT GAME".into(), false, true),
-                ];
+                ]);
                 for (action, text, primary, quit) in entries {
                     let look = if primary {
                         ButtonLook {

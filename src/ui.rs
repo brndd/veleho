@@ -216,6 +216,7 @@ pub enum Action {
     OpenGameMenu,
     Resume,
     ToggleSound,
+    ToggleFullscreen,
     OpenLog,
     OpenDiscard,
     OpenOpponentHand(usize),
@@ -1682,6 +1683,7 @@ fn action_allowed_while_presenting(action: &Action) -> bool {
             | Action::OpenOpponentHand(_)
             | Action::CloseOverlay
             | Action::ToggleSound
+            | Action::ToggleFullscreen
             | Action::Restart
             | Action::MainMenu
             | Action::Quit
@@ -1824,6 +1826,7 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
             ui.sound_on = !ui.sound_on;
             ui.dirty = true;
         }
+        Action::ToggleFullscreen => {}
         Action::OpenLog => {
             if ui.screen == Screen::Game {
                 ui.overlay = Some(Overlay::Log);
@@ -2312,9 +2315,57 @@ fn dispatch_inner(ui: &mut UiState, action: Action) {
     }
 }
 
+/// Native Android/iOS windows are already fullscreen; the menu toggle is for
+/// browsers and desktop windows where fullscreen can be entered/left at will.
+pub(crate) fn fullscreen_button_supported() -> bool {
+    !cfg!(any(target_os = "android", target_os = "ios"))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn web_toggle_fullscreen() {
+    use wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(value) = js_sys::Reflect::get(
+        &window,
+        &wasm_bindgen::JsValue::from_str("velehoToggleFullscreen"),
+    ) else {
+        return;
+    };
+    if let Ok(func) = value.dyn_into::<js_sys::Function>() {
+        let _ = func.call0(&window);
+    }
+}
+
+fn toggle_fullscreen(windows: &mut Query<&mut Window, With<PrimaryWindow>>) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = windows;
+        web_toggle_fullscreen();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if let Ok(mut window) = windows.single_mut() {
+            window.mode = match window.mode {
+                bevy::window::WindowMode::Windowed => {
+                    bevy::window::WindowMode::BorderlessFullscreen(
+                        bevy::window::MonitorSelection::Current,
+                    )
+                }
+                _ => bevy::window::WindowMode::Windowed,
+            };
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let _ = windows;
+    }
+}
+
 pub fn on_button_activate(
     activate: On<Activate>,
     buttons: Query<&ActionButton>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut ui: ResMut<UiState>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -2322,6 +2373,13 @@ pub fn on_button_activate(
         return;
     };
     let action = button.0.clone();
+    if matches!(action, Action::ToggleFullscreen) {
+        toggle_fullscreen(&mut windows);
+        if ui.sound_on {
+            ui.pending_sounds.push((SfxCue::Click, 0.0));
+        }
+        return;
+    }
     if matches!(action, Action::Quit) {
         exit.write(AppExit::Success);
     } else {
@@ -2565,6 +2623,13 @@ fn spawn_menu(
     } else {
         (62.0, 380.0, 240.0, 134.0, 21.0)
     };
+    let fullscreen_w = if compact {
+        164.0
+    } else if portrait {
+        180.0
+    } else {
+        190.0
+    };
 
     // Centered vertical flex column filling the viewport.
     p.spawn(Node {
@@ -2741,6 +2806,21 @@ fn spawn_menu(
                         &f.heading_bold,
                         btn_font - 2.5,
                     );
+                    if fullscreen_button_supported() {
+                        text_button(
+                            row,
+                            Action::ToggleFullscreen,
+                            &ButtonLook::secondary(),
+                            Node {
+                                width: Val::Px(fullscreen_w),
+                                height: Val::Px(btn_h),
+                                ..default()
+                            },
+                            "FULLSCREEN",
+                            &f.heading_bold,
+                            btn_font - 3.0,
+                        );
+                    }
                     text_button(
                         row,
                         Action::Quit,

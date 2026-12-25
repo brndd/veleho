@@ -278,10 +278,7 @@
       } catch (_) {}
     };
 
-    fsBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-    fsBtn.addEventListener('pointerup', (e) => e.stopPropagation());
-    fsBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
+    const toggleFullscreen = () => {
       userToggledFs = true;
       if (getFullscreenElement()) {
         exitFullscreen();
@@ -289,6 +286,15 @@
         enterFullscreen();
       }
       canvas.focus();
+    };
+    // Called by the in-game / main menu FULLSCREEN button through Bevy.
+    window.velehoToggleFullscreen = toggleFullscreen;
+
+    fsBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    fsBtn.addEventListener('pointerup', (e) => e.stopPropagation());
+    fsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleFullscreen();
     });
 
     const isCoarse = window.matchMedia('(pointer: coarse)').matches;
