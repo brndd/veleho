@@ -1,4 +1,4 @@
-# VELEHO 3.0 — Cinder Gambit
+# VELEHO 3.0
 
 A single-player arcane card game built in Rust with Bevy 0.20.1.
 
