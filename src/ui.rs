@@ -835,15 +835,15 @@ pub fn card_description(card: Card) -> &'static str {
         Rank::Two => "Challenge a rival to a duel: each secretly wagers a card. Higher strength wins; the loser discards their wager and takes 2 fire damage.",
         Rank::Three | Rank::Four | Rank::Five | Rank::Six | Rank::Seven => {
             if card.is_black() {
-                "Stoke alone to draw a replacement, or spend two black 3–7s on Black Magic: Cursed Fireball, Lesser Evil or Rogue's Heist."
+                "Stoke alone to draw a replacement. Or pair with any black non-face card (A through 10) for Black Magic: Cursed Fireball, Lesser Evil or Rogue's Heist."
             } else {
-                "Stoke alone to draw a replacement, or spend two red 3–7s on Protection Magic: Fire Shield, Mending Bubble or Court Ward."
+                "Stoke alone to draw a replacement. Or pair with any red non-face card (A through 10) for Protection Magic: Fire Shield, Mending Bubble or Court Ward."
             }
         }
         Rank::Eight => "Gain 3 Ward. Ward absorbs any damage, 1 for 1, from any source — including self-damage costs — until spent.",
         Rank::Nine => "Deal 1 fire damage to every rival — or 2 if only one rival remains. Court Ward cannot stop it; Ward absorbs it.",
         Rank::Ten => "Draw 2 cards, then put 1 card from your hand on the bottom of the deck. Safe way to bury Cursed Queen and grow your hand.",
-        Rank::Joker => "Play as a basic spell: Stoke, Duel, Octet Ward, Ninth Wave, Reclaim or Fireball. Or pair it with any 3–7 as a 3-pip partner. Strength 14 in duels.",
+        Rank::Joker => "Play as a basic spell: Stoke, Duel, Octet Ward, Ninth Wave, Reclaim or Fireball. Or fill in as a 3-pip partner for any 3–7 when no literal partner of that colour is held. Strength 14.",
         _ => "",
     }
 }
@@ -2038,9 +2038,9 @@ fn spawn_menu(p: &mut ChildSpawnerCommands, f: &Fonts, art: &Art, _ui: &UiState)
     // Showcase the main card types at a glance: basic spells, black pair
     // magic, red protection magic, a unique court card and a Joker.
     let showcase = [
-        (0usize, "MINOR SPELLS", "A–10 basic magic"),
-        (42usize, "BLACK MAGIC", "Pair black 3–7s"),
-        (15usize, "PROTECTION MAGIC", "Pair red 3–7s"),
+        (0usize, "MINOR SPELLS", "A through 10 spells"),
+        (42usize, "BLACK MAGIC", "3–7 + black non-face"),
+        (15usize, "PROTECTION MAGIC", "3–7 + red non-face"),
         (12usize, "UNIQUE FACE CARDS", "Every J, Q, K differs"),
         (52usize, "JOKERS", "Copy any basic spell"),
     ];
@@ -3869,7 +3869,7 @@ fn spawn_selected_card_panel(
                 );
                 label(
                     panel,
-                    "Hold two same-colour 3–7s to unlock pair magic.",
+                    "Pair a 3–7 with any same-colour non-face card (A through 10).",
                     &f.sans,
                     11.0,
                     MUTED,
@@ -3913,12 +3913,25 @@ fn spawn_selected_card_panel(
             return;
         }
 
+        // A non-face card that would be spent as the partner of a ready pair
+        // also offers the pair shortcut, so either card can invoke the ritual.
+        let pair_uses_selected = [PairColor::Black, PairColor::Red]
+            .into_iter()
+            .find(|&color| {
+                game.pair_info_for(HUMAN, color)
+                    .map(|info| info.indices.contains(&idx))
+                    .unwrap_or(false)
+            });
+
         match card.rank {
             Rank::Eight => {
                 panel.spawn(Node {
                     flex_grow: 1.0,
                     ..default()
                 });
+                if pair_uses_selected.is_some() {
+                    spawn_pair_buttons(panel, f, ui, false);
+                }
                 text_button(
                     panel,
                     Action::PlayEight(idx),
@@ -3938,6 +3951,9 @@ fn spawn_selected_card_panel(
                     flex_grow: 1.0,
                     ..default()
                 });
+                if pair_uses_selected.is_some() {
+                    spawn_pair_buttons(panel, f, ui, false);
+                }
                 text_button(
                     panel,
                     Action::PlayNine(idx),
@@ -3964,6 +3980,9 @@ fn spawn_selected_card_panel(
                     flex_grow: 1.0,
                     ..default()
                 });
+                if pair_uses_selected.is_some() {
+                    spawn_pair_buttons(panel, f, ui, false);
+                }
                 text_button(
                     panel,
                     Action::PlayTen(idx),
@@ -3990,6 +4009,9 @@ fn spawn_selected_card_panel(
                     flex_grow: 1.0,
                     ..default()
                 });
+                if pair_uses_selected.is_some() {
+                    spawn_pair_buttons(panel, f, ui, false);
+                }
                 target_button_row(panel, f, game, card, TargetKind::Duel, "CHALLENGE");
             }
             Rank::Ace => {
@@ -3997,6 +4019,9 @@ fn spawn_selected_card_panel(
                     flex_grow: 1.0,
                     ..default()
                 });
+                if pair_uses_selected.is_some() {
+                    spawn_pair_buttons(panel, f, ui, false);
+                }
                 target_button_row(panel, f, game, card, TargetKind::Fireball, "FIREBALL AT");
             }
             _ => {}
@@ -4540,7 +4565,7 @@ fn spawn_action_panel(p: &mut ChildSpawnerCommands, f: &Fonts, ui: &UiState, tv:
                 }
                 format!("Pair ready: {}. Select a 3–7 or Joker to invoke it.", parts.join(" + "))
             } else {
-                "Stoke 3–7s to dig for answers, or hold same-colour pairs. Cursed Queen cannot be played.".to_string()
+                "Stoke 3–7s to dig for answers, or pair a 3–7 with any same-colour non-face card. Cursed Queen cannot be played.".to_string()
             };
             label_w(
                 panel,
@@ -5033,6 +5058,32 @@ mod tests {
             assert!(!copy.name().contains("King"));
             assert!(!copy.name().contains("Hex"));
         }
+    }
+
+    #[test]
+    fn non_face_partner_invokes_black_magic_through_ui() {
+        // A♠ is the partner; 3♣ supplies Black Magic. Selecting either should
+        // make the pair available, and Cursed Fireball spends both for 1 HP.
+        let mut ui = ui_for(table(
+            [vec![c(0), c(41), c(29), c(19)], vec![c(25), c(14)], vec![c(33), c(34)], vec![c(48), c(49)]],
+            vec![],
+        ));
+        assert_eq!(ui.game.pair_info_for(HUMAN, PairColor::Black).unwrap().indices, [0, 1]);
+        dispatch_action(&mut ui, Action::HandCard(0)); // select A♠
+        assert_eq!(ui.selected_card, Some(0));
+        dispatch_action(&mut ui, Action::OpenBlackSpells);
+        assert!(matches!(ui.overlay, Some(Overlay::BlackSpells)));
+        dispatch_action(&mut ui, Action::ChooseBlackSpell(BlackSpell::CursedFireball));
+        assert!(matches!(ui.plan, Some(TargetPlan { need: 2, .. })));
+        dispatch_action(&mut ui, Action::TargetPlayer(1));
+        dispatch_action(&mut ui, Action::TargetPlayer(2));
+        assert_eq!(ui.game.players[HUMAN].hp, MAX_HP - 1, "A♠ + 3♣ = 4 pips = 1 HP");
+        assert_eq!(ui.game.players[1].hp, MAX_HP - 3);
+        assert_eq!(ui.game.players[2].hp, MAX_HP - 3);
+        assert!(ui.game.discard.contains(&c(0)) && ui.game.discard.contains(&c(41)));
+        assert!(ui.game.players[HUMAN].hand.contains(&c(29)) && ui.game.players[HUMAN].hand.contains(&c(19)));
+        assert!(ui.plan.is_none() && ui.selected_card.is_none());
+        assert_eq!(ui.game.phase, Phase::AiTurn);
     }
 
     #[test]

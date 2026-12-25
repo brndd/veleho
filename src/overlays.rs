@@ -1087,7 +1087,7 @@ fn spawn_black_spells(
                     "PIP SUM {}  ·  SELF-DAMAGE {} HP  ·  JOKER = 3",
                     pip, pip_cost
                 ),
-                "Spend these two cards on one spell. Self-damage is paid first (Ward absorbs it); the spell still resolves if you fall.",
+                "Spend your 3–7 and any same-colour non-face partner on one spell. Self-damage is paid first (Ward absorbs it); the spell still resolves if you fall.",
             );
             m.spawn(Node {
                 width: Val::Percent(100.0),
@@ -1163,8 +1163,8 @@ fn spawn_red_spells(
                 cards,
                 "PROTECTION MAGIC",
                 "PROTECTION MAGIC · HEARTS & DIAMONDS",
-                "TWO RED 3–7 CARDS  ·  ONE SPELL  ·  NO SELF-DAMAGE",
-                "Fire Shield and Court Ward cannot be stacked while already active. All three spells cost only the pair.",
+                "3–7 + RED NON-FACE  ·  ONE SPELL  ·  NO SELF-DAMAGE",
+                "Your 3–7 supplies the magic and pairs with any red non-face card (A through 10). Fire Shield and Court Ward cannot be stacked while already active; all three spells cost only the pair.",
             );
             m.spawn(Node {
                 width: Val::Percent(100.0),

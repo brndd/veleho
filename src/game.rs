@@ -40,10 +40,11 @@ pub const WARD_GAIN: i32 = 3;
 pub const MENDING_HEAL: i32 = 4;
 
 /// Self-damage for the pip-sum black magic spells (Lesser Evil and
-/// Rogue's Heist). A literal pair sums to 6–14 pips and a Joker counts as 3:
-///   pip sum  6–8  → 1 HP
+/// Rogue's Heist). A pair always includes a literal 3–7 magic card and any
+/// non-face partner of the same colour (Joker = 3):
+///   pip sum  4–8  → 1 HP
 ///   pip sum  9–11 → 2 HP
-///   pip sum 12–14 → 3 HP
+///   pip sum 12–17 → 3 HP
 pub fn pip_sum_damage(pip_sum: i32) -> i32 {
     if pip_sum <= 8 {
         1
@@ -332,9 +333,24 @@ impl Card {
         self.rank.is_low_magic() && self.suit.is_some()
     }
 
-    /// Black or red school for literal 3–7 cards. Joker = None.
+    /// Black or red school for literal 3–7 magic cards. Joker = None.
     pub fn magic_color(self) -> Option<PairColor> {
         if self.is_low_magic() {
+            if self.is_black() {
+                Some(PairColor::Black)
+            } else {
+                Some(PairColor::Red)
+            }
+        } else {
+            None
+        }
+    }
+
+    /// Colour of a non-face partner card (Ace–10): any non-face card of the
+    /// same colour may partner a 3–7 for pair magic. Face cards and Jokers
+    /// return None (a Joker is handled separately as a wild fallback).
+    pub fn partner_color(self) -> Option<PairColor> {
+        if self.suit.is_some() && self.court().is_none() && !self.is_joker() {
             if self.is_black() {
                 Some(PairColor::Black)
             } else {
@@ -1350,41 +1366,43 @@ impl Game {
             && self.black_spell_targets(pid, spell).len() >= spell.target_count()
     }
 
-    /// The pair of `color` that would be spent: the two lowest-pip literal
-    /// 3–7 cards of that colour, or (when only one such card is held) that
-    /// card plus a Joker (counted as 3 pips). Jokers are never spent as a
-    /// pair while two literal cards of the colour are held.
+    /// The pair of `color` that would be spent: one literal 3–7 magic card
+    /// of that colour plus any non-face card (A through 10) of the same
+    /// colour. The lowest-pip magic card and lowest-pip partner are chosen
+    /// automatically. Face cards cannot partner. A Joker (counted as 3 pips)
+    /// fills in only when no literal partner of that colour is held.
     pub fn pair_info_for(&self, pid: usize, color: PairColor) -> Option<PairInfo> {
         let hand = &self.players[pid].hand;
-        let mut lows: Vec<(usize, i32)> = hand
+        let magic = hand
             .iter()
             .enumerate()
             .filter(|(_, c)| c.magic_color() == Some(color))
-            .map(|(i, c)| (i, c.rank.pip_value()))
-            .collect();
-        lows.sort_by_key(|&(i, pip)| (pip, i));
-        if lows.len() >= 2 {
-            let (i, a) = lows[0];
-            let (j, b) = lows[1];
-            let mut indices = [i, j];
+            .min_by_key(|(i, c)| (c.rank.pip_value(), *i));
+        let Some((magic_idx, magic_card)) = magic else {
+            return None;
+        };
+        let partner = hand
+            .iter()
+            .enumerate()
+            .filter(|(i, c)| *i != magic_idx && c.partner_color() == Some(color))
+            .min_by_key(|(i, c)| (c.rank.pip_value(), *i));
+        if let Some((partner_idx, partner_card)) = partner {
+            let mut indices = [magic_idx, partner_idx];
             indices.sort_unstable();
             return Some(PairInfo {
                 color,
                 indices,
-                pip_sum: a + b,
+                pip_sum: magic_card.rank.pip_value() + partner_card.rank.pip_value(),
             });
         }
-        if lows.len() == 1 {
-            if let Some(joker_idx) = hand.iter().position(|c| c.is_joker()) {
-                let (i, a) = lows[0];
-                let mut indices = [i, joker_idx];
-                indices.sort_unstable();
-                return Some(PairInfo {
-                    color,
-                    indices,
-                    pip_sum: a + 3,
-                });
-            }
+        if let Some(joker_idx) = hand.iter().position(|c| c.is_joker()) {
+            let mut indices = [magic_idx, joker_idx];
+            indices.sort_unstable();
+            return Some(PairInfo {
+                color,
+                indices,
+                pip_sum: magic_card.rank.pip_value() + 3,
+            });
         }
         None
     }
@@ -3962,35 +3980,105 @@ mod tests {
     #[test]
     fn pair_detection() {
         let mut g = table();
-        // Two literal black lows: the two lowest pips are spent.
-        deal(&mut g, [vec![c("3C"), c("7S"), c("5C"), joker(0)], vec![], vec![], vec![]]);
+        // Two literal black 3–7s + an Ace: the lowest 3–7 and the lowest
+        // same-colour non-face partner are spent; the Joker is kept.
+        deal(&mut g, [vec![c("3C"), c("7S"), c("5C"), c("AS"), joker(0)], vec![], vec![], vec![]]);
         let info = g.pair_info_for(HUMAN, PairColor::Black).unwrap();
-        assert_eq!(info.pip_sum, 8);
-        assert_eq!(info.indices, [0, 2]);
+        assert_eq!(info.indices, [0, 3], "3♣ + A♠ (pip 4) beats 3♣ + 5♣ and keeps the Joker");
+        assert_eq!(info.pip_sum, 4);
         assert!(g.pair_info_for(HUMAN, PairColor::Red).is_none());
 
-        // Red pair
-        deal(&mut g, [vec![c("3H"), c("7D"), c("2C"), c("9S")], vec![], vec![], vec![]]);
+        // A red 3–7 pairs with a red 2 or red 8–10 as readily as another 3–7.
+        deal(&mut g, [vec![c("3H"), c("8D"), c("10C"), c("KS")], vec![], vec![], vec![]]);
         let info = g.pair_info_for(HUMAN, PairColor::Red).unwrap();
-        assert_eq!(info.pip_sum, 10);
+        assert_eq!(info.indices, [0, 1]);
+        assert_eq!(info.pip_sum, 11, "3♥ + 8♦: non-face value contributes its pips");
+        assert!(g.pair_info_for(HUMAN, PairColor::Black).is_none(), "10♣ and K♠ have no black 3–7 magic card");
 
-        // Mixed colours are not a pair, and a Joker alone is not a pair.
-        deal(&mut g, [vec![c("3C"), c("5H"), c("2S"), c("9D")], vec![], vec![], vec![]]);
+        // Face cards can never partner a 3–7.
+        deal(&mut g, [vec![c("3C"), c("KS"), c("QH"), c("JD")], vec![], vec![], vec![]]);
+        assert!(g.pair_info_for(HUMAN, PairColor::Black).is_none(), "K♠ is a face card, not a partner");
+        assert!(g.pair_info_for(HUMAN, PairColor::Red).is_none());
+
+        // Magic needs a literal 3–7: A/2/8/9/10 of one colour alone do not pair,
+        // and colours cannot be mixed without a Joker.
+        deal(&mut g, [vec![c("AS"), c("8C"), c("2H"), c("9D")], vec![], vec![], vec![]]);
         assert!(g.pair_info_for(HUMAN, PairColor::Black).is_none());
         assert!(g.pair_info_for(HUMAN, PairColor::Red).is_none());
+        deal(&mut g, [vec![c("3C"), c("5H")], vec![], vec![], vec![]]);
+        assert!(g.pair_info_for(HUMAN, PairColor::Black).is_none(), "no black partner for 3♣");
+        assert!(g.pair_info_for(HUMAN, PairColor::Red).is_none(), "no red 3–7 to invoke 5♥");
 
-        // One literal low + Joker: the Joker fills in for that colour only.
+        // Lowest magic card + lowest partner wins when several cards qualify.
+        deal(&mut g, [vec![c("7S"), c("3C"), c("2C"), c("9S")], vec![], vec![], vec![]]);
+        let info = g.pair_info_for(HUMAN, PairColor::Black).unwrap();
+        assert_eq!(info.indices, [1, 2], "3♣ is the lowest magic card, 2♣ the lowest partner");
+        assert_eq!(info.pip_sum, 5);
+
+        // A Joker fills in only when no literal same-colour partner is held.
         deal(&mut g, [vec![c("6D"), joker(0), c("2S"), c("9C")], vec![], vec![], vec![]]);
         let info = g.pair_info_for(HUMAN, PairColor::Red).unwrap();
-        assert_eq!(info.pip_sum, 6 + 3);
+        assert_eq!(info.indices, [0, 1]);
+        assert_eq!(info.pip_sum, 6 + 3, "Joker counts as 3 pips");
         assert!(g.pair_info_for(HUMAN, PairColor::Black).is_none());
 
-        // A Joker plus one black low and one red low offers both colours.
+        // With a literal partner available, the Joker stays in hand.
+        deal(&mut g, [vec![c("6D"), joker(0), c("2D"), c("3C")], vec![], vec![], vec![]]);
+        let info = g.pair_info_for(HUMAN, PairColor::Red).unwrap();
+        assert_eq!(info.indices, [0, 2], "6♦ + 2♦ spends no Joker");
+        assert_eq!(info.pip_sum, 8);
+
+        // One black 3–7 and one red 3–7 with a Joker and a black partner:
+        // Black uses its literal 10♣ partner; Red falls back to the Joker.
         deal(&mut g, [vec![c("4S"), c("5H"), joker(0), c("10C")], vec![], vec![], vec![]]);
-        assert_eq!(g.pair_info_for(HUMAN, PairColor::Black).unwrap().pip_sum, 7);
-        assert_eq!(g.pair_info_for(HUMAN, PairColor::Red).unwrap().pip_sum, 8);
+        let black = g.pair_info_for(HUMAN, PairColor::Black).unwrap();
+        let red = g.pair_info_for(HUMAN, PairColor::Red).unwrap();
+        assert_eq!(black.indices, [0, 3], "4♠ + 10♣");
+        assert_eq!(black.pip_sum, 14);
+        assert_eq!(red.indices, [1, 2], "5♥ + Joker");
+        assert_eq!(red.pip_sum, 8);
+
+        // Self-damage tiers cover the wider 4–17 pip range.
+        assert_eq!(pip_sum_damage(4), 1);
+        assert_eq!(pip_sum_damage(8), 1);
+        assert_eq!(pip_sum_damage(9), 2);
+        assert_eq!(pip_sum_damage(11), 2);
+        assert_eq!(pip_sum_damage(12), 3);
+        assert_eq!(pip_sum_damage(17), 3);
     }
 
+    #[test]
+    fn non_face_partners_invoke_pair_magic() {
+        // 3♣ + A♠ invokes Black Magic: pip sum 4 = 1 self-damage; both cards spent.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3C"), c("AS"), c("6H"), c("9D")], vec![c("KH"), c("7C")], vec![c("8S")], vec![c("10S")]],
+        );
+        let info = g.pair_info_for(HUMAN, PairColor::Black).unwrap();
+        assert_eq!(info.indices, [0, 1]);
+        assert_eq!(info.pip_sum, 4);
+        g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2]);
+        assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "pip 4 costs 1 HP");
+        assert_eq!(g.players[1].hp, MAX_HP - 3);
+        assert_eq!(g.players[2].hp, MAX_HP - 3);
+        assert!(g.discard.contains(&c("3C")) && g.discard.contains(&c("AS")));
+        assert!(g.players[HUMAN].hand.contains(&c("6H")) && g.players[HUMAN].hand.contains(&c("9D")));
+
+        // 3♥ + 8♦ invokes Protection Magic; faces in the same hand do not matter.
+        let mut g = table();
+        deal(
+            &mut g,
+            [vec![c("3H"), c("8D"), c("KS"), c("QC")], vec![c("5C"), c("6C")], vec![c("7S")], vec![c("10S")]],
+        );
+        let info = g.pair_info_for(HUMAN, PairColor::Red).unwrap();
+        assert_eq!(info.indices, [0, 1]);
+        assert_eq!(info.pip_sum, 11);
+        g.play_red_pair(HUMAN, RedSpell::FireShield);
+        assert!(g.players[HUMAN].fire_shield);
+        assert!(g.discard.contains(&c("3H")) && g.discard.contains(&c("8D")));
+        assert!(g.players[HUMAN].hand.contains(&c("KS")) && g.players[HUMAN].hand.contains(&c("QC")));
+    }
     #[test]
     fn eight_ward_absorbs_damage_and_stacks() {
         let mut g = table();
@@ -4713,10 +4801,12 @@ mod tests {
             [vec![c("3C"), joker(0), c("5H"), c("9D")], vec![c("2H"), c("5D")], vec![c("8D"), c("9S")], vec![c("10D"), c("QD"), c("JD")]],
         );
         let info = g.pair_info_for(HUMAN, PairColor::Black).unwrap();
+        assert_eq!(info.indices, [0, 1], "3♣ + Joker (no literal black partner)");
         assert_eq!(info.pip_sum, 6);
-        // 5♥ + Joker is a red pair too: both colours are available at once.
+        // Red has 5♥ + 9♦ as literal partners, so it does not touch the Joker.
         let info_red = g.pair_info_for(HUMAN, PairColor::Red).unwrap();
-        assert_eq!(info_red.pip_sum, 8);
+        assert_eq!(info_red.indices, [2, 3]);
+        assert_eq!(info_red.pip_sum, 14, "5♥ + 9♦ = 14 pips");
         g.play_black_pair(HUMAN, BlackSpell::CursedFireball, &[1, 2]);
         assert_eq!(g.players[HUMAN].hp, MAX_HP - 1, "pip 6 costs 1 HP");
         assert_eq!(g.players[1].hp, MAX_HP - 3, "Cursed Fireball deals 3 to each target");

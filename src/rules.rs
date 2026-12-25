@@ -19,7 +19,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Your Turn",
-                "Draw 1 card, then play 1 card — or two 3–7 cards together as a pair. The game handles turn order and prompts: pick a glowing target or answer the card on screen.",
+                "Draw 1 card, then play 1 card — or a 3–7 card together with any same-colour non-face card as a pair. The game handles turn order and prompts: pick a glowing target or answer the card on screen.",
             ),
             (
                 "Reading a Card",
@@ -27,7 +27,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "What's in the Deck",
-                "A–10 are simple spells. Pairs of 3–7s unlock Black or Protection Magic. Every Jack, Queen and King is a unique court card. Jokers copy basic spells. Cursed Queen cannot be played.",
+                "Non-face cards (A through 10) are the simple spells. A 3–7 paired with any same-colour non-face card unlocks Black or Protection Magic. Every Jack, Queen and King is a unique court card. Jokers copy basic spells. Cursed Queen cannot be played.",
             ),
             (
                 "Stay Alive",
@@ -53,7 +53,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "3–7 · Stoke or Pair",
-                "Play one alone to discard it and draw a replacement. Or spend two 3–7s of one colour — or one 3–7 plus a Joker (counted as 3) — on pair magic.",
+                "Play one alone to discard it and draw a replacement. Or pair it with any non-face card of the same colour (A through 10) to cast Black or Protection Magic. Face cards cannot join a pair.",
             ),
             (
                 "8 · Octet Ward",
@@ -91,7 +91,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Joker · Master Veleho",
-                "Play as Stoke, 2, 8, 9, 10 or Fireball — never a court card — or pair it with a 3–7 as a 3-pip partner. Strength 14 in duels.",
+                "Play as Stoke, 2, 8, 9, 10 or Fireball — never a court card — or fill in as a 3-pip partner for a 3–7 when no literal same-colour partner is held. Strength 14 in duels.",
             ),
             (
                 "Targets & Information",
@@ -105,7 +105,7 @@ pub const RULES: &[RulePage] = &[
         sections: &[
             (
                 "Pairs at a Glance",
-                "Two 3–7s of one colour form a pair: Spades/Clubs = Black Magic, Hearts/Diamonds = Protection Magic. With several, the two lowest-pip cards are spent; a Joker fills in only when exactly one literal partner is held.",
+                "A 3–7 magic card pairs with any non-face card of the same colour (A through 10): Spades/Clubs = Black Magic, Hearts/Diamonds = Protection Magic. The lowest-pip 3–7 and lowest-pip partner are spent automatically. Face cards cannot be used; a Joker (3 pips) fills in only when no literal partner of that colour is held.",
             ),
             (
                 "Black Magic · Spades & Clubs",
@@ -121,7 +121,7 @@ pub const RULES: &[RulePage] = &[
             ),
             (
                 "Ward, Self-Damage & Timing",
-                "Black-pair self-damage is 1 HP for 6–8 pips, 2 for 9–11, 3 for 12–14 (Joker = 3). Ward absorbs any damage, 1 for 1, including self-costs; Fire Shield reflects rival card damage but never self-costs or Fool's Revenge. Costs are paid first and the spell still resolves if the caster falls.",
+                "Black-pair self-damage is 1 HP for 4–8 pips, 2 for 9–11, 3 for 12–17 (Joker = 3). Ward absorbs any damage, 1 for 1, including self-costs; Fire Shield reflects rival card damage but never self-costs or Fool's Revenge. Costs are paid first and the spell still resolves if the caster falls.",
             ),
             (
                 "Hex, Command & Cursed Queen",
